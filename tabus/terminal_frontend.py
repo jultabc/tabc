@@ -5,7 +5,6 @@ process running as the same OS user. Missing terminal evidence fails closed.
 """
 
 import ctypes
-import functools
 import os
 from pathlib import Path
 import pwd
@@ -20,7 +19,6 @@ from .process_argv import native_arguments
 VERSION_PART = re.compile(r"[0-9][A-Za-z0-9.+_-]*")
 
 
-@functools.lru_cache(maxsize=1)
 def _libproc():
     """-> libproc with proc_pidpath and proc_pidinfo typed (macOS only)."""
     lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
@@ -32,7 +30,6 @@ def _libproc():
     return lib
 
 
-@functools.lru_cache(maxsize=1)
 def _devname():
     """-> libc devname(dev, type) typed to return bytes or None (macOS only)."""
     fn = ctypes.CDLL(None).devname

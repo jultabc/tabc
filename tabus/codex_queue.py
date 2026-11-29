@@ -58,7 +58,7 @@ DAEMON_TTYS = (NO_TTY, "?")
 
 
 def is_desktop_helper(executable):
-    """A real executable path -> True only for the ChatGPT app's Codex (Aperitif) helper of one numeric version."""
+    """A real executable path -> True only for the ChatGPT app's Codex (Aperitif) helper under one VERSION_PART version directory."""
     parts = Path(executable).parts
     head, tail = len(DESKTOP_HELPER_ROOT), len(DESKTOP_HELPER_TAIL)
     if len(parts) != head + 1 + tail:
