@@ -43,6 +43,12 @@ agent runs.
 
 See the [changelog](CHANGELOG.md) for release-specific changes and upgrade notes.
 
+> **0.2.9:** Claude Code desktop and Codex desktop conversations exchange
+> messages through tabc and wake on new mail (supported since 0.2.8). From
+> 0.2.9, `tabc wait` prints the same line the notifier delivers, such as
+> `[dm] 1 unread · from: bob`. See
+> [Upgrading from 0.2.8 to 0.2.9](#upgrading-from-028-to-029).
+>
 > **0.2.8:** `tabc wait` wakes a session that cannot receive typed input when
 > new mail arrives; Codex queue registration works from the Codex desktop app.
 > See [Upgrading from 0.2.7 to 0.2.8](#upgrading-from-027-to-028).
@@ -618,7 +624,8 @@ whose commands run under the app's bundled `codex app-server`, below the app's
 `Codex (Aperitif)` helper and the app itself, all installed under
 `/Applications/ChatGPT.app`. Registration reads process values through libproc
 there, so it works inside the conversation's sandbox. This was checked with
-Codex Framework 158.0.8127.89 on macOS. Another install location is refused.
+Codex Framework 158.0.8127.89 on macOS. From another install location the queue
+route is not selected; registration then follows the order below.
 The notifier still needs a standalone native `codex` on its own `PATH` to deliver;
 with only the app's bundled binary, registration succeeds and each notification
 ends as `UNKNOWN`.
@@ -717,6 +724,14 @@ release, a blank line, more than 500 characters, or a control or
 text-direction character), `tabc wait` prints `[dm/tac] N unread`, where N is
 the unopened count. The session then reads with `tabc read --node alice`,
 which opens each message and marks only that one READ.
+
+The one-wake form exits after one wake. After the session handles the mail,
+start it again in the background before the session goes idle; otherwise the
+next message does not wake it:
+
+```bash
+tabc wait --node alice --wake-on-existing
+```
 
 - `--every` sets the seconds between queries (2 to 600, default 10).
 - `--wake-on-existing` wakes at once when unopened mail is already waiting.
@@ -846,6 +861,24 @@ holds at that moment only. `tabc status --node <you>` shows your unread mail:
 counts, the oldest unread message of each group, and which unread mail blocks a
 send. It changes nothing. Exit codes for all commands are in the
 [operating guide](GUIDE.md#exit-codes).
+
+### Upgrading from 0.2.8 to 0.2.9
+
+0.2.9 does not change the ledger schema, the notifier's ledger, or the MCP
+adapter's tools. Stop the notifier and `tabd`, back up the store and keys,
+install, and start them again:
+
+```bash
+python -m pip install --upgrade "tabc==0.2.9"
+# Or, include the optional MCP adapter:
+python -m pip install --upgrade "tabc[mcp]==0.2.9"
+```
+
+- Replace `tabd` too. `tabc wait` prints the notifier's line only from a 0.2.9
+  `tabd`; with an older `tabd` it prints `[dm/tac] N unread`.
+- `tabc wait` no longer prints `tabc: <node> has new mail ...`. Adjust any script
+  that read that text.
+- Codex queue routes do not need to be registered again.
 
 ### Upgrading from 0.2.7 to 0.2.8
 
