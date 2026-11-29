@@ -43,6 +43,10 @@ agent runs.
 
 See the [changelog](CHANGELOG.md) for release-specific changes and upgrade notes.
 
+> **0.2.8:** `tabc wait` wakes a session that cannot receive typed input when
+> new mail arrives; Codex queue registration works from the Codex desktop app.
+> See [Upgrading from 0.2.7 to 0.2.8](#upgrading-from-027-to-028).
+>
 > **0.2.7:** settings in `~/.tabc/config.json` (`port`, `bus_url`,
 > `doorbell_poll_sec`); a wrong file stops with the file and key named. See
 > [Upgrading from 0.2.6 to 0.2.7](#upgrading-from-026-to-027).
@@ -829,6 +833,24 @@ holds at that moment only. `tabc status --node <you>` shows your unread mail:
 counts, the oldest unread message of each group, and which unread mail blocks a
 send. It changes nothing. Exit codes for all commands are in the
 [operating guide](GUIDE.md#exit-codes).
+
+### Upgrading from 0.2.7 to 0.2.8
+
+0.2.8 does not change the ledger schema, the notifier's ledger, or the MCP
+adapter's tools. Stop the notifier and `tabd`, back up the store and keys,
+install, and start them again:
+
+```bash
+python -m pip install --upgrade "tabc==0.2.8"
+# Or, include the optional MCP adapter:
+python -m pip install --upgrade "tabc[mcp]==0.2.8"
+```
+
+- `tabc wait` needs the `/status` route (0.2.5 or later `tabd`).
+- To use the Codex queue route from the Codex desktop app, run
+  `tabc register --node <your-node> --kind codex --auto-enter on` again from
+  each conversation after upgrading.
+- `tabc status` prints `HTTP <code>` instead of the server's error text.
 
 ### Upgrading from 0.2.6 to 0.2.7
 

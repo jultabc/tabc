@@ -213,6 +213,7 @@ the tool.
 | 1 | the request failed or was refused: connection, server error, a refused send or ack. A retry can give a different result |
 | 2 | refused to start: missing or invalid input or node identity, a usage error, a daemon older than the command needs, or HTTP 400, 401 or 403. Repeating gives the same result |
 | 3 | `send --check` only: the send would be refused |
+| 130 | `wait` only: interrupted (Ctrl-C) while waiting |
 
 From 0.2.5, check a send before making it and read your own unread mail
 without changing anything:
