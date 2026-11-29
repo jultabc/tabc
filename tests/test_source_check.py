@@ -19,6 +19,8 @@ TOOL = os.path.join(ROOT, "scripts", "source_check.py")
 NAME = "zorblax"
 OTHER = "quillon"
 ENV = dict(os.environ, TABC_SOURCE_CHECK_NAMES=f"{NAME},{OTHER}")
+# Home prefixes joined at run time, so this file holds no home path of its own.
+TILDE, DOLLAR_HOME, USERS = "~", "$" + "HOME", "/" + "Users"
 
 
 def run(*paths):
@@ -62,6 +64,20 @@ class SourceCheck(unittest.TestCase):
         ):
             r = self.check_text(line)
             self.assertNotIn("FOUND   internal name", r.stdout, line)
+
+    def test_home_paths(self):
+        """Home paths outside the known install directories are found; the known ones pass."""
+        found = ("/Work/x", "/.codexfoo/x", "/.codex-old/x", "/.claude-old/x", "/.config-x/y", "/.tabc.bak")
+        passed = ("/.codex/packages/standalone/releases/1.0.0/bin/codex", "/.codex", "/.tabc/tabus.db", "/.claude", "/bin/tabc")
+        for home in (TILDE, DOLLAR_HOME):
+            for rest in found:
+                r = self.check_text(f"see `{home}{rest}`\n")
+                self.assertIn("FOUND   a path under a home directory", r.stdout, home + rest)
+            for rest in passed:
+                r = self.check_text(f"see `{home}{rest}` and {home}{rest}.\n")
+                self.assertNotIn("FOUND   a path under a home directory", r.stdout, home + rest)
+        r = self.check_text(f"see `{USERS}/someone/.codex/x`\n")
+        self.assertIn("FOUND   a path under a home directory", r.stdout)
 
     def test_unreadable_file_is_reported(self):
         with tempfile.TemporaryDirectory() as d:
