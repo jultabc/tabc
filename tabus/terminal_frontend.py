@@ -5,6 +5,7 @@ process running as the same OS user. Missing terminal evidence fails closed.
 """
 
 import ctypes
+import functools
 import os
 from pathlib import Path
 import pwd
@@ -16,13 +17,34 @@ import sys
 from .process_argv import native_arguments
 
 
+VERSION_PART = re.compile(r"[0-9][A-Za-z0-9.+_-]*")
+
+
+@functools.lru_cache(maxsize=1)
+def _libproc():
+    """-> libproc with proc_pidpath and proc_pidinfo typed (macOS only)."""
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    lib.proc_pidpath.restype = ctypes.c_int
+    lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                                 ctypes.c_void_p, ctypes.c_int]
+    lib.proc_pidinfo.restype = ctypes.c_int
+    return lib
+
+
+@functools.lru_cache(maxsize=1)
+def _devname():
+    """-> libc devname(dev, type) typed to return bytes or None (macOS only)."""
+    fn = ctypes.CDLL(None).devname
+    fn.argtypes = [ctypes.c_uint32, ctypes.c_uint16]
+    fn.restype = ctypes.c_char_p
+    return fn
+
+
 def native_executable(pid):
     if sys.platform == "darwin":
-        lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
-        lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-        lib.proc_pidpath.restype = ctypes.c_int
         buf = ctypes.create_string_buffer(4096)
-        if lib.proc_pidpath(int(pid), buf, len(buf)) <= 0:
+        if _libproc().proc_pidpath(int(pid), buf, len(buf)) <= 0:
             return None
         return os.path.realpath(os.fsdecode(buf.value))
     if sys.platform.startswith("linux"):
@@ -46,7 +68,7 @@ def executable_kind(executable, user_home):
             parts = path.relative_to(root).parts
         except ValueError:
             continue
-        if not parts or not re.fullmatch(r"[0-9][A-Za-z0-9.+_-]*", parts[0]):
+        if not parts or not VERSION_PART.fullmatch(parts[0]):
             continue
         if kind == "codex" and len(parts) == 3 and parts[1:] == ("bin", "codex"):
             return "codex"
@@ -122,6 +144,7 @@ class _BsdInfo(ctypes.Structure):
 PROC_PIDTBSDINFO = 3
 NODEV = 0xFFFFFFFF
 NO_TTY = "??"
+UNREADABLE = object()
 
 
 def _signed(value):
@@ -130,20 +153,15 @@ def _signed(value):
 
 
 def _darwin_row(pid, proc_pidinfo=None, devname=None):
-    """A pid -> (uid, ppid, pgid, tpgid, tty) from libproc, or None when any value is unproved."""
-    if proc_pidinfo is None or devname is None:
-        lib = ctypes.CDLL("/usr/lib/libproc.dylib")
-        lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
-                                     ctypes.c_void_p, ctypes.c_int]
-        lib.proc_pidinfo.restype = ctypes.c_int
-        libc = ctypes.CDLL(None)
-        libc.devname.argtypes = [ctypes.c_uint32, ctypes.c_uint16]
-        libc.devname.restype = ctypes.c_char_p
-        proc_pidinfo = proc_pidinfo or lib.proc_pidinfo
-        devname = devname or libc.devname
+    """A pid -> (uid, ppid, pgid, tpgid, tty) from libproc; UNREADABLE when libproc returns nothing; None when what it returns is wrong."""
+    proc_pidinfo = proc_pidinfo or _libproc().proc_pidinfo
+    devname = devname or _devname()
     info = _BsdInfo()
     size = ctypes.sizeof(info)
-    if proc_pidinfo(int(pid), PROC_PIDTBSDINFO, 0, ctypes.byref(info), size) != size:
+    returned = proc_pidinfo(int(pid), PROC_PIDTBSDINFO, 0, ctypes.byref(info), size)
+    if returned <= 0:
+        return UNREADABLE
+    if returned != size:
         return None
     if info.pbi_pid != int(pid):
         return None
@@ -171,10 +189,10 @@ def _ps_row(pid):
 
 
 def process_row(pid):
-    """A pid -> (uid, ppid, pgid, tpgid, tty), or None; on macOS libproc first, then ps for what libproc cannot read."""
+    """A pid -> (uid, ppid, pgid, tpgid, tty), or None; on macOS libproc, and ps only when libproc returns nothing."""
     if sys.platform == "darwin":
         row = _darwin_row(pid)
-        if row is not None:
+        if row is not UNREADABLE:
             return row
         try:
             return _ps_row(pid)

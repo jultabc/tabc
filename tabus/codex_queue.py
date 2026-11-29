@@ -21,6 +21,8 @@ import sqlite3
 import subprocess
 import uuid
 
+from .terminal_frontend import NO_TTY, VERSION_PART
+
 
 def deliver_notification(target, notification_id, message, auto_enter):
     """Doorbell boundary: use only a recognized local native Codex binary."""
@@ -45,15 +47,14 @@ def deliver_notification(target, notification_id, message, auto_enter):
         return "UNKNOWN", -1
 
 
-DESKTOP_CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
-DESKTOP_HELPER_ROOT = ("/", "Applications", "ChatGPT.app", "Contents", "Frameworks",
-                       "Codex Framework.framework", "Versions")
+DESKTOP_ROOT = Path("/Applications/ChatGPT.app/Contents")
+DESKTOP_CODEX = str(DESKTOP_ROOT / "Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
+DESKTOP_HELPER_ROOT = (DESKTOP_ROOT / "Frameworks/Codex Framework.framework/Versions").parts
 DESKTOP_HELPER_TAIL = ("Helpers", "Codex (Aperitif).app", "Contents", "MacOS", "Codex (Aperitif)")
-DESKTOP_APP = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+DESKTOP_APP = str(DESKTOP_ROOT / "MacOS/ChatGPT")
 MANAGED_DAEMON_ARGS = ["app-server", "--listen", "unix://",
                        "--analytics-default-enabled", "--managed-daemon"]
-_VERSION_PART = re.compile(r"[0-9][0-9.]*")
-DAEMON_TTYS = ("??", "?")
+DAEMON_TTYS = (NO_TTY, "?")
 
 
 def is_desktop_helper(executable):
@@ -63,7 +64,7 @@ def is_desktop_helper(executable):
     if len(parts) != head + 1 + tail:
         return False
     return (parts[:head] == DESKTOP_HELPER_ROOT and parts[head + 1:] == DESKTOP_HELPER_TAIL
-            and _VERSION_PART.fullmatch(parts[head]) is not None)
+            and VERSION_PART.fullmatch(parts[head]) is not None)
 
 
 def is_desktop_app_server(args):

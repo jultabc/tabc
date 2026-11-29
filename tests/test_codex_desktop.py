@@ -55,7 +55,7 @@ class LiveRowTests(unittest.TestCase):
         self.assertIsNone(tf.process_row(2 ** 22 + 12345))
 
     def test_ps_blocked_and_libproc_unproved(self):
-        with patch("tabus.terminal_frontend._darwin_row", return_value=None), \
+        with patch("tabus.terminal_frontend._darwin_row", return_value=tf.UNREADABLE), \
              patch("subprocess.run", side_effect=PermissionError("ps")):
             self.assertIsNone(tf.process_row(os.getpid()))
 
@@ -80,11 +80,48 @@ class FakeLibprocTests(unittest.TestCase):
         self.assertEqual(self.row(tpgid=0xFFFFFFFF)[3], -1)
 
     def test_unproved_is_none(self):
-        self.assertIsNone(self.row(returned=0))
-        self.assertIsNone(self.row(returned=-1))
+        self.assertIs(self.row(returned=0), tf.UNREADABLE)
+        self.assertIs(self.row(returned=-1), tf.UNREADABLE)
         self.assertIsNone(self.row(returned=ctypes.sizeof(tf._BsdInfo) - 8))
         self.assertIsNone(self.row(pid=41))
         self.assertIsNone(self.row(tdev=268435460, name=None))
+
+
+class FallbackTests(unittest.TestCase):
+    def through_process_row(self, returned=None, pid=40, tdev=tf.NODEV, name=b"ttys004"):
+        real = tf._darwin_row
+        calls = []
+
+        def proc_pidinfo(p, flavor, arg, ref, size):
+            info = ctypes.cast(ref, ctypes.POINTER(tf._BsdInfo)).contents
+            info.pbi_pid, info.pbi_ppid, info.pbi_uid = pid, 30, 501
+            info.pbi_pgid, info.e_tdev, info.e_tpgid = 40, tdev, 0
+            return size if returned is None else returned
+
+        def ps(p):
+            calls.append(p)
+            return (501, 30, 40, 0, "??")
+
+        with patch("sys.platform", "darwin"), \
+             patch("tabus.terminal_frontend._ps_row", side_effect=ps), \
+             patch("tabus.terminal_frontend._darwin_row",
+                   side_effect=lambda p: real(p, proc_pidinfo=proc_pidinfo,
+                                              devname=lambda dev, mode: name)):
+            result = tf.process_row(40)
+        return result, calls
+
+    def test_wrong_values_do_not_fall_back(self):
+        for fake in ({"returned": ctypes.sizeof(tf._BsdInfo) - 8}, {"pid": 41},
+                     {"tdev": 268435460, "name": None}):
+            result, calls = self.through_process_row(**fake)
+            self.assertIsNone(result, fake)
+            self.assertEqual(calls, [], fake)
+
+    def test_only_nothing_returned_falls_back(self):
+        for fake in ({"returned": 0}, {"returned": -1}):
+            result, calls = self.through_process_row(**fake)
+            self.assertEqual(result, (501, 30, 40, 0, "??"), fake)
+            self.assertEqual(calls, [40], fake)
 
 
 class RouteRowTests(unittest.TestCase):
@@ -147,11 +184,12 @@ class DesktopCaptureTests(unittest.TestCase):
             HELPER.replace("Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)",
                            "Helpers/browser_crashpad_handler"),
             HELPER.replace("Codex Framework.framework", "Codex Framework.framework2"),
-            HELPER.replace("158.0.8127.89", "158a"),
+            HELPER.replace("158.0.8127.89", "158 0"),
+            HELPER.replace("158.0.8127.89", "v158"),
             HELPER.replace("158.0.8127.89", "158/extra"),
             HELPER.replace("158.0.8127.89", "Current"),
             root + "Other.app/Contents/MacOS/Codex (Aperitif)",
-            "/Users/test/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/"
+            "/opt/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/"
             "Versions/158.0.8127.89/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)",
             None,
         ):
@@ -166,7 +204,7 @@ class DesktopCaptureTests(unittest.TestCase):
         self.assertIsNone(self.probe(rows={10: (501, 1, 10, 0, "ttys001", [APP])}))
 
     def test_server_rejected(self):
-        self.assertIsNone(self.probe(exes={20: "/Users/test/Applications/ChatGPT.app/Contents/"
+        self.assertIsNone(self.probe(exes={20: "/opt/Applications/ChatGPT.app/Contents/"
                                        "Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"}))
         for args in ([SERVER, "exec"], [SERVER, "-c"], [SERVER, "-c", "", "app-server"],
                      [SERVER, "--x", "app-server"], ["/tmp/notcodex", "app-server"], []):
