@@ -631,7 +631,7 @@ def _status_lines(r):
     """Lines for a /status answer. A pure function."""
     bs = r.get("by_state") or {}
     bk = r.get("by_kind") or {}
-    unopened = bs.get("ACCEPTED", 0) + bs.get("CLAIMED", 0)
+    unopened = wake.unopened(bs)
     opened = bs.get("INJECTED", 0)
     lines = [
         f"inbox {r.get('node')} as of {r.get('checked_at')}",
@@ -671,29 +671,43 @@ def _status_lines(r):
     return lines
 
 
+def _status_query(node):
+    """Node -> ("ok", answer, unopened) | ("refused", reason, None) | ("failed", reason, None) for one /status query (tabc status and tabc wait).
+    Reasons are fixed words and the HTTP code: nothing from the answer body is passed on."""
+    try:
+        code, r = call("GET", f"{MAPPING['status']}?node={node}", node=node)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return "failed", f"no answer ({type(e).__name__})", None
+    if not isinstance(r, dict):
+        r = None
+    if code == 404 and r is not None and r.get("error") == "not found":
+        return "refused", "this tabd has no /status (older than 0.2.5)", None
+    if code in (400, 401, 403):
+        return "refused", f"HTTP {code}", None
+    if code != 200:
+        return "failed", f"HTTP {code}", None
+    u = wake.unopened_count(r)
+    if u is None:
+        return "failed", "malformed /status answer", None
+    return "ok", r, u
+
+
 def fn_status(a):
     """Read-only view of this node's mailbox. Opens nothing, marks nothing.
 
     Exit codes (the meanings in the module docstring):
       0  read the status (whatever the unread count)
-      1  the query failed while running (connection, server error); retry may work
+      1  the query failed while running (connection, server error, malformed answer); retry may work
       2  refused: this daemon has no /status (older than 0.2.5), or HTTP 400 / 401 / 403
     🔴 A failed query is never shown as zero unread.
     """
     node = _require_acting_node(getattr(a, "node", None))
-    try:
-        code, r = call("GET", f"{MAPPING['status']}?node={node}", node=node)
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        print(f"status failed: {type(e).__name__}: {e} — do not assume the inbox is clear")
-        sys.exit(1)
-    if code == 404 and r.get("error") == "not found":
-        print("status failed: this tabd has no /status (older than 0.2.5) — do not assume the inbox is clear")
+    kind, r, _ = _status_query(node)
+    if kind == "refused":
+        print(f"status failed: {r} — do not assume the inbox is clear")
         sys.exit(2)
-    if code in (400, 401, 403):
-        print(f"status failed: HTTP {code}: {r.get('error') or r}")
-        sys.exit(2)
-    if code != 200 or "by_state" not in r:
-        print(f"status failed: HTTP {code}: {r.get('error') or r} — do not assume the inbox is clear")
+    if kind == "failed":
+        print(f"status failed: {r} — do not assume the inbox is clear")
         sys.exit(1)
     for line in _status_lines(r):
         print(line)
@@ -701,24 +715,6 @@ def fn_status(a):
 
 THREAD_CLI_LIMIT = reply_link.THREAD_PAGE_DEFAULT  # the server page size and limits live in reply_link
 
-
-
-def _wait_query(node):
-    """Node -> ("ok", answer, unopened) | ("refused", reason, None) | ("failed", reason, None) for one /status query."""
-    try:
-        code, r = call("GET", f"{MAPPING['status']}?node={node}", node=node)
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        return "failed", f"{type(e).__name__}: {e}", None
-    if code == 404 and r.get("error") == "not found":
-        return "refused", "this tabd has no /status (older than 0.2.5)", None
-    if code in (400, 401, 403):
-        return "refused", f"HTTP {code}: {r.get('error') or r}", None
-    if code != 200:
-        return "failed", f"HTTP {code}: {r.get('error') or r}", None
-    u = wake.unopened_count(r)
-    if u is None:
-        return "failed", "malformed /status answer", None
-    return "ok", r, u
 
 
 def fn_wait(a):
@@ -740,7 +736,7 @@ def fn_wait(a):
     base, failures, reason = None, 0, ""
     try:
         while True:
-            kind, r, u = _wait_query(node)
+            kind, r, u = _status_query(node)
             if kind == "refused":
                 print(f"wait refused: {r}")
                 sys.exit(2)

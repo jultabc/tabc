@@ -136,6 +136,7 @@ All code is in the `tabus` package.
 | `tabus/admin.py` | `tabm`: operator commands; reuses the `cli.py` handlers |
 | `tabus/mcp_server.py` | the optional MCP adapter |
 | `tabus/codex_queue.py` | notifications to an explicit Codex thread, and their local receipts |
+| `tabus/wake.py`, `tabus/states.py` | `tabc wait`: the wake decision and line; the delivery state names the server and the client share |
 | `tabus/reply_link.py`, `tabus/send_refusal.py`, `tabus/tac_store.py` | reply visibility, send refusals, tac storage |
 | `tabus/route_capture.py`, `tabus/terminal_frontend.py` | terminal routes the doorbell rings |
 | `tabus/nodekey.py`, `tabus/paths.py` | node keys and the state directory |
@@ -697,7 +698,8 @@ only that one READ.
 - The count is the number of unopened messages. If one message is opened and
   another arrives between two queries, the count does not change and that
   arrival is not reported. With nobody else opening this node's mail, every
-  rise is reported within `--every` seconds.
+  rise is reported after at most `--every` seconds plus the time one query
+  takes.
 
 Codex threads do not need this: see the Codex queue route above.
 
