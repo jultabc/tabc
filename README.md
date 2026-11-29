@@ -664,6 +664,43 @@ combined with `--program`.
   automatically under that ID. Losing the database or moving to another thread
   is outside this duplicate-prevention boundary.
 
+### How does a Claude Code session wake up on new mail?
+
+A session that cannot receive typed input from the doorbell (a desktop app
+window, or any terminal you would rather not type into) can wait for mail
+itself. `tabc wait` reads only `/status`: it opens nothing, marks nothing and
+records no mailbox open.
+
+```bash
+# One wake: exits 0 with one line when the unopened count rises
+tabc wait --node alice
+
+# One line per rise, for a tool that turns each output line into an event
+tabc wait --node alice --follow
+```
+
+Claude Code re-invokes a session when a background command it started exits,
+and its monitor tool turns each output line of a running command into an event.
+Start the one-wake form as a background command, or the `--follow` form as a
+monitor, from the session that should wake. A program outside the session cannot
+start it for that session.
+
+The printed line holds the counts, the oldest unopened message's id prefix and
+sender, and the read command. It never holds a subject or a body. The session
+then reads with `tabc read --node alice`, which opens each message and marks
+only that one READ.
+
+- `--every` sets the seconds between queries (2 to 600, default 10).
+- `--wake-on-existing` wakes at once when unopened mail is already waiting.
+- Exit 1 after `--max-failures` failed queries in a row (default 5): a failed
+  query never looks like an empty inbox. Exit 2 when refused.
+- The count is the number of unopened messages. If one message is opened and
+  another arrives between two queries, the count does not change and that
+  arrival is not reported. With nobody else opening this node's mail, every
+  rise is reported within `--every` seconds.
+
+Codex threads do not need this: see the Codex queue route above.
+
 ### Can an adapter write `tabus.db` directly?
 
 It can technically open SQLite, but it should not. `tabd` is the HTTP write

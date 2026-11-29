@@ -26,13 +26,14 @@ Exit codes (each command follows this table):
   2   refused to start: missing or invalid input or node identity, a usage error (argparse),
       a daemon older than the command needs, or HTTP 400 / 401 / 403; repeating gives the same
   3   send --check: the send would be refused
+  130  wait: interrupted (Ctrl-C) while waiting
 """
 
 import datetime
 import json
 import os
 
-from . import paths, reply_link, route_capture
+from . import paths, reply_link, route_capture, wake
 import sys
 import time
 import urllib.error
@@ -700,6 +701,69 @@ def fn_status(a):
 
 THREAD_CLI_LIMIT = reply_link.THREAD_PAGE_DEFAULT  # the server page size and limits live in reply_link
 
+
+
+def _wait_query(node):
+    """Node -> ("ok", answer, unopened) | ("refused", reason, None) | ("failed", reason, None) for one /status query."""
+    try:
+        code, r = call("GET", f"{MAPPING['status']}?node={node}", node=node)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return "failed", f"{type(e).__name__}: {e}", None
+    if code == 404 and r.get("error") == "not found":
+        return "refused", "this tabd has no /status (older than 0.2.5)", None
+    if code in (400, 401, 403):
+        return "refused", f"HTTP {code}: {r.get('error') or r}", None
+    if code != 200:
+        return "failed", f"HTTP {code}: {r.get('error') or r}", None
+    u = wake.unopened_count(r)
+    if u is None:
+        return "failed", "malformed /status answer", None
+    return "ok", r, u
+
+
+def fn_wait(a):
+    """Wait for new unopened mail of one node -> exit 0 with one line (or one line per rise with --follow).
+
+    Reads only /status: opens nothing, marks nothing, records no mailbox open.
+    Exit codes: 0 new mail · 1 the query failed --max-failures times in a row · 2 refused (usage, node identity, key, HTTP 400/401/403, a tabd without /status)."""
+    node = _require_acting_node(getattr(a, "node", None))
+    if not (wake.EVERY_MIN <= a.every <= wake.EVERY_MAX):
+        print(f"--every must be {wake.EVERY_MIN:g} to {wake.EVERY_MAX:g} seconds")
+        sys.exit(2)
+    if not (wake.FAILURES_MIN <= a.max_failures <= wake.FAILURES_MAX):
+        print(f"--max-failures must be {wake.FAILURES_MIN} to {wake.FAILURES_MAX}")
+        sys.exit(2)
+    nk = _nodekey()
+    if not os.path.exists(_node_key_path(nk, node)):
+        print(f"wait refused: no signing key for {node} on this installation")
+        sys.exit(2)
+    base, failures, reason = None, 0, ""
+    try:
+        while True:
+            kind, r, u = _wait_query(node)
+            if kind == "refused":
+                print(f"wait refused: {r}")
+                sys.exit(2)
+            if kind == "failed":
+                failures, reason = failures + 1, r
+                if failures >= a.max_failures:
+                    print(f"wait stopped: /status failed {failures} times in a row ({reason}) — do not assume the inbox is clear")
+                    sys.exit(1)
+            else:
+                failures = 0
+                if base is None:
+                    woke, base = (u > 0 if a.wake_on_existing else False), u
+                    was = 0
+                else:
+                    was = base
+                    woke, base = wake.decide(base, u)
+                if woke:
+                    print(wake.wake_line(node, u, was, r), flush=True)
+                    if not a.follow:
+                        sys.exit(0)
+            time.sleep(a.every)
+    except KeyboardInterrupt:
+        sys.exit(130)
 
 def fn_thread(a):
     """One thread as this node sees it: indentation is reply depth. Read only.
@@ -1557,6 +1621,19 @@ COMMANDS = {
         fn_status,
         "this node's unread mail: counts, the oldest, and where it blocks a send. Opens and marks nothing. Exit 0 read, 1 query failed, 2 daemon cannot answer",
         [(("--node",), dict(default=None, help="acting node; falls back to TABC_NODE"))],
+    ),
+    "wait": (
+        fn_wait,
+        "wait until this node has new unopened mail, print one line and exit 0. Reads only /status: "
+        "opens nothing, marks nothing. --follow prints a line per rise and keeps running. "
+        "Exit 0 new mail, 1 the query failed --max-failures times in a row, 2 refused",
+        [
+            (("--node",), dict(default=None, help="acting node; falls back to TABC_NODE")),
+            (("--every",), dict(type=float, default=wake.EVERY_DEFAULT, help=f"seconds between queries, {wake.EVERY_MIN:g} to {wake.EVERY_MAX:g} (default {wake.EVERY_DEFAULT:g})")),
+            (("--follow",), dict(action="store_true", help="print a line for every rise and keep running")),
+            (("--wake-on-existing",), dict(action="store_true", help="wake at the first successful query when unopened mail is already waiting")),
+            (("--max-failures",), dict(type=int, default=wake.FAILURES_DEFAULT, help=f"stop with exit 1 after this many failed queries in a row, {wake.FAILURES_MIN} to {wake.FAILURES_MAX} (default {wake.FAILURES_DEFAULT})")),
+        ],
     ),
     "thread": (
         fn_thread,
