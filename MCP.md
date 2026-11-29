@@ -4,6 +4,10 @@ The optional adapter exposes tabc tools over stdio. The MCP client starts the
 adapter as a child process. The adapter signs local HTTP requests to tabd using
 one registered node. It does not start tabd, register nodes or execute messages.
 
+The adapter is not required. Claude Code and Codex desktop sessions that can run
+shell commands use the `tabc` CLI directly, including `tabc wait` and Codex queue
+registration. Use MCP only for a client that cannot run the CLI.
+
 ## Install
 
 The MCP adapter is included starting with tabc 0.1.5.

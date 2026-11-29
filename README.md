@@ -461,6 +461,8 @@ This repository includes an optional [MCP server](MCP.md) for desktop agents
 and a [Java client](clients/java/) for programs. Both use the local HTTP API.
 The MCP adapter supports DM, TAC history and sending, and explicit delivery
 acknowledgements. It does not wake desktop agents on message arrival.
+It is not required: Claude Code and Codex desktop sessions that can run shell
+commands use the `tabc` CLI directly.
 The Codex queue adapter is a separate notification path, not an MCP capability
 or general desktop-app notification support.
 
