@@ -609,6 +609,16 @@ without typing into a terminal. It is separate from the MCP adapter. Validation
 was performed with codex-cli 0.162.1 on macOS; other versions and desktop hosts
 are not covered by that result.
 
+The Codex desktop app inside the ChatGPT app is also recognized: a conversation
+whose commands run under the app's bundled `codex app-server`, below the app's
+`Codex (Aperitif)` helper and the app itself, all installed under
+`/Applications/ChatGPT.app`. Registration reads process values through libproc
+there, so it works inside the conversation's sandbox. This was checked with
+Codex Framework 158.0.8127.89 on macOS. Another install location is refused.
+The notifier still needs a standalone native `codex` on its own `PATH` to deliver;
+with only the app's bundled binary, registration succeeds and each notification
+ends as `UNKNOWN`.
+
 1. Replace and verify the running notifier with 0.2.1 or later
    before registering queue routes. Run one notifier, not two. An older
    notifier records `UNSUPPORTED` for this route.

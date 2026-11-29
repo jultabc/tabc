@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import stat
 import subprocess
 import sys
 
@@ -105,7 +106,60 @@ def _session_reference(value):
             and value not in {"app-server", "mcp-server", "exec", "headless"})
 
 
-def process_info(pid):
+class _BsdInfo(ctypes.Structure):
+    """struct proc_bsdinfo from <sys/proc_info.h> (PROC_PIDTBSDINFO)."""
+
+    _fields_ = [(name, ctypes.c_uint32) for name in (
+        "pbi_flags", "pbi_status", "pbi_xstatus", "pbi_pid", "pbi_ppid", "pbi_uid",
+        "pbi_gid", "pbi_ruid", "pbi_rgid", "pbi_svuid", "pbi_svgid", "rfu_1")] + [
+        ("pbi_comm", ctypes.c_char * 16), ("pbi_name", ctypes.c_char * 32)] + [
+        (name, ctypes.c_uint32) for name in (
+            "pbi_nfiles", "pbi_pgid", "pbi_pjobc", "e_tdev", "e_tpgid")] + [
+        ("pbi_nice", ctypes.c_int32), ("pbi_start_tvsec", ctypes.c_uint64),
+        ("pbi_start_tvusec", ctypes.c_uint64)]
+
+
+PROC_PIDTBSDINFO = 3
+NODEV = 0xFFFFFFFF
+NO_TTY = "??"
+
+
+def _signed(value):
+    """A uint32 field -> the signed pid_t value ps prints."""
+    return value - (1 << 32) if value >= (1 << 31) else value
+
+
+def _darwin_row(pid, proc_pidinfo=None, devname=None):
+    """A pid -> (uid, ppid, pgid, tpgid, tty) from libproc, or None when any value is unproved."""
+    if proc_pidinfo is None or devname is None:
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+        lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                                     ctypes.c_void_p, ctypes.c_int]
+        lib.proc_pidinfo.restype = ctypes.c_int
+        libc = ctypes.CDLL(None)
+        libc.devname.argtypes = [ctypes.c_uint32, ctypes.c_uint16]
+        libc.devname.restype = ctypes.c_char_p
+        proc_pidinfo = proc_pidinfo or lib.proc_pidinfo
+        devname = devname or libc.devname
+    info = _BsdInfo()
+    size = ctypes.sizeof(info)
+    if proc_pidinfo(int(pid), PROC_PIDTBSDINFO, 0, ctypes.byref(info), size) != size:
+        return None
+    if info.pbi_pid != int(pid):
+        return None
+    if info.e_tdev == NODEV:
+        tty = NO_TTY
+    else:
+        name = devname(info.e_tdev, stat.S_IFCHR)
+        if not name:
+            return None
+        tty = os.fsdecode(name)
+    return (info.pbi_uid, _signed(info.pbi_ppid), _signed(info.pbi_pgid),
+            _signed(info.e_tpgid), tty)
+
+
+def _ps_row(pid):
+    """A pid -> (uid, ppid, pgid, tpgid, tty) from ps, or None."""
     row = subprocess.run(
         ["ps", "-p", str(pid), "-o", "uid=,ppid=,pgid=,tpgid=,tty="],
         capture_output=True, text=True, timeout=1, check=False,
@@ -113,11 +167,31 @@ def process_info(pid):
     fields = row.stdout.split()
     if row.returncode or len(fields) != 5:
         return None
+    return (int(fields[0]), int(fields[1]), int(fields[2]), int(fields[3]), fields[4])
+
+
+def process_row(pid):
+    """A pid -> (uid, ppid, pgid, tpgid, tty), or None; on macOS libproc first, then ps for what libproc cannot read."""
+    if sys.platform == "darwin":
+        row = _darwin_row(pid)
+        if row is not None:
+            return row
+        try:
+            return _ps_row(pid)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+    return _ps_row(pid)
+
+
+def process_info(pid):
+    """A pid -> process_row(pid) plus (args,), or None when either is unproved."""
+    row = process_row(pid)
+    if row is None:
+        return None
     args = native_arguments(pid)
     if not args:
         return None
-    return (int(fields[0]), int(fields[1]), int(fields[2]), int(fields[3]),
-            fields[4], args)
+    return row + (args,)
 
 
 def input_terminal(pid):

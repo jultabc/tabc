@@ -15,6 +15,7 @@ returns DELIVER_UNSUPPORTED.
 """
 
 import os
+from pathlib import Path
 import re
 import sqlite3
 import subprocess
@@ -44,12 +45,65 @@ def deliver_notification(target, notification_id, message, auto_enter):
         return "UNKNOWN", -1
 
 
-def capture_current_thread():
-    """Accept per-request thread identity only below a native managed daemon.
+DESKTOP_CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+DESKTOP_HELPER_ROOT = ("/", "Applications", "ChatGPT.app", "Contents", "Frameworks",
+                       "Codex Framework.framework", "Versions")
+DESKTOP_HELPER_TAIL = ("Helpers", "Codex (Aperitif).app", "Contents", "MacOS", "Codex (Aperitif)")
+DESKTOP_APP = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+MANAGED_DAEMON_ARGS = ["app-server", "--listen", "unix://",
+                       "--analytics-default-enabled", "--managed-daemon"]
+_VERSION_PART = re.compile(r"[0-9][0-9.]*")
+DAEMON_TTYS = ("??", "?")
 
-    No terminal ownership is inferred. Shared daemon ancestry is used only to
-    identify the execution product. Same-OS-user environment forgery is outside
-    this local routing check, as for existing terminal route capture.
+
+def is_desktop_helper(executable):
+    """A real executable path -> True only for the ChatGPT app's Codex (Aperitif) helper of one numeric version."""
+    parts = Path(executable).parts
+    head, tail = len(DESKTOP_HELPER_ROOT), len(DESKTOP_HELPER_TAIL)
+    if len(parts) != head + 1 + tail:
+        return False
+    return (parts[:head] == DESKTOP_HELPER_ROOT and parts[head + 1:] == DESKTOP_HELPER_TAIL
+            and _VERSION_PART.fullmatch(parts[head]) is not None)
+
+
+def is_desktop_app_server(args):
+    """Argv -> True when it is codex, then zero or more "-c <value>" pairs, then "app-server"."""
+    if not args or os.path.basename(args[0]) != "codex":
+        return False
+    i = 1
+    while i < len(args) and args[i] == "-c":
+        if i + 1 >= len(args) or not args[i + 1]:
+            return False
+        i += 2
+    return i < len(args) and args[i] == "app-server"
+
+
+def _desktop_chain(server_pid, server_info, inspect, executable_of):
+    """Boundary pid and info -> [(pid, info, executable)] for server, helper and app, or None unless all match."""
+    helper_pid = server_info[1]
+    helper = inspect(helper_pid)
+    if helper is None:
+        return None
+    app_pid = helper[1]
+    app = inspect(app_pid)
+    if app is None or app[1] != 1:
+        return None
+    chain = [(server_pid, server_info, DESKTOP_CODEX),
+             (helper_pid, helper, executable_of(helper_pid)),
+             (app_pid, app, executable_of(app_pid))]
+    if not chain[1][2] or not is_desktop_helper(chain[1][2]) or chain[2][2] != DESKTOP_APP:
+        return None
+    if any(info[0] != server_info[0] or info[4] not in DAEMON_TTYS for _, info, _ in chain):
+        return None
+    return chain
+
+
+def capture_current_thread():
+    """The current CODEX_THREAD_ID, or None unless the first ancestor in another session is a recognized Codex app-server.
+
+    Recognized: the standalone managed daemon, or the ChatGPT desktop app's bundled app-server under its
+    Codex (Aperitif) helper and the app itself. This identifies the execution product, not thread ownership;
+    same-OS-user environment forgery is outside this local routing check.
     """
     from .terminal_frontend import process_info, native_executable, executable_kind
     import pwd
@@ -69,15 +123,22 @@ def capture_current_thread():
                 return None
             if os.getsid(pid) != session:
                 executable = native_executable(pid)
+                if executable == DESKTOP_CODEX:
+                    if not is_desktop_app_server(info[5]):
+                        return None
+                    chain = _desktop_chain(pid, info, process_info, native_executable)
+                    if chain is None:
+                        return None
+                    for p, first, exe in chain:
+                        if process_info(p) != first or native_executable(p) != exe:
+                            return None
+                    return target
                 if not executable or executable_kind(executable, home) != "codex":
                     return None
-                if info[2] != pid or info[4] not in ("??", "?"):
+                if info[2] != pid or info[4] not in DAEMON_TTYS:
                     return None
                 args = info[5]
-                if os.path.basename(args[0]) != "codex" or args[1:] != [
-                    "app-server", "--listen", "unix://",
-                    "--analytics-default-enabled", "--managed-daemon",
-                ]:
+                if os.path.basename(args[0]) != "codex" or args[1:] != MANAGED_DAEMON_ARGS:
                     return None
                 if process_info(pid) != info or native_executable(pid) != executable:
                     return None
