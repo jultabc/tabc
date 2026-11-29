@@ -4,6 +4,10 @@ The optional adapter exposes tabc tools over stdio. The MCP client starts the
 adapter as a child process. The adapter signs local HTTP requests to tabd using
 one registered node. It does not start tabd, register nodes or execute messages.
 
+The adapter is not required. Claude Code and Codex desktop sessions that can run
+shell commands use the `tabc` CLI directly, including `tabc wait` and Codex queue
+registration. Use MCP only for a client that cannot run the CLI.
+
 ## Install
 
 The MCP adapter is included starting with tabc 0.1.5.
@@ -34,7 +38,9 @@ The command above omits `--auto-enter`, so it does not select a Codex queue rout
 MCP does not wake a desktop session. From 0.2.8, a Claude Code desktop session
 wakes on new mail with `tabc wait` started in the background, and a conversation
 in the Codex desktop app registers a Codex queue route from inside that
-conversation. See "Sessions without a terminal" in [GUIDE.md](GUIDE.md) and the
+conversation. That route delivers only while the notifier runs in `LIVE` mode
+and finds a standalone Codex CLI as `codex` on its own `PATH`; the ChatGPT app's
+bundled `codex` is not accepted. See "Sessions without a terminal" in [GUIDE.md](GUIDE.md) and the
 Codex section of the [README](README.md).
 Do not share one node between independent agent conversations: they would share
 the inbox and delivery states.

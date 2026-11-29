@@ -173,14 +173,14 @@ FIGURE = re.compile(
 #    it would not be for names. A missing name means a leak goes out; a missing
 #    convention here means one noisy line a reader dismisses. The failure runs
 #    the safe way, so the list can be short and grow when something trips it.
-HOME_CONVENTIONS = ("bin", ".local", ".config", ".cache", ".ssh", ".claude", ".tabc")
+HOME_CONVENTIONS = ("bin", ".local", ".config", ".cache", ".ssh", ".claude", ".codex", ".tabc")
 _EXC = "|".join(x.replace(".", r"\.") for x in HOME_CONVENTIONS)
 # 🔴 `$HOME/` counts as much as `~/`. A shell recipe writes the first because a
 #    tilde does not expand inside double quotes, so a check that only knew the
 #    tilde read every such recipe and saw nothing.
 LOCAL_PATH = re.compile(
     r"/(?:Users|home)/[a-z][\w.-]*"
-    r"|(?:~|\$HOME)/(?!(?:" + _EXC + r")(?:/|\b))[\w.-]+"
+    r"|(?:~|\$HOME)/(?!(?:" + _EXC + r")(?![\w-]|\.\w))[\w.-]+"
 )
 
 
