@@ -331,9 +331,7 @@ def deliver_doorbell(node_id, unread, notification_id=None):
         # The recipient may have read mail after the polling snapshot.
         return DELIVER_STALE, "metadata", 0
     else:
-        # The poller's `unread` is the whole inbox and still belongs to its
-        # watermark and ledger. The visible text describes, per scope, the latest
-        # sender and only that sender's unread count.
+        # The text names, per scope, the latest sender and that sender's unread count.
         msg = ring_text(senders)
         if msg is None:
             return DELIVER_UNKNOWN, "metadata", -1

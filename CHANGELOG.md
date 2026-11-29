@@ -12,6 +12,9 @@
   control or text-direction character), `tabc wait` prints
   `[dm/tac] N unread`. The wake condition and the notifier's text are
   unchanged.
+- `/status` now also reads the unread senders. If that lookup fails, the
+  request fails, so `tabc status` and `tabc wait` report a failed query
+  instead of an answer without the line.
 
 ## 0.2.8 — 2026-11-29
 

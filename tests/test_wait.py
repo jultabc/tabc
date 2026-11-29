@@ -4,7 +4,7 @@
 Contract:
 - decide(base, unopened): wake only when the unopened count rose; the base follows the count down.
 - A /status answer counts only when by_state holds ACCEPTED, CLAIMED and INJECTED as non-negative integers.
-- The wake line carries counts, the oldest unopened id prefix and sender only; odd characters become "?".
+- The wake line is the server's doorbell line when it is safe to show, else "[dm/tac] N unread".
 - Exit 0 on new mail, 1 after --max-failures failed queries in a row, 2 when refused.
 - A failed query never looks like an empty inbox; one success resets the failure count.
 - Against a real daemon: wait writes nothing, wakes on a DM, and --follow prints one line per rise.
@@ -84,7 +84,7 @@ check("line: the fallback names the unopened count only", wake.wake_line(4, stat
 for label, value in (("missing", ...), ("null", None), ("number", 5), ("list", [RING]), ("empty", ""), ("blank", "  \t "),
                      ("501 characters", "x" * 501), ("newline", "a\nb"), ("ESC", "a\x1b[2Jb"), ("DEL", "a\x7fb"),
                      ("C1", "a\x85b"), ("line separator", "a\u2028b"), ("paragraph separator", "a\u2029b"),
-                     ("bidi override", "a\u202eb"), ("bidi isolate", "a\u2066b"), ("LRM", "a\u200eb"), ("ALM", "a\u061cb")):
+                     ("bidi override", "a\u202eb"), ("lone surrogate", "a\ud800b"), ("low surrogate", "a\udfffb"), ("bidi isolate", "a\u2066b"), ("LRM", "a\u200eb"), ("ALM", "a\u061cb")):
     ans = status(1) if value is ... else {**status(1), "ring": value}
     got = wake.wake_line(1, ans)
     check(f"line: ring {label} -> fallback", got == "[dm/tac] 1 unread", repr(got))
@@ -92,6 +92,19 @@ for label, value in (("500 characters", "x" * 500), ("Hangul", "[dm] 1 unread ·
                      ("tac part", "[tac] plans · 2 unread · from: gus / [dm] 1 unread · from: ivy")):
     check(f"line: ring {label} is shown unchanged", wake.wake_line(1, {**status(1), "ring": value}) == value)
 check("line: a non-dict answer -> fallback", wake.wake_line(3, None) == "[dm/tac] 3 unread")
+check("line: a non-BMP character is shown", wake.wake_line(1, {**status(1), "ring": "a \U0001F600 b"}) == "a \U0001F600 b")
+PAIR = json.loads('"a \\ud83d\\ude00 b"')
+check("line: a JSON surrogate pair decodes to one character and is shown", len(PAIR) == 5 and wake.wake_line(1, {**status(1), "ring": PAIR}) == PAIR)
+LONE = json.loads('"a \\ud83d b"')
+for value in (LONE, PAIR, RING, None):
+    out = wake.wake_line(1, {**status(1), "ring": value})
+    try:
+        out.encode("utf-8")
+        printable = True
+    except UnicodeEncodeError:
+        printable = False
+    check(f"line: what wait prints encodes as UTF-8 ({ascii(value)[:24]})", printable, ascii(out))
+check("line: a lone surrogate from JSON -> fallback", wake.wake_line(1, {**status(1), "ring": LONE}) == "[dm/tac] 1 unread")
 
 # 3a. one text for the notifier and wait
 SENDERS = [{"sender": "gus", "count": 3, "tac_id": None, "tac_name": None},

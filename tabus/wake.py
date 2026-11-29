@@ -9,13 +9,14 @@ wake_line(count, answer) -> the one line printed when waking: the doorbell line,
 
 import re
 
+from . import lang as tabuslang
 from .states import UNOPENED_STATES, UNREAD_STATES
 
 EVERY_DEFAULT, EVERY_MIN, EVERY_MAX = 10.0, 2.0, 600.0
 FAILURES_DEFAULT, FAILURES_MIN, FAILURES_MAX = 5, 1, 100
 RING_SHOWN_MAX = 500
 _BLOCKED = re.compile(
-    "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]"
+    "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]"
 )
 
 
@@ -54,7 +55,7 @@ def shown_ring(value):
 
 def fallback_line(count):
     """An unopened count -> the line printed when the server's doorbell line cannot be shown."""
-    return f"[dm/tac] {count} unread"
+    return tabuslang.t("wait.ring_fallback", unread=count)
 
 
 def wake_line(count, answer):
