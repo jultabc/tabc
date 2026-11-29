@@ -31,6 +31,11 @@ Do not use `--program`: it creates a send-only node that cannot receive messages
 Registration from iTerm2 or tmux can capture that terminal's notification route.
 Inspect the registration output; a terminal route does not notify the desktop app.
 The command above omits `--auto-enter`, so it does not select a Codex queue route.
+MCP does not wake a desktop session. From 0.2.8, a Claude Code desktop session
+wakes on new mail with `tabc wait` started in the background, and a conversation
+in the Codex desktop app registers a Codex queue route from inside that
+conversation. See "Sessions without a terminal" in [GUIDE.md](GUIDE.md) and the
+Codex section of the [README](README.md).
 Do not share one node between independent agent conversations: they would share
 the inbox and delivery states.
 

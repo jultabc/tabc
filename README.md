@@ -618,7 +618,8 @@ whose commands run under the app's bundled `codex app-server`, below the app's
 `Codex (Aperitif)` helper and the app itself, all installed under
 `/Applications/ChatGPT.app`. Registration reads process values through libproc
 there, so it works inside the conversation's sandbox. This was checked with
-Codex Framework 158.0.8127.89 on macOS. Another install location is refused.
+Codex Framework 158.0.8127.89 on macOS. From another install location the queue
+route is not selected; registration then follows the order below.
 The notifier still needs a standalone native `codex` on its own `PATH` to deliver;
 with only the app's bundled binary, registration succeeds and each notification
 ends as `UNKNOWN`.
@@ -717,6 +718,14 @@ release, a blank line, more than 500 characters, or a control or
 text-direction character), `tabc wait` prints `[dm/tac] N unread`, where N is
 the unopened count. The session then reads with `tabc read --node alice`,
 which opens each message and marks only that one READ.
+
+The one-wake form exits after one wake. After the session handles the mail,
+start it again in the background before the session goes idle; otherwise the
+next message does not wake it:
+
+```bash
+tabc wait --node alice --wake-on-existing
+```
 
 - `--every` sets the seconds between queries (2 to 600, default 10).
 - `--wake-on-existing` wakes at once when unopened mail is already waiting.
