@@ -74,6 +74,7 @@ from zoneinfo import ZoneInfo
 from . import bus  # one source for what unread means and who sent it
 from . import doorbell_poll  # the ledger layer
 from . import lang as tabuslang  # message catalogue; t() never raises
+from .ring import ring_text
 from . import paths
 
 # 🔴 Read-only. The message store has exactly one writer, and this daemon is not it.
@@ -309,22 +310,6 @@ def unread_senders(node_id):
         return None
 
 
-def format_doorbell_who(senders):
-    """The "who from" line: 🔴 only the most recent sender.
-
-    It used to list every sender across all accumulated unread. That filled the
-    line with old backlog and read as if all of it had just arrived. A doorbell is
-    a fresh nudge — who just wrote — not an inbox summary. So: one name, the latest.
-
-    The name needs no verification mark any more: every request is signed by the
-    acting node's key and a send must come from that node, so a sender cannot be
-    forged. The name shown is the authenticated sender.
-    """
-    if not senders:
-        return ""
-    return f"{senders[0]['sender']}"
-
-
 def deliver_doorbell(node_id, unread, notification_id=None):
     """Attempt one delivery. Returns (outcome, adapter, match_count).
 
@@ -346,34 +331,11 @@ def deliver_doorbell(node_id, unread, notification_id=None):
         # The recipient may have read mail after the polling snapshot.
         return DELIVER_STALE, "metadata", 0
     else:
-        latest = senders[0] if senders else None
-        has_pair = (
-            isinstance(latest, dict)
-            and bool(latest.get("sender"))
-            and latest.get("count") is not None
-        )
-        who = format_doorbell_who([latest] if has_pair else [])
-        sender_unread = latest["count"] if has_pair else None
         # The poller's `unread` is the whole inbox and still belongs to its
-        # watermark and ledger. The visible pair must describe one thing: the
-        # latest sender and only that sender's unread count.
-        # The old verified-count aggregate stays deliberately absent: every request
-        # is signed, so verification is not a second count axis in this display.
-        if who and sender_unread is not None:
-            parts = []
-            seen_scopes = set()
-            for item in senders:
-                scope = item.get("tac_id")
-                if scope in seen_scopes:
-                    continue
-                seen_scopes.add(scope)
-                key = "doorbell.ring_tac" if scope else "doorbell.ring"
-                parts.append(tabuslang.t(
-                    key, who=item["sender"], unread=item["count"],
-                    tac=item.get("tac_name") or scope,
-                ))
-            msg = " / ".join(parts)
-        else:
+        # watermark and ledger. The visible text describes, per scope, the latest
+        # sender and only that sender's unread count.
+        msg = ring_text(senders)
+        if msg is None:
             return DELIVER_UNKNOWN, "metadata", -1
     route = route_for(node_id)
     if route == "?ERROR":

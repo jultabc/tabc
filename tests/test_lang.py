@@ -78,23 +78,23 @@ check("9 English exists and any optional Korean catalogue has matching keys", bo
 
 print("English alarm integration")
 from tabus import doorbell as va  # noqa: E402
+from tabus.ring import ring_text  # noqa: E402
 
-# Show only senders[0], even with two senders in the input.
-# An alarm is a new knock, not an inbox summary; no additional-sender count suffix.
+# One part per scope: with two senders in the same scope, only the latest is shown.
 senders = [
-    {"sender": "bob", "count": 3, "verified": False},
-    {"sender": "alice", "count": 1, "verified": False},
+    {"sender": "bob", "count": 3, "tac_id": None},
+    {"sender": "alice", "count": 1, "tac_id": None},
 ]
 os.environ.pop("TABC_LANG", None)
 check(
-    "10 ko who = 'bob' (representative only; verified signature means no unverified marker)",
-    va.format_doorbell_who(senders) == "bob",
+    "10 ring shows the latest sender of the scope only",
+    ring_text(senders) == "[dm] 3 unread · from: bob",
 )
 
 os.environ["TABC_LANG"] = "en"
 check(
-    "11 en who = 'bob' (representative only; no marker)",
-    va.format_doorbell_who(senders) == "bob",
+    "11 en ring shows the latest sender of the scope only",
+    ring_text(senders) == "[dm] 3 unread · from: bob",
 )
 
 captured = {}

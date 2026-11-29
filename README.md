@@ -700,10 +700,23 @@ Start the one-wake form as a background command, or the `--follow` form as a
 monitor, from the session that should wake. A program outside the session cannot
 start it for that session.
 
-The printed line holds the counts, the oldest unopened message's id prefix and
-sender, and the read command. It never holds a subject or a body. The session
-then reads with `tabc read --node alice`, which opens each message and marks
-only that one READ.
+The printed line is the same text the notifier delivers to a terminal or a
+Codex conversation, built by the same function on the server:
+
+```text
+[dm] 1 unread · from: bob
+[tac] plans · 2 unread · from: carol / [dm] 1 unread · from: bob
+```
+
+It never holds a subject or a body. Each part names the latest sender of one
+scope (direct mail, or one tac) and that sender's unread count there, so the
+numbers do not add up to the whole inbox. `tabc wait` wakes on the unopened
+count; the line counts unread mail, which also includes opened mail not yet
+marked READ. When the server's line cannot be shown (a `tabd` older than this
+release, a blank line, more than 500 characters, or a control or
+text-direction character), `tabc wait` prints `[dm/tac] N unread`, where N is
+the unopened count. The session then reads with `tabc read --node alice`,
+which opens each message and marks only that one READ.
 
 - `--every` sets the seconds between queries (2 to 600, default 10).
 - `--wake-on-existing` wakes at once when unopened mail is already waiting.
