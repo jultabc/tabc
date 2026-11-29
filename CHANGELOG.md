@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `tabc wait` prints the same line the notifier delivers
+  (`[dm] 1 unread · from: bob`), built by one function on the server and
+  returned in the new `ring` field of `/status`. The earlier
+  `tabc: <node> has new mail ...` line is gone. When the server's line cannot
+  be shown (an older `tabd`, a blank line, more than 500 characters, or a
+  control or text-direction character), `tabc wait` prints
+  `[dm/tac] N unread`. The wake condition and the notifier's text are
+  unchanged.
+- `/status` now also reads the unread senders. If that lookup fails, the
+  request fails, so `tabc status` and `tabc wait` report a failed query
+  instead of an answer without the line.
+
 ## 0.2.8 — 2026-11-29
 
 ### Added

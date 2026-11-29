@@ -3,18 +3,21 @@
 decide(base, unopened) -> (wake, new_base)
 unopened(by_state) -> ACCEPTED + CLAIMED, missing states as 0 (the count tabc status shows)
 unopened_count(answer) -> the same count after checking the answer, or None when it is malformed
-wake_line(node, count, base, answer) -> the one line printed when waking; no subject, no body
+shown_ring(value) -> the server's doorbell line when it is safe to print, else None
+wake_line(count, answer) -> the one line printed when waking: the doorbell line, or the fallback line
 """
 
 import re
 
+from . import lang as tabuslang
 from .states import UNOPENED_STATES, UNREAD_STATES
 
-ID_SHOWN = 8  # id characters shown in the wake line
 EVERY_DEFAULT, EVERY_MIN, EVERY_MAX = 10.0, 2.0, 600.0
 FAILURES_DEFAULT, FAILURES_MIN, FAILURES_MAX = 5, 1, 100
-_ID_RE = re.compile(r"[0-9a-f-]+")
-NODE_SHOWN_MAX = 64
+RING_SHOWN_MAX = 500
+_BLOCKED = re.compile(
+    "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]"
+)
 
 
 def decide(base, unopened):
@@ -41,31 +44,21 @@ def unopened_count(answer):
     return unopened(by_state)
 
 
-def clean_id(value):
-    """A message id -> its first ID_SHOWN characters when it is only 0-9, a-f and -, else "?"."""
-    if isinstance(value, str) and _ID_RE.fullmatch(value):
-        return value[:ID_SHOWN]
-    return "?"
+def shown_ring(value):
+    """A /status "ring" value -> itself when it is a non-blank string of at most RING_SHOWN_MAX characters with no blocked character, else None."""
+    if not isinstance(value, str) or not value.strip() or len(value) > RING_SHOWN_MAX:
+        return None
+    if _BLOCKED.search(value):
+        return None
+    return value
 
 
-def clean_node(value):
-    """A node name -> itself when nodekey.is_safe_node_id accepts it and it is at most NODE_SHOWN_MAX characters, else "?"."""
-    from .nodekey import is_safe_node_id
-
-    if isinstance(value, str) and len(value) <= NODE_SHOWN_MAX and is_safe_node_id(value):
-        return value
-    return "?"
+def fallback_line(count):
+    """An unopened count -> the line printed when the server's doorbell line cannot be shown."""
+    return tabuslang.t("wait.ring_fallback", unread=count)
 
 
-def wake_line(node, count, base, answer):
-    """Node, counts and the /status answer -> the wake line: counts, the oldest unopened id prefix and sender, the read command."""
-    oldest = answer.get("oldest") if isinstance(answer, dict) else None
-    first = oldest.get("unopened") if isinstance(oldest, dict) else None
-    if isinstance(first, dict):
-        where = f" oldest {clean_id(first.get('id'))} from {clean_node(first.get('from'))}."
-    else:
-        where = ""
-    return (
-        f"tabc: {node} has new mail (unopened {count}, was {base}).{where}"
-        f" Read with: tabc read --node {node}"
-    )
+def wake_line(count, answer):
+    """The unopened count and the /status answer -> the server's doorbell line when it can be shown, else the fallback line."""
+    ring = shown_ring(answer.get("ring")) if isinstance(answer, dict) else None
+    return ring if ring is not None else fallback_line(count)

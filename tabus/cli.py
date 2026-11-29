@@ -749,12 +749,10 @@ def fn_wait(a):
                 failures = 0
                 if base is None:
                     woke, base = (u > 0 if a.wake_on_existing else False), u
-                    was = 0
                 else:
-                    was = base
                     woke, base = wake.decide(base, u)
                 if woke:
-                    print(wake.wake_line(node, u, was, r), flush=True)
+                    print(wake.wake_line(u, r), flush=True)
                     if not a.follow:
                         sys.exit(0)
             time.sleep(a.every)

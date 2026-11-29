@@ -38,6 +38,7 @@ from . import paths, reply_link
 from . import nodekey  # base58 signature decoding, for verifying /send
 from .send_refusal import declared_length, request_length_refusal
 from . import bus as tabus  # the store; kept under its old name so call sites read the same
+from .ring import ring_text
 
 HOLD_SEC = 25  # longest a long-poll waits
 POLL_TICK = 0.5  # how often a waiting long-poll re-checks
@@ -456,7 +457,9 @@ class BusHandler(BaseHTTPRequestHandler):
                 return self._json(403, {"error": "a node may read only its own mailbox"})
             con = self._connect()
             st = tabus.bus_inbox_status(con, node)
+            senders = tabus.bus_unread_senders(con, node, include_tac=True)
             con.close()
+            st["ring"] = ring_text(senders) if senders else None
             st["checked_at"] = tabus.now_iso()
             return self._json(200, st)
 
