@@ -76,7 +76,7 @@ DB_PATH = os.environ.get(
 #    drifted once already — 0.1.0.post1 shipped while this said 0.1.0. Bump
 #    both together; tests/test_version_agreement.py fails the build otherwise.
 #    Do not copy the number into documentation.
-__version__ = "0.2.7"
+__version__ = "0.2.8"
 PROTOCOL_VERSION = "tabus.v1"
 
 # TTLs. Past these, a derived status counts as old.
@@ -865,7 +865,7 @@ def migrate(con):
 #   fold INJECTED into fetching and unread mail pours out on every call
 # So they stay separate: listing, taking what is new, and reopening one on purpose.
 
-UNREAD_STATES = ("ACCEPTED", "CLAIMED", "INJECTED")
+from .states import UNOPENED_STATES, UNREAD_STATES  # noqa: E402
 
 # 🔴 One source for the transition table, shared by the CLI and the HTTP paths.
 # INJECTED comes only from CLAIMED, READ only from INJECTED, PROCESSED only from
@@ -1962,7 +1962,7 @@ SEND_CHECK_PASSED = "send-check-passed"
 # 🔴 The send gate's conditions, written once. _send_blockers (the gate) and
 #    bus_inbox_status (what `tabc status` shows as blocking) both build on these, so
 #    the two cannot drift apart.
-BLOCKING_STATES_SQL = "d.state IN ('ACCEPTED','CLAIMED')"
+BLOCKING_STATES_SQL = "d.state IN (" + ",".join(f"'{s}'" for s in UNOPENED_STATES) + ")"
 DM_SCOPE_SQL = "m.tac_id IS NULL AND m.broadcast = 0"
 
 

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.8 — 2026-11-29
+
+### Added
+
+- `tabc wait --node <name>`: waits until the node's unopened count (ACCEPTED +
+  CLAIMED, the count `tabc status` shows) rises, prints one line and exits 0.
+  A session that cannot receive typed input (a desktop app, a background
+  command) runs it in the background and is woken when it exits. It only calls
+  the read-only `/status`; it opens nothing and changes no state. Options:
+  `--every` (seconds between queries, default 10), `--follow` (keep waiting
+  after each wake), `--wake-on-existing` (wake at once if mail is already
+  unopened), `--max-failures` (failed queries in a row before exit 1, default 5).
+  Ctrl-C exits 130.
+- Codex queue registration from the Codex desktop app inside the ChatGPT app:
+  a conversation whose commands run under the app's bundled `codex app-server`,
+  below the app's `Codex (Aperitif)` helper and the app itself, all under
+  `/Applications/ChatGPT.app`. Another install location is refused.
+
+### Changed
+
+- On macOS, process values (owner, parent, process group, terminal) are read
+  through libproc, so Codex registration works inside a conversation's sandbox
+  where `ps` cannot run. `ps` is used only for processes libproc cannot read;
+  a libproc answer that does not check out is refused, not replaced.
+- `tabc status` and `tabc wait` share one `/status` query. A refusal or failure
+  prints a fixed reason (`HTTP 403`, `no answer (OSError)`) instead of server
+  text, and an answer of the wrong shape exits 1.
+
 ## 0.2.7 — 2026-11-23
 
 ### Added

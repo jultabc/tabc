@@ -57,7 +57,15 @@ def _stream_is_tty(stream):
 
 
 def _process_row(pid):
-    """Return ``(parent_pid, tty)`` from ps, or None when it cannot be proved."""
+    """A pid -> ``(parent_pid, tty)``, or None when it cannot be proved; libproc on macOS, ps elsewhere."""
+    if sys.platform == "darwin":
+        from .terminal_frontend import process_row
+
+        try:
+            row = process_row(pid)
+        except OSError:
+            return None
+        return None if row is None else (row[1], row[4])
     try:
         result = subprocess.run(
             ["ps", "-o", "ppid=,tty=", "-p", str(pid)],
