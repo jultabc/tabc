@@ -626,9 +626,10 @@ whose commands run under the app's bundled `codex app-server`, below the app's
 there, so it works inside the conversation's sandbox. This was checked with
 Codex Framework 158.0.8127.89 on macOS. From another install location the queue
 route is not selected; registration then follows the order below.
-The notifier still needs a standalone native `codex` on its own `PATH` to deliver;
-with only the app's bundled binary, registration succeeds and each notification
-ends as `UNKNOWN`.
+The notifier still needs a standalone native `codex` on its own `PATH` to deliver
+(`~/.codex/packages/standalone/releases/<version>/bin/codex`), and it delivers only
+in `LIVE` mode. With only the app's bundled binary, registration succeeds and each
+notification ends as `UNKNOWN`.
 
 1. Replace and verify the running notifier with 0.2.1 or later
    before registering queue routes. Run one notifier, not two. An older

@@ -100,7 +100,7 @@ sqlite3 "file:$HOME/.tabc/tabus.db?mode=ro" \
 | Outcome | What it means |
 |---|---|
 | `QUEUED` | Codex accepted the notification input for that thread. It is not `READ`, and the text can appear after the current reply ends |
-| `UNKNOWN` | The submission result is uncertain. The same notification is not submitted again automatically. Check the inbox with `dm`. If every notification ends here, check that the notifier's own `PATH` has a native `codex` and that its Codex environment reaches the same local daemon |
+| `UNKNOWN` | The submission result is uncertain. The same notification is not submitted again automatically. Check the inbox with `dm`. If every notification ends here, check that `codex` on the notifier's own `PATH` resolves to the standalone install (`~/.codex/packages/standalone/releases/<version>/bin/codex`) and that its Codex environment reaches the same local daemon. The ChatGPT app's bundled `codex` is not accepted |
 | `DISABLED` | Automatic submission is off for the route, so nothing was submitted. Register again with `--auto-enter on` |
 | `UNSUPPORTED` | The running notifier predates the queue adapter. Replace it with the matching release, then register again |
 
@@ -123,6 +123,16 @@ app's bundled `codex app-server` in `/Applications/ChatGPT.app`. Check that the
 output shows `route=codex-queue`. After upgrading from 0.2.7 or earlier,
 register again from each conversation.
 
+Registration alone does not deliver. A queued notification also needs:
+
+- the notifier running with `DOORBELL_MODE=LIVE`. The default, `SHADOW`, only
+  records what it would have submitted.
+- a standalone Codex CLI that the notifier finds as `codex` on its own `PATH`,
+  installed under `~/.codex/packages/standalone/releases/<version>/bin/codex`.
+  The ChatGPT app's bundled `codex` is not accepted; with only that binary,
+  each notification ends as `UNKNOWN`.
+- the ChatGPT app installed at `/Applications/ChatGPT.app`.
+
 | Command | Queue route captured | Queue route not captured |
 |---|---|---|
 | `--kind codex --auto-enter on` | Codex queue route | A terminal route verified by this command, if any. Otherwise refused (exit 2): registration is not sent and existing routes are unchanged |
@@ -138,7 +148,7 @@ How each kind of session learns about new mail (0.2.8):
 | Session | How new mail reaches it |
 |---|---|
 | A terminal (iTerm2, tmux) | The notifier types the notification into the registered terminal |
-| Codex desktop app in the ChatGPT app | The notifier queues the notification into the registered conversation |
+| Codex desktop app in the ChatGPT app | The notifier, running in `LIVE` mode with a standalone Codex CLI, queues the notification into the registered conversation |
 | Claude Code desktop app | `tabc wait`, started in the background by the session |
 
 A session that cannot receive typed input, such as a Claude Code desktop app
