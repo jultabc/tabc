@@ -288,5 +288,25 @@ check(
     "release_terminal_route" not in p and "release_host_id" not in p,
 )
 
+# Release set = the adapters route capture can produce, from one source.
+from tabus import bus as tabus_bus  # noqa: E402
+from tabus import route_capture  # noqa: E402
+
+check("bus uses route_capture.TERMINAL_ADAPTERS", tabus_bus.TERMINAL_ADAPTERS is route_capture.TERMINAL_ADAPTERS)
+declared = {v for k, v in vars(route_capture).items() if k.endswith("_ADAPTER") and isinstance(v, str)}
+check("every *_ADAPTER constant is in TERMINAL_ADAPTERS", declared == set(route_capture.TERMINAL_ADAPTERS), str(declared))
+captured = set()
+for env in (
+    {"TMUX": "/tmp/tmux-1/default,1,0", "TMUX_PANE": "%3"},
+    {"ITERM_SESSION_ID": "w0t1p0:GUID-Z"},
+):
+    d = route_capture.inspect_route(env, terminal_tty=lambda: "ttys009", route_tty=lambda a, t: "ttys009")
+    captured.add(d.adapter)
+check(
+    "adapters captured from tmux and iTerm2 environments equal TERMINAL_ADAPTERS",
+    captured == set(route_capture.TERMINAL_ADAPTERS),
+    str(captured),
+)
+
 print(f"\n{'FAIL' if fails else 'ALL PASS'} — {len(fails)} failing")
 sys.exit(1 if fails else 0)

@@ -46,6 +46,7 @@ import json
 import os
 
 from . import paths
+from .route_capture import TERMINAL_ADAPTERS
 from .reply_link import resolve_reply_target
 from .send_refusal import (  # the limits stay importable as tabus.MAX_*_BYTES
     MAX_BODY_BYTES,
@@ -1212,8 +1213,6 @@ def refresh_presence(con):
 
 
 
-
-TERMINAL_ADAPTERS = ("iterm2", "tmux")
 
 
 def bus_register(

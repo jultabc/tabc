@@ -287,7 +287,8 @@ and automatic terminal title changes have been removed.
 An agent that moved out of a terminal (for example into a desktop app) can drop
 its old terminal route with `--release-terminal-route`. This revokes only the
 node's iTerm2 and tmux routes on this machine; Codex queue routes and routes on
-other machines are kept, with their Enter setting unchanged. The flag is refused
+other machines are kept, with their Enter setting unchanged. A route stored without a
+machine id is also kept. The flag is refused
 when this process captured its own route, and when combined with
 `--auto-enter`, `--take-route`, `--codex-queue`, or `--program`. Nothing is
 released without the flag. A daemon that does not confirm the release makes the
