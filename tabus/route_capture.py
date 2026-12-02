@@ -14,6 +14,10 @@ import os
 import subprocess
 import sys
 
+TMUX_ADAPTER = "tmux"
+ITERM2_ADAPTER = "iterm2"
+TERMINAL_ADAPTERS = (ITERM2_ADAPTER, TMUX_ADAPTER)
+
 
 _NO_TTY = {"", "?", "??", "-"}
 _MAX_ANCESTORS = 64
@@ -247,9 +251,9 @@ end tell
 
 def resolve_route_tty(adapter, target, run=None):
     """Resolve one stored route target to the TTY it currently represents."""
-    if adapter == "tmux":
+    if adapter == TMUX_ADAPTER:
         return _tmux_target_tty(target, run)
-    if adapter == "iterm2":
+    if adapter == ITERM2_ADAPTER:
         return _iterm_target_tty(target, run)
     return None
 
@@ -272,10 +276,10 @@ def inspect_route(environ=None, terminal_tty=None, route_tty=None):
 
     if tmux_pane and tmux_env:
         socket = os.path.realpath(tmux_env.split(",")[0])
-        candidate_adapter = "tmux"
+        candidate_adapter = TMUX_ADAPTER
         candidate_target = f"{socket}\t{tmux_pane}"
     elif iterm:
-        candidate_adapter = "iterm2"
+        candidate_adapter = ITERM2_ADAPTER
         candidate_target = iterm
     else:
         return RouteDecision(None, None, False)

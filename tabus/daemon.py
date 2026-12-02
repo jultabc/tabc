@@ -711,10 +711,13 @@ class BusHandler(BaseHTTPRequestHandler):
         con = self._connect()
 
         if path == "/register":
-            for field in ("take_route", "revoke_route", "route_verified"):
+            for field in ("take_route", "revoke_route", "route_verified", "release_terminal_route"):
                 if field in data and type(data[field]) is not bool:
                     con.close()
                     return self._json(409, {"ok": False, "msg": f"{field} must be a JSON boolean (true or false)"})
+            if "release_host_id" in data and type(data["release_host_id"]) is not str:
+                con.close()
+                return self._json(409, {"ok": False, "msg": "release_host_id must be a JSON string"})
             registration_meta = {}
             ok, msg = tabus.bus_register(
                 con,
@@ -745,6 +748,8 @@ class BusHandler(BaseHTTPRequestHandler):
                 revoke_host_id=data.get("revoke_host_id"),
                 route_verified=data.get("route_verified") is True,
                 result_meta=registration_meta,
+                release_terminal_route=data.get("release_terminal_route") is True,
+                release_host_id=data.get("release_host_id"),
             )
             if ok:
                 response = {"ok": True, "msg": msg, "auto_enter_policy": "preserve-same-route", **registration_meta}

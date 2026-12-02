@@ -76,6 +76,7 @@ from . import doorbell_poll  # the ledger layer
 from . import lang as tabuslang  # message catalogue; t() never raises
 from .ring import ring_text
 from . import paths
+from .route_capture import ITERM2_ADAPTER, TMUX_ADAPTER
 
 # 🔴 Read-only. The message store has exactly one writer, and this daemon is not it.
 #    It also honours TABC_DB now — it used to derive its own path and so kept
@@ -353,10 +354,10 @@ def deliver_doorbell(node_id, unread, notification_id=None):
     #   Every branch here is a candidate for silent non-delivery, so testability
     #   costs less than the tidiness of a lookup table. Worth revisiting at five
     #   or six adapters.
-    if adapter == "iterm2":  # macOS only
+    if adapter == ITERM2_ADAPTER:  # macOS only
         result, matched = send_to_iterm_session(target, msg, enter=auto_enter)
         return result, adapter, matched
-    if adapter == "tmux":  # macOS and Linux both, which is what makes distribution
+    if adapter == TMUX_ADAPTER:  # macOS and Linux both, which is what makes distribution
     # possible
         result, matched = send_to_tmux_pane(target, msg, enter=auto_enter)
         return result, adapter, matched
