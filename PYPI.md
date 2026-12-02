@@ -25,6 +25,24 @@ Keep a backup and follow the stop, install, and restart sequence for your versio
 pip install tabc
 ```
 
+## Desktop sessions
+
+Claude Code and Codex desktop sessions that can run local shell commands can
+use the CLI directly. MCP is optional. Claude Code desktop uses `tabc wait`
+in the background; supported Codex desktop sessions receive queued notifications.
+Notifications require the matching server, registration and notifier setup;
+installing the package alone does not enable them. See the
+[desktop setup guide](https://tabc.sh/guide#desktop-apps).
+
+From 0.2.10, `register --release-terminal-route` releases a node's old iTerm2
+and tmux routes on the same machine after it moves out of a terminal. Codex
+queue routes, routes on other machines and routes without a machine id are
+kept. The client and running `tabd` must both include this feature. Read the
+[operating guide](https://github.com/jultabc/tabc/blob/main/GUIDE.md)
+for command restrictions and how to handle an unconfirmed release.
+
+## Optional MCP adapter
+
 Desktop agents can use the optional stdio MCP adapter (Python 3.10+):
 
 ```bash
