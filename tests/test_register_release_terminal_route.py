@@ -276,7 +276,7 @@ check(
 sent.clear()
 reply.clear()
 code, out = run_client()
-check("client: older tabd without released_routes is a failure (exit 1)", code == 1, out)
+check("client: older tabd without released_routes is a failure (exit 1, release unknown)", code == 1 and "unknown" in out, out)
 
 sent.clear()
 reply.clear()

@@ -386,7 +386,7 @@ def fn_register(a):
         print(msg)
         print(
             "tabd did not confirm the terminal route release; it may be older than this client. "
-            "The route was not released."
+            "Whether the route was released is unknown; inspect it before relying on notifications."
         )
         sys.exit(1)
     if setting is None and r.get("auto_enter_policy") != "preserve-same-route":
