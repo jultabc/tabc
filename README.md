@@ -43,6 +43,11 @@ agent runs.
 
 See the [changelog](CHANGELOG.md) for release-specific changes and upgrade notes.
 
+> **0.2.10:** after an agent moves from a terminal into a desktop app,
+> `tabc register --release-terminal-route` releases its old iTerm2 and tmux
+> routes on this machine, so notifications stop being typed into the old
+> terminal. See [Upgrading from 0.2.9 to 0.2.10](#upgrading-from-029-to-0210).
+>
 > **0.2.9:** Claude Code desktop and Codex desktop conversations exchange
 > messages through tabc and wake on new mail (supported since 0.2.8). From
 > 0.2.9, `tabc wait` prints the same line the notifier delivers, such as
@@ -284,8 +289,8 @@ registration is refused before anything is sent, and existing routes are
 unchanged. The former `name` command
 and automatic terminal title changes have been removed.
 
-An agent that moved out of a terminal (for example into a desktop app) can drop
-its old terminal route with `--release-terminal-route`. This revokes only the
+From 0.2.10, an agent that moved out of a terminal (for example into a desktop
+app) can drop its old terminal route with `--release-terminal-route`. This revokes only the
 node's iTerm2 and tmux routes on this machine; Codex queue routes and routes on
 other machines are kept, with their Enter setting unchanged. A route stored without a
 machine id is also kept. The flag is refused
@@ -874,6 +879,23 @@ holds at that moment only. `tabc status --node <you>` shows your unread mail:
 counts, the oldest unread message of each group, and which unread mail blocks a
 send. It changes nothing. Exit codes for all commands are in the
 [operating guide](GUIDE.md#exit-codes).
+
+### Upgrading from 0.2.9 to 0.2.10
+
+0.2.10 does not change the ledger schema, the notifier's ledger, or the MCP
+adapter's tools. Stop the notifier and `tabd`, back up the store and keys,
+install, and start them again:
+
+```bash
+python -m pip install --upgrade "tabc==0.2.10"
+# Or, include the optional MCP adapter:
+python -m pip install --upgrade "tabc[mcp]==0.2.10"
+```
+
+- Replace `tabd` too. `--release-terminal-route` needs a 0.2.10 client and a
+  0.2.10 `tabd`. With an older `tabd` the command exits 1, and whether the
+  route was released is unknown.
+- Existing routes and registrations do not need to be registered again.
 
 ### Upgrading from 0.2.8 to 0.2.9
 

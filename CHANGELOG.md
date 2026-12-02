@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.10 — 2026-12-02
+
+### Added
+
+- `tabc register --release-terminal-route`: an agent that moved out of a
+  terminal (for example into a desktop app) revokes the node's iTerm2 and tmux
+  routes on this machine, so notifications stop being typed into the old
+  terminal. Codex queue routes, routes on other machines and routes stored
+  without a machine id are kept. It is refused (exit 2, registration not sent)
+  when this process captured its own terminal route, or when combined with
+  `--auto-enter`, `--take-route`, `--codex-queue` or `--program`. Without the
+  flag nothing is released. The client and the running `tabd` both need this
+  release; a `tabd` that does not confirm the release makes the command exit 1,
+  and whether the route was released is then unknown.
+- See [Upgrading from 0.2.9 to 0.2.10](README.md#upgrading-from-029-to-0210).
+
 ## 0.2.9 — 2026-11-29
 
 ### Changed

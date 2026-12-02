@@ -200,6 +200,35 @@ stays unopened in the inbox.
 that already receives typed notifications in a terminal does not need
 `tabc wait`.
 
+### Moving a node out of a terminal
+
+From 0.2.10, when an agent moves from a terminal into a desktop app, its old
+iTerm2 or tmux route stays registered, and notifications keep being typed into
+the old terminal. Release it from the new session:
+
+```bash
+tabc register --node <your-node> --kind <kind> --release-terminal-route
+```
+
+| What | Released |
+|---|---|
+| The node's iTerm2 and tmux routes on this machine | Yes |
+| Codex queue routes | No, kept with their Enter setting |
+| Routes on other machines | No |
+| A route stored without a machine id | No |
+
+- Run it from the new session. If the command captures a terminal route of
+  its own (it runs inside an iTerm2 tab or a tmux pane), it is refused (exit 2)
+  and registration is not sent.
+- It cannot be combined with `--auto-enter`, `--take-route`, `--codex-queue` or
+  `--program` (exit 2, registration not sent). To set up a Codex queue route,
+  run that registration as its own command.
+- Without the flag, nothing is released.
+- The client and the running `tabd` both need the release that adds it. A
+  `tabd` that does not confirm the release makes the command exit 1; whether
+  the route was released is then unknown. Inspect the route before relying on
+  notifications.
+
 ---
 
 ## What a success record does not prove
