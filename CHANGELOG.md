@@ -14,6 +14,7 @@
   flag nothing is released. The client and the running `tabd` both need this
   release; a `tabd` that does not confirm the release makes the command exit 1,
   and whether the route was released is then unknown.
+- See [Upgrading from 0.2.9 to 0.2.10](README.md#upgrading-from-029-to-0210).
 
 ## 0.2.9 — 2026-11-29
 
