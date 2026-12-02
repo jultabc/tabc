@@ -293,6 +293,18 @@ def fn_register(a):
     if getattr(a, "program", None) is not None and auto_enter:
         print("--program and --auto-enter on cannot be used together")
         sys.exit(2)
+    release = bool(getattr(a, "release_terminal_route", False))
+    if release and (
+        setting is not None
+        or take_route
+        or getattr(a, "codex_queue", False)
+        or getattr(a, "program", None) is not None
+    ):
+        print(
+            "--release-terminal-route cannot be combined with --auto-enter, --take-route, "
+            "--codex-queue, or --program; registration not sent"
+        )
+        sys.exit(2)
     email = _user_email()
     if email:
         payload["email"] = email
@@ -341,6 +353,15 @@ def fn_register(a):
         # Do not send legacy auto-revocation fields, even to an older daemon.
         if not getattr(captured, "rejected", False) and take_route:
             payload["take_route"] = True
+    if release and adapter:
+        print(
+            "--release-terminal-route refused: this process has its own route "
+            f"({adapter}). Register without the flag here; registration not sent."
+        )
+        sys.exit(2)
+    if release:
+        payload["release_terminal_route"] = True
+        payload["release_host_id"] = _host_id()
     if adapter:
         payload["adapter"] = adapter
         payload["target"] = target
@@ -360,6 +381,13 @@ def fn_register(a):
     #    registration reads like partial success followed by usable receive advice.
     if code != 200 or not r.get("ok"):
         print(msg)
+        sys.exit(1)
+    if release and not isinstance(r.get("released_routes"), list):
+        print(msg)
+        print(
+            "tabd did not confirm the terminal route release; it may be older than this client. "
+            "The route was not released."
+        )
         sys.exit(1)
     if setting is None and r.get("auto_enter_policy") != "preserve-same-route":
         print("tabd did not confirm setting preservation; inspect the route before relying on automatic Enter")
@@ -1544,6 +1572,15 @@ COMMANDS = {
                     help="register as a program node: claims no terminal route, so typing this "
                     "in a terminal does not bind it to that tab. It can send events, but "
                     "cannot be a recipient.",
+                ),
+            ),
+            (
+                ("--release-terminal-route",),
+                dict(
+                    action="store_true",
+                    help="revoke this node's iTerm and tmux routes on this machine; for agents "
+                    "that now run outside a terminal. Codex queue routes and other machines "
+                    "are kept",
                 ),
             ),
             (

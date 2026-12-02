@@ -1213,6 +1213,7 @@ def refresh_presence(con):
 
 
 
+TERMINAL_ADAPTERS = ("iterm2", "tmux")
 
 
 def bus_register(
@@ -1236,6 +1237,8 @@ def bus_register(
     revoke_host_id=None,
     route_verified=False,
     result_meta=None,
+    release_terminal_route=False,
+    release_host_id=None,
 ):
     ts = now_iso()
     # 🔴 Validate the node id on the server, with the SAME rule the key path uses.
@@ -1298,6 +1301,17 @@ def bus_register(
             return False, "revoke_route cannot be combined with terminal route fields or take_route"
     elif any(revoke_identity):
         return False, "rejected route fields require revoke_route=true"
+
+    if release_terminal_route is True:
+        if not (isinstance(release_host_id, str) and release_host_id):
+            return False, "release_terminal_route requires release_host_id"
+        if program or adapter or target or host_id or revoke_route is True or auto_enter is not None:
+            return False, (
+                "release_terminal_route cannot be combined with program, route fields, "
+                "revoke_route, or auto_enter"
+            )
+    elif release_host_id is not None:
+        return False, "release_host_id requires release_terminal_route=true"
 
     # A terminal target can belong to only one node on one installation. Terminal
     # environment variables are inherited by child processes, so merely seeing a
@@ -1456,6 +1470,20 @@ def bus_register(
             "UPDATE tab_routes SET revoked_at=? WHERE node_id=? AND revoked_at IS NULL",
             (ts, node_id),
         ).rowcount
+    released = []
+    if release_terminal_route is True:
+        placeholders = ",".join("?" * len(TERMINAL_ADAPTERS))
+        where = (
+            f"WHERE node_id=? AND host_id IS ? AND adapter IN ({placeholders}) "
+            "AND revoked_at IS NULL"
+        )
+        params = (node_id, release_host_id, *TERMINAL_ADAPTERS)
+        released = sorted(
+            {row["adapter"] for row in con.execute(f"SELECT adapter FROM tab_routes {where}", params)}
+        )
+        con.execute(f"UPDATE tab_routes SET revoked_at=? {where}", (ts, *params))
+        if result_meta is not None:
+            result_meta["released_routes"] = released
     # A route-less registration can still be an opt-out for a route captured
     # earlier. Success must not leave that old route pressing Enter after the
     # caller explicitly chose off. Omission does not change a route-less setting.
@@ -1504,6 +1532,8 @@ def bus_register(
         suffix += f" (kept existing {proof} tab route)"
     if auto_enter_reset:
         suffix += f" (existing route auto_enter reset to off: {auto_enter_reset})"
+    if release_terminal_route is True:
+        suffix += f" (terminal route released: {', '.join(released) or 'none'})"
     return True, f"registered {node_id} ({kind}){suffix}"
 
 
