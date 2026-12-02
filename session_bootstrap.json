@@ -111,7 +111,8 @@
         {"flag": "--auto-enter", "choices": ["on", "off"], "purpose": "press Enter after the alarm text on this route; omitting it preserves the setting of the same active route. With --kind codex, on also selects Codex queue delivery when the current Codex thread verifies"},
         {"flag": "--codex-queue", "purpose": "require Codex queue delivery with no terminal fallback; needs --kind codex and --auto-enter on"},
         {"flag": "--take-route", "purpose": "move an occupied terminal route to this node; not allowed when Codex queue delivery is selected"},
-        {"flag": "--program", "purpose": "a send-only event source that claims no terminal and is refused as a recipient"}
+        {"flag": "--program", "purpose": "a send-only event source that claims no terminal and is refused as a recipient"},
+        {"flag": "--release-terminal-route", "purpose": "not in 0.2.9. Revoke this node's iTerm2 and tmux routes on this machine after moving out of a terminal; Codex queue routes and other machines are kept. Refused inside a captured terminal route and with --auto-enter, --take-route, --codex-queue or --program. Needs a client and tabd that include it; an unconfirmed release exits 1"}
       ]
     },
     {

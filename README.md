@@ -284,8 +284,8 @@ registration is refused before anything is sent, and existing routes are
 unchanged. The former `name` command
 and automatic terminal title changes have been removed.
 
-An agent that moved out of a terminal (for example into a desktop app) can drop
-its old terminal route with `--release-terminal-route`. This revokes only the
+Not in 0.2.9: an agent that moved out of a terminal (for example into a desktop
+app) can drop its old terminal route with `--release-terminal-route`. This revokes only the
 node's iTerm2 and tmux routes on this machine; Codex queue routes and routes on
 other machines are kept, with their Enter setting unchanged. A route stored without a
 machine id is also kept. The flag is refused
