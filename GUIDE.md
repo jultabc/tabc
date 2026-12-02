@@ -202,7 +202,7 @@ that already receives typed notifications in a terminal does not need
 
 ### Moving a node out of a terminal
 
-Not in 0.2.9. When an agent moves from a terminal into a desktop app, its old
+From 0.2.10, when an agent moves from a terminal into a desktop app, its old
 iTerm2 or tmux route stays registered, and notifications keep being typed into
 the old terminal. Release it from the new session:
 
