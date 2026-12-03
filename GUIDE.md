@@ -160,7 +160,8 @@ through a symbolic link counts as another home.
 
 | Command | What it does |
 |---|---|
-| `tabm codex-status [--events N]` | Lists the threads this home tracks: state, held item, owner, the last status note, the time of the last refusal (`refused=`) and the latest events (5 by default), such as an item edited outside tabc (`EDITED_OUTSIDE`) |
+| `tabm codex-diag [--thread T] [--since TIME] [--limit N]` | Prints the diagnostic log, oldest first (last 50 records by default, `--limit 0` for all). `TIME` is a UTC ISO 8601 prefix such as `2026-12-03T01:00` |
+| `tabm codex-status [--events N]` | Lists the diagnostic log health (`failures=`), then the threads this home tracks: state, held item, owner, the last status note, the time of the last refusal (`refused=`) and the latest events (5 by default), such as an item edited outside tabc (`EDITED_OUTSIDE`) |
 | `tabm codex-resolve <thread>` | For a thread in `UNKNOWN`: reads the queue again and keeps the item if the unconfirmed add is there. Without the item it changes nothing |
 | `tabm codex-resolve <thread> --confirm-idle` | As above, but returns the thread to idle when the item is not found. The same mail may then be notified twice |
 | `tabm codex-retry <thread>` | Forgets the last refusal of a thread this home owns, so the next round sends again. Refused when no refusal is recorded |
@@ -184,6 +185,37 @@ recorded once as an event (`ADD_REFUSED`, `UPDATE_REFUSED`, `DELETE_REFUSED`),
 and the same call is not repeated for 10 minutes. New mail is tried at once,
 even when the text is the same. An accepted call clears the refusal; `tabm codex-retry`
 clears it by hand.
+
+#### Diagnostic log
+
+The notifier writes a separate log, `logs/codex-diag.jsonl` in the tabc home
+(`~/.tabc` by default), one JSON object per line. It is apart from the
+doorbell log. At 5 MB the file moves to `.1`; `.1` to `.3` are kept, so the
+log uses about 20 MB at most.
+
+| Event | When |
+|---|---|
+| `call` | Each app-server call: `call` (`connect`, `list`, `add`, `update`, `delete`, `turns`), `result`, `ms`, the item (`item_seq`, `version`, `client_msg_id`, `submission_id`) and, on failure, `reason_class` and `error_code` |
+| `phase` | Each committed thread state change: `phase_before`, `phase_after`, item fields |
+| `round` | The end of a thread's round: `outcome`, `phase_before`, `phase_after` |
+| `refusal` | A refused call: `kind`, `relist` (`present` or `absent` when the queue was read again), `retry_at` |
+| `suppressed`, `suppressed_end` | The first round tabc held a notification back (`reason`: `refusal_hold`, `already_notified`, `not_owner`, `snoozed`, `shadow`, `held_waiting`) and the end of that run with its `count` |
+| `turn_started` | A turn whose input carries our item's `client_msg_id`: `server_started_at` (the server's value) and `first_seen_at` (when tabc saw it) |
+| `unread_snapshot_changed` | A node's unread deliveries changed between rounds: counts and highest ids before and after |
+| `read` | A delivery that left the unread set and was found `READ` or `PROCESSED`. `observed_at` is when tabc saw the state, not when it was read |
+| `operator` | A `tabm codex-*` command that changed a thread |
+
+`reason_class` is one of `refused`, `timeout`, `connect_failed`,
+`bad_shape`, `page_limit`, `deleted_false`, `unknown`. The server's error
+message is not written. Letter text, item text, sender names, keys and tokens
+are not written.
+
+A queued item is not a run. A run is recorded only as `turn_started`, and a
+read only as `read`; neither is inferred from a queue or unread count.
+
+A failed write does not change notifications. It is counted, the first
+failure and the recovery each print one doorbell log line, and
+`tabm codex-status` shows the count.
 
 ### Sessions without a terminal: `tabc wait`
 

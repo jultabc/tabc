@@ -11,8 +11,10 @@ import os
 import sqlite3
 import time
 import uuid
+from contextlib import ExitStack
 
 from .codex_appserver import AppServerError, AppServerUnavailable
+from .codex_diag import REASON_DELETED_FALSE, NullDiag, error_fields
 from .codex_queue import thread_id as canonical_thread
 
 OWNER_DIR = os.path.join("~", ".local", "state", "tabc", "codex-thread-owners")
@@ -258,19 +260,23 @@ def wanted(snap, thread):
 class Thread:
     """Database access for one thread's row, node rows and item versions."""
 
-    def __init__(self, db, thread):
+    def __init__(self, db, thread, on_phase=None):
         self.db = db
         self.id = thread
+        self.on_phase = on_phase
 
     def row(self):
         """Returns the thread row, or None for a thread never seen."""
         return self.db.execute("SELECT * FROM codex_threads WHERE thread_id=?", (self.id,)).fetchone()
 
     def set(self, **fields):
-        """Takes column values; writes them with a fresh updated_at."""
+        """Takes column values; writes them with a fresh updated_at. A phase change calls on_phase(before, row)."""
+        before = self.row()["phase"] if self.on_phase and "phase" in fields else None
         fields["updated_at"] = time.time()
         cols = ", ".join(f"{k}=?" for k in fields)
         self.db.execute(f"UPDATE codex_threads SET {cols} WHERE thread_id=?", (*fields.values(), self.id))
+        if self.on_phase and "phase" in fields and fields["phase"] != before:
+            self.on_phase(before, self.row())
 
     def nodes(self):
         """Returns {node_id: row} for every node row of this thread."""
@@ -334,15 +340,80 @@ def for_node(node_row, item_seq, version):
     return fence_item is None or fence_item != item_seq or version > fence_ver
 
 
-def tx(db):
-    """Takes a connection; returns a context manager running one BEGIN IMMEDIATE transaction."""
+def tx(db, on_end=None):
+    """Takes a connection and an optional on_end(committed) callback; returns a context manager running one
+    BEGIN IMMEDIATE transaction."""
     class _Tx:
         def __enter__(self):
             db.execute("BEGIN IMMEDIATE")
 
         def __exit__(self, exc_type, *_):
             db.execute("ROLLBACK" if exc_type else "COMMIT")
+            if on_end:
+                on_end(exc_type is None)
     return _Tx()
+
+
+def _item_fields(row):
+    """Takes a thread row (or None); returns the item correlation fields for a diagnostic record."""
+    if row is None:
+        return {}
+    return {"item_seq": row["intent_item_seq"] or row["held_item_seq"], "version": row["intent_version"],
+            "client_msg_id": row["intent_client_msg_id"] or row["held_client_msg_id"],
+            "submission_id": row["submission_id"], "phase": row["phase"]}
+
+
+class _Observed:
+    """Wraps an app-server client; each queue or turns call adds one diagnostic call record to the reconciler."""
+
+    def __init__(self, client, rec, th):
+        self._client = client
+        self._rec = rec
+        self._th = th
+
+    def _run(self, call, fn, *args):
+        t0 = time.monotonic()
+        try:
+            result = fn(*args)
+        except Exception as e:
+            self._rec._call(self._th, call, t0, exc=e)
+            raise
+        deleted_false = call == "delete" and result is False
+        self._rec._call(self._th, call, t0, result=REASON_DELETED_FALSE if deleted_false else "ok",
+                        submission_id=result if call == "add" else None)
+        return result
+
+    def queue_list(self, thread):
+        """Takes a thread; returns the client's queue_list result."""
+        return self._run("list", self._client.queue_list, thread)
+
+    def queue_add(self, thread, cid, text):
+        """Takes a thread, client id and text; returns the client's queue_add result."""
+        return self._run("add", self._client.queue_add, thread, cid, text)
+
+    def queue_update(self, thread, sid, text):
+        """Takes a thread, submission id and text; returns the client's queue_update result."""
+        return self._run("update", self._client.queue_update, thread, sid, text)
+
+    def queue_delete(self, thread, sid):
+        """Takes a thread and submission id; returns the client's queue_delete result."""
+        return self._run("delete", self._client.queue_delete, thread, sid)
+
+    def turns_newest_first(self, thread):
+        """Takes a thread; yields the client's turns, adding one call record when the reading stops."""
+        t0 = time.monotonic()
+        read = 0
+        try:
+            for turn in self._client.turns_newest_first(thread):
+                read += 1
+                yield turn
+        except Exception as e:
+            self._rec._call(self._th, "turns", t0, exc=e, turns_read=read)
+            raise
+        except GeneratorExit:
+            self._rec._call(self._th, "turns", t0, turns_read=read)
+            raise
+        self._rec._call(self._th, "turns", t0, turns_read=read)
 
 
 # ---------------------------------------------------------------- the reconciler
@@ -351,8 +422,14 @@ def tx(db):
 class Reconciler:
     """Runs one round over every target thread; open_client returns a context-managed app-server client."""
 
-    def __init__(self, db, snap, open_client, home, owner_directory, receipts, record=None, log=print):
+    def __init__(self, db, snap, open_client, home, owner_directory, receipts, record=None, log=print,
+                 diag=None, round_id=None):
         self.db = db
+        self.diag = diag or NullDiag()
+        self.round_id = round_id
+        self._staged = []
+        self._step_records = []
+        self._suppress = None
         self.snap = snap
         self.open_client = open_client
         self.home = home
@@ -373,53 +450,140 @@ class Reconciler:
         """Runs every target thread once; returns {thread: outcome or error text}."""
         out = {}
         for thread in self.targets():
+            self._step_records, self._staged, self._suppress = [], [], None
+            row = self.db.execute("SELECT phase FROM codex_threads WHERE thread_id=?", (thread,)).fetchone()
+            before = row["phase"] if row else None
+            err = None
             try:
-                out[thread] = self.step(thread)
+                out[thread] = word = self.step(thread)
             except Paused as e:
-                out[thread] = f"paused: {e}"
+                out[thread], word = f"paused: {e}", "paused"
             except NotOwner:
-                out[thread] = "not-owner"
+                out[thread] = word = "not-owner"
             except AppServerUnavailable as e:
-                out[thread] = f"unavailable: {e}"
+                out[thread], word, err = f"unavailable: {e}", "unavailable", error_fields(e)
             except AppServerError as e:
-                out[thread] = f"refused: {e}"
+                out[thread], word, err = f"refused: {e}", "refused", error_fields(e)
+            self._end_step(thread, before, word, err)
         return out
+
+    # -- diagnostic records
+
+    def _rec(self, event, thread, **fields):
+        return {"at": time.time(), "event": event, "round": self.round_id, "thread": thread, **fields}
+
+    def _note(self, event, thread, **fields):
+        """Stages a diagnostic record; it is kept only if the enclosing transaction commits."""
+        self._staged.append(self._rec(event, thread, **fields))
+
+    def _tx(self):
+        self._staged = []
+        return tx(self.db, self._tx_end)
+
+    def _tx_end(self, committed):
+        if committed:
+            self._step_records.extend(self._staged)
+        self._staged = []
+
+    def _call(self, th, call, t0, result=None, exc=None, **fields):
+        try:
+            item = _item_fields(th.row())
+        except Exception:
+            item = {}
+        ms = round((time.monotonic() - t0) * 1000, 1)
+        extra = error_fields(exc) if exc is not None else {}
+        self._step_records.append(self._rec("call", th.id, call=call, ms=ms,
+                                            result=result or ("error" if exc is not None else "ok"),
+                                            **{**item, **extra, **{k: v for k, v in fields.items() if v is not None}}))
+
+    def _phase_changed(self, th):
+        def changed(before, row):
+            self._note("phase", th.id, phase_before=before, phase_after=row["phase"],
+                       **{k: v for k, v in _item_fields(row).items() if k != "phase"})
+        return changed
+
+    def _end_step(self, thread, before, word, err):
+        """Writes the step's records, or counts a steady or suppressed round as one repeat."""
+        try:
+            records = self._step_records
+            steady = word == "held" and all(r["event"] == "call" and r["call"] == "list"
+                                             and r["result"] == "ok" for r in records)
+            reason = self._suppress or ("held_waiting" if steady else None)
+            if reason:
+                self.diag.suppress(thread, reason, self.round_id)
+                return
+            self.diag.release(thread, self.round_id, at=min((r["at"] for r in records), default=None))
+            row = self.db.execute("SELECT phase FROM codex_threads WHERE thread_id=?", (thread,)).fetchone()
+            for r in records:
+                at = r.pop("at")
+                self.diag.write(r.pop("event"), at=at, **r)
+            self.diag.write("round", round=self.round_id, thread=thread, outcome=word,
+                            phase_before=before, phase_after=row["phase"] if row else None, **(err or {}))
+        except Exception as e:
+            self.diag.failed(e)
 
     # -- one thread
 
     def step(self, thread):
         """Takes a thread; reconciles it once and returns a short outcome word."""
         th = Thread(self.db, thread)
+        th.on_phase = self._phase_changed(th)
         if not claim_owner(thread, self.home, self.owner_directory):
-            with tx(self.db):
+            with self._tx():
                 if th.row() is None:
                     self._insert(thread, IDLE)
                 th.note_once("NOT_OWNER", owner_of(thread, self.owner_directory) or "")
+            self._suppress = "not_owner"
             return "not-owner"
         want = wanted(self.snap, thread)
         if self._quiet(th, want):
             return "idle"
-        with self.open_client() as client:
-            return self._step(th, want, client)
+        with ExitStack() as stack:
+            t0 = time.monotonic()
+            try:
+                client = stack.enter_context(self.open_client())
+            except AppServerUnavailable as e:
+                self._call(th, "connect", t0, exc=e)
+                raise
+            return self._step(th, want, _Observed(client, self, th))
 
     def _quiet(self, th, want):
         """Returns True for an IDLE thread with no new letter after the fence; that round needs no server call."""
         row = th.row()
         if row is None or row["phase"] != IDLE:
             return False
-        with tx(self.db):
+        with self._tx():
             for n in self.snap.nodes_for(th.id):
                 th.ensure_node(n, self.snap.eligible(n, th.id))
         self._fence(th)
-        return want.body is None or not self._new_letters(th, want) or self._held_back(th, self._refusal_key(want))
+        if want.body is None:
+            self._suppress = self._silent_reason(th.id)
+            return True
+        if not self._new_letters(th, want):
+            self._suppress = "already_notified"
+            return True
+        if self._held_back(th, self._refusal_key(want)):
+            self._suppress = "refusal_hold"
+            return True
+        return False
+
+    def _silent_reason(self, thread):
+        """Takes a thread with nothing to show; returns why mail is not shown (shadow, snoozed) or None."""
+        nodes = self.snap.nodes_for(thread)
+        if self.snap.mode != "LIVE" and any(self.snap.unread.get(n, (0,))[0] for n in nodes):
+            return "shadow"
+        if any(n in self.snap.snoozed for n in nodes):
+            return "snoozed"
+        return None
 
     def _insert(self, thread, phase):
         self.db.execute(
             "INSERT INTO codex_threads (thread_id, phase, updated_at) VALUES (?, ?, ?)",
             (thread, phase, time.time()))
+        self._note("phase", thread, phase_before=None, phase_after=phase)
 
     def _step(self, th, want, client):
-        with tx(self.db):
+        with self._tx():
             if th.row() is None:
                 self._insert(th.id, NEW)
             for n in self.snap.nodes_for(th.id):
@@ -430,7 +594,7 @@ class Reconciler:
             if th.row()["phase"] != IDLE:
                 return result
         if phase == UNKNOWN:
-            with tx(self.db):
+            with self._tx():
                 th.note_once(UNKNOWN, "unconfirmed add; run the resolve command")
             return "unknown"
         if phase in INTENT_PHASES:
@@ -451,7 +615,7 @@ class Reconciler:
         row = th.row()
         if row["phase"] not in FENCE_PHASES:
             return
-        with tx(self.db):
+        with self._tx():
             versions = th.versions(row["held_item_seq"]) if row["held_item_seq"] else []
             for node, nr in th.nodes().items():
                 now = self.snap.eligible(node, th.id)
@@ -493,7 +657,7 @@ class Reconciler:
         if phase == IDLE:
             if want.body is not None and self._new_letters(th, want):
                 if self._held_back(th, self._refusal_key(want)):
-                    return "refused"
+                    return self._hold()
                 return self._add(th, want, client)
             return "idle"
         if phase == HELD:
@@ -503,11 +667,11 @@ class Reconciler:
                 return self._gone_check(th, want, client)
             if want.body is None:
                 if self._held_back(th, self._refusal_key(want)):
-                    return "refused"
+                    return self._hold()
                 return self._delete(th, client)
             if self._new_letters(th, want) or body_hash(want.body) != row["body_hash"]:
                 if self._held_back(th, self._refusal_key(want)):
-                    return "refused"
+                    return self._hold()
                 return self._update(th, want, client)
             return "held"
         if phase == GONE:
@@ -515,7 +679,7 @@ class Reconciler:
         return phase.lower()
 
     def _add(self, th, want, client):
-        with tx(self.db):
+        with self._tx():
             self._owned(th)
             row = th.row()
             seq = row["next_item_seq"]
@@ -528,12 +692,12 @@ class Reconciler:
         try:
             submission = client.queue_add(th.id, cid, text)
         except AppServerError as e:
-            with tx(self.db):
+            with self._tx():
                 prev = GONE if th.row()["held_item_seq"] and self._has_floor(th) else IDLE
                 self.db.execute("DELETE FROM codex_item_versions WHERE thread_id=? AND item_seq=?", (th.id, seq))
                 th.set(phase=prev, intent_item_seq=None, intent_version=None, intent_client_msg_id=None,
                        intent_reason=None)
-                self._mark_refused(th, self._refusal_key(want), "ADD_REFUSED", str(e))
+                self._mark_refused(th, self._refusal_key(want), "ADD_REFUSED", str(e), error_fields(e))
             return "refused"
         self._confirm_add(th, submission)
         return "queued"
@@ -553,18 +717,28 @@ class Reconciler:
         row = th.row()
         return row["refused_hash"] == key and time.time() - (row["refused_at"] or 0) < REFUSAL_RETRY_S
 
-    @staticmethod
-    def _mark_refused(th, key, kind, detail):
-        """Takes a thread, a refusal key, an event kind and detail; records the refusal inside the caller's
-        transaction."""
-        th.set(refused_hash=key, refused_at=time.time())
+    def _hold(self):
+        """Marks this round as held back by a recorded refusal; returns the outcome word."""
+        self._suppress = "refusal_hold"
+        return "refused"
+
+    def _mark_refused(self, th, key, kind, detail, err, relist=None):
+        """Takes a thread, a refusal key, an event kind, detail, error fields and the re-read result; records the
+        refusal inside the caller's transaction."""
+        now = time.time()
+        th.set(refused_hash=key, refused_at=now)
         th.note_once(kind, detail)
+        self._note("refusal", th.id, kind=kind, relist=relist, retry_at=now + REFUSAL_RETRY_S, **err)
+
+    def _note_absent(self, th, kind, err):
+        """Records a refused call whose item the re-read no longer lists (not inside a transaction)."""
+        self._step_records.append(self._rec("refusal", th.id, kind=kind, relist="absent", **err))
 
     def _has_floor(self, th):
         return any(r["gone_floor"] is not None for r in th.nodes().values())
 
     def _confirm_add(self, th, submission):
-        with tx(self.db):
+        with self._tx():
             row = th.row()
             seq, ver = row["intent_item_seq"], row["intent_version"]
             (version,) = [v for v in th.versions(seq) if v["version"] == ver]
@@ -585,7 +759,7 @@ class Reconciler:
         self._record(version["highs"], OUT_QUEUED)
 
     def _update(self, th, want, client):
-        with tx(self.db):
+        with self._tx():
             self._owned(th)
             row = th.row()
             seq = row["held_item_seq"]
@@ -597,18 +771,20 @@ class Reconciler:
             client.queue_update(th.id, row["submission_id"], text)
         except AppServerError as e:
             if not any(i["id"] == row["submission_id"] for i in client.queue_list(th.id)):
+                self._note_absent(th, "UPDATE_REFUSED", error_fields(e))
                 return self._gone_check(th, want, client)
-            with tx(self.db):
+            with self._tx():
                 self.db.execute("DELETE FROM codex_item_versions WHERE thread_id=? AND item_seq=? AND version=?",
                                 (th.id, seq, ver))
                 th.set(phase=HELD, intent_item_seq=None, intent_version=None, intent_reason=None)
-                self._mark_refused(th, self._refusal_key(want), "UPDATE_REFUSED", str(e))
+                self._mark_refused(th, self._refusal_key(want), "UPDATE_REFUSED", str(e), error_fields(e),
+                                   relist="present")
             return "refused"
         self._confirm_update(th)
         return "updated"
 
     def _confirm_update(self, th):
-        with tx(self.db):
+        with self._tx():
             row = th.row()
             seq, ver = row["intent_item_seq"], row["intent_version"]
             (version,) = [v for v in th.versions(seq) if v["version"] == ver]
@@ -624,31 +800,32 @@ class Reconciler:
         self._record(version["highs"], OUT_UPDATED)
 
     def _delete(self, th, client):
-        with tx(self.db):
+        with self._tx():
             self._owned(th)
             th.set(phase=DELETE_INTENT, intent_reason="delete")
         row = th.row()
         none = Wanted(None, {})
         try:
             deleted = client.queue_delete(th.id, row["submission_id"])
-            detail = "server reported nothing deleted"
+            detail, err = "server reported nothing deleted", {"reason_class": REASON_DELETED_FALSE}
         except AppServerError as e:
-            deleted, detail = False, str(e)
+            deleted, detail, err = False, str(e), error_fields(e)
         if deleted:
             highs = {n: nr["notified"] for n, nr in th.nodes().items() if nr["in_item"]}
             self._retire(th, "deleted")
             self._record(highs, OUT_DELETED)
             return "deleted"
         if not any(i["id"] == row["submission_id"] for i in client.queue_list(th.id)):
+            self._note_absent(th, "DELETE_REFUSED", err)
             return self._gone_check(th, none, client)
-        with tx(self.db):
+        with self._tx():
             th.set(phase=HELD, intent_reason=None)
-            self._mark_refused(th, DELETE_REFUSAL_KEY, "DELETE_REFUSED", detail)
+            self._mark_refused(th, DELETE_REFUSAL_KEY, "DELETE_REFUSED", detail, err, relist="present")
         return "refused"
 
     def _retire(self, th, reason):
         """Takes a thread and a reason; retires its item to IDLE in one transaction."""
-        with tx(self.db):
+        with self._tx():
             self._retire_rows(th, reason)
 
     def _retire_rows(self, th, reason):
@@ -672,7 +849,7 @@ class Reconciler:
             if match:
                 self._confirm_add(th, match[-1]["id"])
                 return "queued"
-            with tx(self.db):
+            with self._tx():
                 th.set(phase=UNKNOWN)
                 th.note_once(UNKNOWN, "add intent not found in the queue")
             return "unknown"
@@ -693,6 +870,10 @@ class Reconciler:
                 return None
             for message in turn["user_messages"]:
                 if message["client_id"] == row["held_client_msg_id"]:
+                    self._step_records.append(self._rec(
+                        "turn_started", th.id, client_msg_id=row["held_client_msg_id"],
+                        item_seq=row["held_item_seq"], server_started_at=turn["started_at"],
+                        first_seen_at=time.time()))
                     return message["text"] if message["text"] is not None else ""
         return None
 
@@ -706,7 +887,7 @@ class Reconciler:
         return self._act(th, want, client)
 
     def _consumed(self, th, text):
-        with tx(self.db):
+        with self._tx():
             row = th.row()
             seq = row["held_item_seq"]
             versions = th.versions(seq)
@@ -730,7 +911,7 @@ class Reconciler:
             self._retire_rows(th, "consumed")
 
     def _enter_gone(self, th):
-        with tx(self.db):
+        with self._tx():
             row = th.row()
             seq = row["held_item_seq"]
             versions = th.versions(seq)
@@ -751,7 +932,7 @@ class Reconciler:
             self._fence(th)
             return self._act(th, want, client)
         if want.body is None:
-            with tx(self.db):
+            with self._tx():
                 for node, nr in th.nodes().items():
                     if nr["gone_floor"] is not None:
                         th.set_node(node, notified=nr["gone_floor"])
@@ -759,7 +940,7 @@ class Reconciler:
             return "idle"
         if self._new_letters(th, want, floor_column="gone_floor"):
             if self._held_back(th, self._refusal_key(want)):
-                return "refused"
+                return self._hold()
             ours = [i for i in client.queue_list(th.id)
                     if i["client_id"].startswith(CLIENT_ID_PREFIX)]
             if ours:
@@ -772,7 +953,7 @@ class Reconciler:
     def _adopt(self, th, client):
         items = client.queue_list(th.id)
         ours = [i for i in items if i.get("id") in self.receipts(th.id)]
-        with tx(self.db):
+        with self._tx():
             for node in th.nodes():
                 th.set_node(node, notified=self.snap.last_rung(node))
             if not ours:
@@ -800,20 +981,20 @@ class Reconciler:
         if len(ours) > 1:
             key = f"{DELETE_REFUSAL_KEY}:{ours[0]['id']}"
             if self._held_back(th, key):
-                return "refused"
-            with tx(self.db):
+                return self._hold()
+            with self._tx():
                 self._owned(th)
             try:
                 deleted = client.queue_delete(th.id, ours[0]["id"])
-                detail = "server reported nothing deleted"
+                detail, err = "server reported nothing deleted", {"reason_class": REASON_DELETED_FALSE}
             except AppServerError as e:
-                deleted, detail = False, str(e)
+                deleted, detail, err = False, str(e), error_fields(e)
             if not deleted:
-                with tx(self.db):
-                    self._mark_refused(th, key, "DELETE_REFUSED", f"legacy item: {detail}")
+                with self._tx():
+                    self._mark_refused(th, key, "DELETE_REFUSED", f"legacy item: {detail}", err)
                 return "refused"
             return "legacy"
-        with tx(self.db):
+        with self._tx():
             th.set(refused_hash=None, refused_at=None)
             if ours:
                 self._hold_legacy(th, ours[0])

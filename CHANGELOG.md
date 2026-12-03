@@ -29,6 +29,8 @@
 
 ### Added
 
+- Codex queue diagnostic log `logs/codex-diag.jsonl` (rotated, about 20 MB
+  at most) and `tabm codex-diag`. See GUIDE.md.
 - `tabm codex-retry <thread>` clears a recorded refusal so the next round
   sends again. `tabm codex-status` shows the refusal time.
 - `tabm codex-status`, `tabm codex-resolve`, `tabm codex-release` and

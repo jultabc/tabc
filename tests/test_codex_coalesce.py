@@ -909,6 +909,8 @@ def test_legacy_delete_refused():
     w.round()
     check("after the retry time the extra item is deleted and the latest kept",
           [i["id"] for i in w.server.queues[T]] == ["old-2"] and w.phase() == "HELD")
+    check("leaving LEGACY clears the refusal", w.db.execute(
+        "SELECT refused_hash FROM codex_threads WHERE thread_id=?", (T,)).fetchone()[0] is None)
     tidy(w)
 
 

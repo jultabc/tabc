@@ -9,6 +9,7 @@ from argparse import Namespace
 from . import cli
 
 CODEX_STATUS_EVENTS = 5
+CODEX_DIAG_LIMIT = 50
 
 
 def change_node(a):
@@ -35,9 +36,16 @@ def _codex_db():
 
 def _utc(epoch):
     """Takes epoch seconds; returns them as a UTC ISO 8601 string."""
-    from datetime import datetime, timezone
+    from .codex_diag import utc_iso
 
-    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc_iso(epoch)
+
+
+def _diag_operator(command, thread, **fields):
+    """Takes an operator command name, a thread and fields; writes one operator record to the diagnostic log."""
+    from . import codex_diag, codex_round
+
+    codex_diag.DiagLog(codex_round.diag_path()).write("operator", command=command, thread=thread, **fields)
 
 
 def codex_retry(a):
@@ -51,15 +59,19 @@ def codex_retry(a):
         raise SystemExit(f"refused: {e}")
     finally:
         db.close()
+    _diag_operator("codex-retry", a.thread)
     print(f"{a.thread}: refusal from {_utc(at)} cleared; the next round sends again")
 
 
 def codex_status(a):
-    """Prints every codex-queue thread this home tracks: phase, owner, last note, refusal time and latest events."""
-    from . import codex_coalesce as cc
+    """Prints the diagnostic log health, then every codex-queue thread this home tracks: phase, owner, last note,
+    refusal time and latest events."""
+    from . import codex_coalesce as cc, codex_diag, codex_round
 
     db = _codex_db()
     try:
+        failures, last = codex_diag.load_health(db)
+        print(f"diag={codex_round.diag_path()}  failures={failures}  last_failure={_utc(last) if last else '-'}")
         rows = db.execute("SELECT thread_id, phase, held_item_seq, noted, refused_at FROM codex_threads"
                           " ORDER BY thread_id").fetchall()
         if not rows:
@@ -77,6 +89,21 @@ def codex_status(a):
         db.close()
 
 
+def codex_diag_show(a):
+    """Prints diagnostic log records, oldest first: all, or one thread's, from an optional UTC start."""
+    from . import codex_diag, codex_round
+    from .codex_queue import thread_id as canonical_thread
+
+    try:
+        thread = canonical_thread(a.thread) if a.thread else None
+    except ValueError as e:
+        raise SystemExit(f"refused: {e}")
+    records = codex_diag.read_records(codex_round.diag_path(), thread, a.since)
+    for r in records[-a.limit:] if a.limit > 0 else records:
+        rest = "  ".join(f"{k}={r[k]}" for k in sorted(r) if k not in ("at", "event", "thread"))
+        print(f"{r.get('at')}  {r.get('event')}  {r.get('thread', '-')}  {rest}".rstrip())
+
+
 def codex_resolve(a):
     """Re-reads the queue for a thread in UNKNOWN; holds the add when found, IDLE only with --confirm-idle."""
     from . import codex_coalesce as cc, paths
@@ -91,6 +118,7 @@ def codex_resolve(a):
         raise SystemExit(f"refused: {e}")
     finally:
         db.close()
+    _diag_operator("codex-resolve", a.thread, phase_after=phase, confirm_idle=bool(a.confirm_idle))
     if phase == cc.UNKNOWN:
         print("the add was not found in the queue. Resolving to IDLE may notify the same mail twice;"
               " repeat with --confirm-idle to accept that")
@@ -109,6 +137,7 @@ def codex_release(a):
         raise SystemExit(f"refused: {e}")
     finally:
         db.close()
+    _diag_operator("codex-release", a.thread)
     print(f"{a.thread} released")
 
 
@@ -120,6 +149,7 @@ def codex_take(a):
         old = cc.take_orphan(a.thread, cc.owner_dir(), paths.home(), confirmed=a.yes)
     except ValueError as e:
         raise SystemExit(f"refused: {e}")
+    _diag_operator("codex-take", a.thread)
     print(f"{a.thread} owner: {old or '-'} -> {paths.home()}")
 
 
@@ -140,6 +170,10 @@ def commands():
     thread = (("thread",), dict(help="Codex thread id"))
     specs["codex-status"] = (codex_status, "list codex-queue threads tracked by this home", [
         (("--events",), dict(type=int, default=CODEX_STATUS_EVENTS, help="latest events shown per thread"))])
+    specs["codex-diag"] = (codex_diag_show, "print the codex-queue diagnostic log, oldest first", [
+        (("--thread",), dict(default=None, help="only this Codex thread id")),
+        (("--since",), dict(default=None, help="UTC start, ISO 8601 prefix such as 2026-12-03T01:00")),
+        (("--limit",), dict(type=int, default=CODEX_DIAG_LIMIT, help="last N records; 0 prints all"))])
     specs["codex-resolve"] = (codex_resolve, "re-read the queue for a thread in UNKNOWN", [
         thread, (("--confirm-idle",), dict(action="store_true", help="accept IDLE when the add is not found"))])
     specs["codex-retry"] = (codex_retry, "forget a refused add, update or delete so the next round sends again",

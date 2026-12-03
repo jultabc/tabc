@@ -212,9 +212,10 @@ def test_status_shows_events():
         buf = io.StringIO()
         with redirect_stdout(buf):
             admin.codex_status(Namespace(events=count))
-        lines = buf.getvalue().splitlines()
+        diag_line, *lines = buf.getvalue().splitlines()
         kinds = [line.split()[1] for line in lines[1:]]
         check(f"--events {count} shows {', '.join(expect)} newest first", lines[0].startswith(T) and kinds == expect)
+        check("first line shows the diag log health", diag_line.startswith("diag=") and "failures=0" in diag_line)
 
 
 def test_adapter_name_one_place():

@@ -32,7 +32,33 @@ class AppServerError(Exception):
 
 
 class AppServerUnavailable(Exception):
-    """The connection, handshake or a reply failed; whether a call took effect is unknown."""
+    """The connection, handshake or a reply failed; whether a call took effect is unknown. reason = fixed class."""
+
+    reason = "unknown"
+
+
+class AppServerTimeout(AppServerUnavailable):
+    """A reply or the handshake did not arrive before its deadline."""
+
+    reason = "timeout"
+
+
+class AppServerConnectFailed(AppServerUnavailable):
+    """The socket could not be opened, kept or used, or the handshake was refused."""
+
+    reason = "connect_failed"
+
+
+class AppServerBadShape(AppServerUnavailable):
+    """A reply or frame did not have the expected shape."""
+
+    reason = "bad_shape"
+
+
+class AppServerPageLimit(AppServerUnavailable):
+    """A paged list repeated a cursor or ran past MAX_PAGES."""
+
+    reason = "page_limit"
 
 
 def socket_path(environ=None):
@@ -51,14 +77,14 @@ def _read_exact(sock, n, deadline=None):
         if deadline is not None:
             left = deadline - time.monotonic()
             if left <= 0:
-                raise AppServerUnavailable("reply deadline passed")
+                raise AppServerTimeout("reply deadline passed")
             sock.settimeout(left)
         try:
             chunk = sock.recv(n - len(out))
         except socket.timeout as e:
-            raise AppServerUnavailable("reply deadline passed") from e
+            raise AppServerTimeout("reply deadline passed") from e
         if not chunk:
-            raise AppServerUnavailable("connection closed")
+            raise AppServerConnectFailed("connection closed")
         out += chunk
     return bytes(out)
 
@@ -89,7 +115,7 @@ def _recv_frame(sock, deadline=None):
     elif n == 127:
         n = struct.unpack("!Q", _read_exact(sock, 8, deadline))[0]
     if n > MAX_FRAME_BYTES:
-        raise AppServerUnavailable("frame too large")
+        raise AppServerBadShape("frame too large")
     mask = _read_exact(sock, 4, deadline) if b1 & 0x80 else None
     payload = _read_exact(sock, n, deadline)
     if mask:
@@ -100,7 +126,7 @@ def _recv_frame(sock, deadline=None):
 def _obj(value, what):
     """Takes a reply value and its name; returns it when it is a JSON object, else raises AppServerUnavailable."""
     if not isinstance(value, dict):
-        raise AppServerUnavailable(f"{what} is not an object")
+        raise AppServerBadShape(f"{what} is not an object")
     return value
 
 
@@ -109,7 +135,7 @@ def _objs(value, what):
     if value is None:
         return []
     if not isinstance(value, list):
-        raise AppServerUnavailable(f"{what} is not a list")
+        raise AppServerBadShape(f"{what} is not a list")
     return [_obj(v, what) for v in value]
 
 
@@ -118,7 +144,7 @@ def _str(value, what, empty=""):
     if value is None:
         return empty
     if not isinstance(value, str):
-        raise AppServerUnavailable(f"{what} is not a string")
+        raise AppServerBadShape(f"{what} is not a string")
     return value
 
 
@@ -130,7 +156,7 @@ def queued_item(raw):
     raw = _obj(raw, "queued submission")
     sid = _str(raw.get("id"), "queued submission id")
     if not sid:
-        raise AppServerUnavailable("queued submission without id")
+        raise AppServerBadShape("queued submission without id")
     parts = _objs(raw.get("input"), "queued input")
     return {"id": sid, "client_id": _str(raw.get("clientUserMessageId"), "client message id"),
             "text": "".join(_str(p.get("text"), "input text") for p in parts if p.get("type") == "text")}
@@ -153,7 +179,7 @@ def turn_view(raw):
                          "text": _str(content[0].get("text"), "message text") if single else None})
     started = raw.get("startedAt") or 0
     if not isinstance(started, (int, float)) or isinstance(started, bool):
-        raise AppServerUnavailable("turn startedAt is not a number")
+        raise AppServerBadShape("turn startedAt is not a number")
     return {"started_at": started, "user_messages": messages}
 
 
@@ -195,21 +221,21 @@ class AppServerClient:
             while b"\r\n\r\n" not in head:
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    raise AppServerUnavailable("handshake deadline passed")
+                    raise AppServerTimeout("handshake deadline passed")
                 sock.settimeout(left)
                 chunk = sock.recv(4096)
                 if not chunk:
-                    raise AppServerUnavailable("handshake closed")
+                    raise AppServerConnectFailed("handshake closed")
                 head += chunk
                 if len(head) > 65536:
-                    raise AppServerUnavailable("handshake too long")
+                    raise AppServerBadShape("handshake too long")
             if not head.split(b"\r\n", 1)[0].startswith(b"HTTP/1.1 101"):
-                raise AppServerUnavailable("handshake refused")
+                raise AppServerConnectFailed("handshake refused")
             sock.settimeout(self.timeout)
             self.sock = sock
         except OSError as e:
             sock.close()
-            raise AppServerUnavailable(f"connect failed: {e}") from e
+            raise AppServerConnectFailed(f"connect failed: {e}") from e
         except AppServerUnavailable:
             sock.close()
             raise
@@ -235,7 +261,7 @@ class AppServerClient:
         try:
             _send_frame(self.sock, OP_TEXT, json.dumps(obj).encode())
         except OSError as e:
-            raise AppServerUnavailable(f"send failed: {e}") from e
+            raise AppServerConnectFailed(f"send failed: {e}") from e
 
     def _recv_message(self, deadline):
         """Takes a monotonic deadline; returns the next complete text message as a decoded JSON value; answers pings."""
@@ -244,25 +270,25 @@ class AppServerClient:
             try:
                 fin, op, payload = _recv_frame(self.sock, deadline)
             except OSError as e:
-                raise AppServerUnavailable(f"receive failed: {e}") from e
+                raise AppServerConnectFailed(f"receive failed: {e}") from e
             if op == OP_PING:
                 try:
                     _send_frame(self.sock, OP_PONG, payload)
                 except OSError as e:
-                    raise AppServerUnavailable(f"pong failed: {e}") from e
+                    raise AppServerConnectFailed(f"pong failed: {e}") from e
                 continue
             if op == OP_PONG:
                 continue
             if op == OP_CLOSE:
-                raise AppServerUnavailable("server closed")
+                raise AppServerConnectFailed("server closed")
             if op not in (OP_TEXT, OP_CONT, OP_BINARY):
-                raise AppServerUnavailable(f"unknown opcode {op}")
+                raise AppServerBadShape(f"unknown opcode {op}")
             parts.append(payload)
             if fin:
                 try:
                     return json.loads(b"".join(parts))
                 except ValueError as e:
-                    raise AppServerUnavailable("reply is not JSON") from e
+                    raise AppServerBadShape("reply is not JSON") from e
 
     def call(self, method, params):
         """Takes a method and params; returns the result object within self.timeout seconds and the session limit.
@@ -275,7 +301,7 @@ class AppServerClient:
         try:
             self.sock.settimeout(self.timeout)
         except OSError as e:
-            raise AppServerUnavailable(f"socket unusable: {e}") from e
+            raise AppServerConnectFailed(f"socket unusable: {e}") from e
         self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
         while True:
             msg = self._recv_message(deadline)
@@ -285,7 +311,7 @@ class AppServerClient:
                 err = msg["error"] if isinstance(msg["error"], dict) else {}
                 raise AppServerError(err.get("code"), err.get("message"))
             if "result" not in msg:
-                raise AppServerUnavailable("reply without result")
+                raise AppServerBadShape("reply without result")
             return msg["result"]
 
     def _pages(self, method, params):
@@ -302,9 +328,9 @@ class AppServerClient:
             if not cursor:
                 return
             if cursor in seen:
-                raise AppServerUnavailable(f"{method} repeated a cursor")
+                raise AppServerPageLimit(f"{method} repeated a cursor")
             seen.add(cursor)
-        raise AppServerUnavailable(f"{method} exceeded {MAX_PAGES} pages")
+        raise AppServerPageLimit(f"{method} exceeded {MAX_PAGES} pages")
 
     def queue_list(self, thread_id):
         """Takes a thread id; returns every queued submission (all pages) as queued_item dicts."""
@@ -329,7 +355,7 @@ class AppServerClient:
             "threadId": thread_id, "queuedSubmissionId": submission_id}), "queue delete result")
         deleted = result.get("deleted")
         if not isinstance(deleted, bool):
-            raise AppServerUnavailable("queue delete result without deleted flag")
+            raise AppServerBadShape("queue delete result without deleted flag")
         return deleted
 
     def turns_newest_first(self, thread_id):
