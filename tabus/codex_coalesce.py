@@ -411,7 +411,7 @@ class Reconciler:
             for n in self.snap.nodes_for(th.id):
                 th.ensure_node(n, self.snap.eligible(n, th.id))
         self._fence(th)
-        return want.body is None or not self._new_letters(th, want) or self._held_back(th, want)
+        return want.body is None or not self._new_letters(th, want) or self._held_back(th, self._refusal_key(want))
 
     def _insert(self, thread, phase):
         self.db.execute(
@@ -492,7 +492,7 @@ class Reconciler:
         phase = th.row()["phase"]
         if phase == IDLE:
             if want.body is not None and self._new_letters(th, want):
-                if self._held_back(th, want):
+                if self._held_back(th, self._refusal_key(want)):
                     return "refused"
                 return self._add(th, want, client)
             return "idle"
@@ -502,11 +502,11 @@ class Reconciler:
             if not any(i.get("id") == row["submission_id"] for i in items):
                 return self._gone_check(th, want, client)
             if want.body is None:
-                if self._held_back(th, want):
+                if self._held_back(th, self._refusal_key(want)):
                     return "refused"
                 return self._delete(th, client)
             if self._new_letters(th, want) or body_hash(want.body) != row["body_hash"]:
-                if self._held_back(th, want):
+                if self._held_back(th, self._refusal_key(want)):
                     return "refused"
                 return self._update(th, want, client)
             return "held"
@@ -533,25 +533,31 @@ class Reconciler:
                 self.db.execute("DELETE FROM codex_item_versions WHERE thread_id=? AND item_seq=?", (th.id, seq))
                 th.set(phase=prev, intent_item_seq=None, intent_version=None, intent_client_msg_id=None,
                        intent_reason=None)
-                self._mark_refused(th, want, "ADD_REFUSED", str(e))
+                self._mark_refused(th, self._refusal_key(want), "ADD_REFUSED", str(e))
             return "refused"
         self._confirm_add(th, submission)
         return "queued"
 
     @staticmethod
     def _refusal_key(want):
-        """Takes a want; returns the key a refusal is remembered by (body hash, or the delete key when no body)."""
-        return DELETE_REFUSAL_KEY if want.body is None else body_hash(want.body)
+        """Takes a want; returns the key a refusal is remembered by: the delete key when no body, else a hash of
+        the body and the per-node highs (new mail with the same text gives a new key)."""
+        if want.body is None:
+            return DELETE_REFUSAL_KEY
+        return body_hash(want.body + "\n" + json.dumps(want.highs, sort_keys=True))
 
-    def _held_back(self, th, want):
-        """Returns True while want matches the last refused call and REFUSAL_RETRY_S has not passed."""
+    @staticmethod
+    def _held_back(th, key):
+        """Takes a thread and a refusal key; returns True while the key matches the last refusal and
+        REFUSAL_RETRY_S has not passed."""
         row = th.row()
-        return (row["refused_hash"] == self._refusal_key(want)
-                and time.time() - (row["refused_at"] or 0) < REFUSAL_RETRY_S)
+        return row["refused_hash"] == key and time.time() - (row["refused_at"] or 0) < REFUSAL_RETRY_S
 
-    def _mark_refused(self, th, want, kind, detail):
-        """Takes a thread, the refused want and an event kind; records the refusal inside the caller's transaction."""
-        th.set(refused_hash=self._refusal_key(want), refused_at=time.time())
+    @staticmethod
+    def _mark_refused(th, key, kind, detail):
+        """Takes a thread, a refusal key, an event kind and detail; records the refusal inside the caller's
+        transaction."""
+        th.set(refused_hash=key, refused_at=time.time())
         th.note_once(kind, detail)
 
     def _has_floor(self, th):
@@ -596,7 +602,7 @@ class Reconciler:
                 self.db.execute("DELETE FROM codex_item_versions WHERE thread_id=? AND item_seq=? AND version=?",
                                 (th.id, seq, ver))
                 th.set(phase=HELD, intent_item_seq=None, intent_version=None, intent_reason=None)
-                self._mark_refused(th, want, "UPDATE_REFUSED", str(e))
+                self._mark_refused(th, self._refusal_key(want), "UPDATE_REFUSED", str(e))
             return "refused"
         self._confirm_update(th)
         return "updated"
@@ -637,7 +643,7 @@ class Reconciler:
             return self._gone_check(th, none, client)
         with tx(self.db):
             th.set(phase=HELD, intent_reason=None)
-            self._mark_refused(th, none, "DELETE_REFUSED", detail)
+            self._mark_refused(th, DELETE_REFUSAL_KEY, "DELETE_REFUSED", detail)
         return "refused"
 
     def _retire(self, th, reason):
@@ -653,7 +659,7 @@ class Reconciler:
         th.set(phase=IDLE, held_item_seq=None, held_client_msg_id=None, held_added_at=None,
                submission_id=None, body_hash=None, intent_item_seq=None, intent_version=None,
                intent_client_msg_id=None, intent_reason=None, noted=None,
-                   refused_hash=None, refused_at=None)
+               refused_hash=None, refused_at=None)
         th.event("RETIRED", reason)
 
     # -- recovery after an unanswered call
@@ -752,7 +758,7 @@ class Reconciler:
                 self._retire_rows(th, "gone-cleared")
             return "idle"
         if self._new_letters(th, want, floor_column="gone_floor"):
-            if self._held_back(th, want):
+            if self._held_back(th, self._refusal_key(want)):
                 return "refused"
             ours = [i for i in client.queue_list(th.id)
                     if i["client_id"].startswith(CLIENT_ID_PREFIX)]
@@ -792,11 +798,23 @@ class Reconciler:
         items = client.queue_list(th.id)
         ours = [i for i in items if i.get("id") in self.receipts(th.id)]
         if len(ours) > 1:
+            key = f"{DELETE_REFUSAL_KEY}:{ours[0]['id']}"
+            if self._held_back(th, key):
+                return "refused"
             with tx(self.db):
                 self._owned(th)
-            client.queue_delete(th.id, ours[0]["id"])
+            try:
+                deleted = client.queue_delete(th.id, ours[0]["id"])
+                detail = "server reported nothing deleted"
+            except AppServerError as e:
+                deleted, detail = False, str(e)
+            if not deleted:
+                with tx(self.db):
+                    self._mark_refused(th, key, "DELETE_REFUSED", f"legacy item: {detail}")
+                return "refused"
             return "legacy"
         with tx(self.db):
+            th.set(refused_hash=None, refused_at=None)
             if ours:
                 self._hold_legacy(th, ours[0])
             else:

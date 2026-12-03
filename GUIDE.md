@@ -181,8 +181,8 @@ When the app-server refuses an add, update or delete, the notifier reads the
 queue again. If the item is gone, the thread follows the same path as an item
 that left the queue. Otherwise the item stays as it was, the refusal is
 recorded once as an event (`ADD_REFUSED`, `UPDATE_REFUSED`, `DELETE_REFUSED`),
-and the same call is not repeated for 10 minutes. New mail changes the text and
-is tried at once. An accepted call clears the refusal; `tabm codex-retry`
+and the same call is not repeated for 10 minutes. New mail is tried at once,
+even when the text is the same. An accepted call clears the refusal; `tabm codex-retry`
 clears it by hand.
 
 ### Sessions without a terminal: `tabc wait`

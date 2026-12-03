@@ -842,6 +842,76 @@ def test_refused_delete():
     tidy(w)
 
 
+def test_refusal_same_text_new_mail():
+    w = fresh("refused add, all read, then new mail with the same text: added in that round")
+    w.mail("ada", 1, 10)
+    w.server.refuse.add("add")
+    w.round()
+    w.read_all("ada")
+    w.round()
+    w.mail("ada", 1, 11)
+    out = w.round()
+    check("IDLE: same text with a larger high is added at once",
+          out[T] == "queued" and w.server.calls.count("add") == 2 and len(w.ours()) == 1)
+    tidy(w)
+
+    w = fresh("refused update, then new mail with the same text: updated in that round")
+    w.mail("ada", 1, 10)
+    w.round()
+    w.mail("ada", 2, 11)
+    w.server.refuse.add("update")
+    w.round()
+    w.mail("ada", 2, 12)
+    w.round()
+    check("HELD: same text with a larger high is updated at once",
+          w.server.calls.count("update") == 2 and w.node("ada")["notified"] == 12)
+    tidy(w)
+
+    w = fresh("GONE: refused add, then new mail with the same text: added in that round")
+    w.mail("ada", 1, 10)
+    w.round()
+    w.server.user_delete(T)
+    w.round()
+    w.mail("ada", 2, 11)
+    w.server.refuse.add("add")
+    w.round()
+    adds = w.server.calls.count("add")
+    w.round()
+    check("GONE: same text and high waits", w.server.calls.count("add") == adds)
+    w.mail("ada", 2, 12)
+    w.round()
+    check("GONE: same text with a larger high is added at once",
+          w.server.calls.count("add") == adds + 1 and len(w.ours()) == 1)
+    tidy(w)
+
+
+def test_legacy_delete_refused():
+    w = fresh("0.2.10 extra item whose delete is always refused: one call per retry time")
+    w.rung["ada"] = 9
+    w.server.queues[T] = [
+        {"id": "old-1", "cid": "cli-1", "text": "[dm] 1 unread"},
+        {"id": "old-2", "cid": "cli-2", "text": "[dm] 2 unread"},
+    ]
+    w.receipts[T] = {"old-1", "old-2"}
+    w.mail("ada", 2, 9)
+    w.server.refuse_always.add("delete")
+    for _ in range(100):
+        w.round()
+    check("100 rounds: one delete call and one event",
+          w.server.calls.count("delete") == 1 and events(w, "DELETE_REFUSED") == 1 and w.phase() == "LEGACY")
+    w.server.refuse_always.clear()
+    old = cc.REFUSAL_RETRY_S
+    cc.REFUSAL_RETRY_S = 0
+    try:
+        w.round()
+    finally:
+        cc.REFUSAL_RETRY_S = old
+    w.round()
+    check("after the retry time the extra item is deleted and the latest kept",
+          [i["id"] for i in w.server.queues[T]] == ["old-2"] and w.phase() == "HELD")
+    tidy(w)
+
+
 def test_refused_update():
     w = fresh("server refuses update while our item is queued: item kept, delete still runs")
     w.mail("ada", 1, 10)

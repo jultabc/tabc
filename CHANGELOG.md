@@ -22,9 +22,10 @@
 - Mail already announced by a queued or updated item is not announced again
   when the node later moves to a terminal route.
 - A refused add, update or delete is recorded once and not repeated with the
-  same text for 10 minutes. A refused update or delete first re-reads the
-  queue; an item that is still queued is kept. A delete answered with
-  nothing deleted is handled the same way.
+  same text and the same mail for 10 minutes; new mail is tried at once. A
+  refused update or delete first re-reads the queue; an item that is still
+  queued is kept. A delete answered with nothing deleted, and a refused
+  delete of an extra 0.2.10 item, are handled the same way.
 
 ### Added
 
