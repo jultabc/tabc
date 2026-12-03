@@ -8,6 +8,8 @@ from argparse import Namespace
 
 from . import cli
 
+CODEX_STATUS_EVENTS = 5
+
 
 def change_node(a):
     args = Namespace(node=a.target, actor=a.node, by=a.by,
@@ -32,7 +34,9 @@ def _codex_db():
 
 
 def codex_status(a):
-    """Prints every codex-queue thread this home tracks: phase, owner and the last status note."""
+    """Prints every codex-queue thread this home tracks: phase, owner, last status note and its latest events."""
+    from datetime import datetime, timezone
+
     from . import codex_coalesce as cc
 
     db = _codex_db()
@@ -44,6 +48,11 @@ def codex_status(a):
         for r in rows:
             print(f"{r['thread_id']}  {r['phase']:<13} item={r['held_item_seq'] or '-'}"
                   f"  owner={cc.owner_of(r['thread_id'], cc.owner_dir()) or '-'}  note={r['noted'] or '-'}")
+            events = db.execute("SELECT kind, detail, at FROM codex_thread_events WHERE thread_id=?"
+                                " ORDER BY id DESC LIMIT ?", (r["thread_id"], a.events)).fetchall()
+            for e in events:
+                at = datetime.fromtimestamp(e["at"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                print(f"    {at}  {e['kind']}  {e['detail'] or ''}".rstrip())
     finally:
         db.close()
 
@@ -109,7 +118,8 @@ def commands():
         ]),
     }
     thread = (("thread",), dict(help="Codex thread id"))
-    specs["codex-status"] = (codex_status, "list codex-queue threads tracked by this home", [])
+    specs["codex-status"] = (codex_status, "list codex-queue threads tracked by this home", [
+        (("--events",), dict(type=int, default=CODEX_STATUS_EVENTS, help="latest events shown per thread"))])
     specs["codex-resolve"] = (codex_resolve, "re-read the queue for a thread in UNKNOWN", [
         thread, (("--confirm-idle",), dict(action="store_true", help="accept IDLE when the add is not found"))])
     specs["codex-release"] = (codex_release, "release this home's ownership of an IDLE thread", [thread])

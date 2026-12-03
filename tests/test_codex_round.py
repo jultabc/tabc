@@ -196,6 +196,27 @@ def test_malformed_reply_keeps_round():
     check("second thread queued in the same round", out.get(T3) == "queued")
 
 
+def test_status_shows_events():
+    print("\ntabm codex-status prints the latest events of each thread")
+    from argparse import Namespace
+
+    from tabus import admin, paths
+    db = codex_coalesce.connect(paths.state(codex_round.RECEIPT_DB_NAME))
+    with codex_coalesce.tx(db):
+        db.execute("INSERT INTO codex_threads (thread_id, phase, updated_at) VALUES (?, 'IDLE', 0)", (T,))
+        th = codex_coalesce.Thread(db, T)
+        th.event("EDITED_OUTSIDE", "item 1")
+        th.event("RETIRED", "consumed")
+    db.close()
+    for count, expect in ((admin.CODEX_STATUS_EVENTS, ["RETIRED", "EDITED_OUTSIDE"]), (1, ["RETIRED"])):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            admin.codex_status(Namespace(events=count))
+        lines = buf.getvalue().splitlines()
+        kinds = [line.split()[1] for line in lines[1:]]
+        check(f"--events {count} shows {', '.join(expect)} newest first", lines[0].startswith(T) and kinds == expect)
+
+
 def test_adapter_name_one_place():
     print("\nthe codex-queue adapter name is spelled in one module")
     pkg = os.path.join(ROOT, "tabus")
@@ -208,7 +229,7 @@ def main():
     try:
         for name in ("test_adapter_name_one_place", "test_routes_and_add", "test_idle_opens_nothing", "test_snoozed_and_shadow",
                      "test_ring_records", "test_updated_counts_as_rung", "test_malformed_reply_keeps_round",
-                     "test_routes_unreadable"):
+                     "test_status_shows_events", "test_routes_unreadable"):
             globals()[name]()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)

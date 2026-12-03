@@ -160,7 +160,7 @@ through a symbolic link counts as another home.
 
 | Command | What it does |
 |---|---|
-| `tabm codex-status` | Lists the threads this home tracks: state, held item, owner and the last status note |
+| `tabm codex-status [--events N]` | Lists the threads this home tracks: state, held item, owner, the last status note and the latest events (5 by default), such as an item edited outside tabc (`EDITED_OUTSIDE`) |
 | `tabm codex-resolve <thread>` | For a thread in `UNKNOWN`: reads the queue again and keeps the item if the unconfirmed add is there. Without the item it changes nothing |
 | `tabm codex-resolve <thread> --confirm-idle` | As above, but returns the thread to idle when the item is not found. The same mail may then be notified twice |
 | `tabm codex-release <thread>` | Removes this home's ownership of an idle thread so another home can take it |
