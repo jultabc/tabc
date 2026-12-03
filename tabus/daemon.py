@@ -1156,7 +1156,7 @@ def main():
     ap.add_argument(
         "--bind",
         default=paths.DEFAULT_BUS_HOST,
-        help="LAN address, to accept remote clients. Every request is signed regardless; GET /health answers only on a loopback bind.",
+        help="Address to bind; a LAN address accepts remote clients. Every request is signed except GET /health, which is answered only on a loopback bind.",
     )
     a = ap.parse_args()
     # 🔴 The socket is taken here, and the line below is printed after that. Printed
