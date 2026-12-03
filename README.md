@@ -150,7 +150,8 @@ All code is in the `tabus` package.
 | `tabus/doorbell.py`, `tabus/doorbell_poll.py` | the notifier: reads unread state, rings routes, records rings |
 | `tabus/admin.py` | `tabm`: operator commands; reuses the `cli.py` handlers |
 | `tabus/mcp_server.py` | the optional MCP adapter |
-| `tabus/codex_queue.py` | notifications to an explicit Codex thread, and their local receipts |
+| `tabus/codex_queue.py` | Codex thread ids and capture of the current Codex thread at registration |
+| `tabus/codex_round.py`, `tabus/codex_coalesce.py`, `tabus/codex_appserver.py` | the notifier's Codex queue round: one notification item per thread, kept in step with unread mail through the Codex app-server |
 | `tabus/wake.py`, `tabus/states.py` | `tabc wait`: the wake decision and line; the delivery state names the server and the client share |
 | `tabus/reply_link.py`, `tabus/send_refusal.py`, `tabus/tac_store.py` | reply visibility, send refusals, tac storage |
 | `tabus/route_capture.py`, `tabus/terminal_frontend.py` | terminal routes the doorbell rings |
@@ -225,7 +226,7 @@ use this to stay away from the real inbox.
 | `~/.tabc/host_id` | stable id used to decide which installation owns a terminal route |
 | `~/.tabc/user_email` | optional owner label written by `tabm config` |
 | `~/.tabc/data/doorbell_ring.db` | the doorbell's separate observation and ring ledger |
-| `~/.tabc/codex_queue_receipts.db` | local Codex queue submission receipts, separate from message read state |
+| `~/.tabc/codex_queue_receipts.db` | Codex queue state per thread (the queued item, its versions, what each node was notified of) and 0.2.10 receipts, separate from message read state |
 
 `TABC_DB` may point the message database somewhere else. It does not move keys,
 `host_id`, or the doorbell ledger; use `TABC_HOME` when you want a fully isolated
@@ -631,8 +632,10 @@ New program registration and re-registration of an existing program are allowed.
 
 ### How do I get notifications in a Codex thread?
 
-The Codex-specific adapter submits notification input with `codex queue`,
-without typing into a terminal. It is separate from the MCP adapter. Validation
+The Codex-specific adapter queues notification input in the Codex thread
+through the local Codex app-server, without typing into a terminal. From 0.2.11
+each thread holds at most one tabc notification item, updated as mail arrives
+and deleted when everything is read. It is separate from the MCP adapter. Validation
 was performed with codex-cli 0.162.1 on macOS; other versions and desktop hosts
 are not covered by that result.
 
@@ -643,10 +646,9 @@ whose commands run under the app's bundled `codex app-server`, below the app's
 there, so it works inside the conversation's sandbox. This was checked with
 Codex Framework 158.0.8127.89 on macOS. From another install location the queue
 route is not selected; registration then follows the order below.
-The notifier still needs a standalone native `codex` on its own `PATH` to deliver
-(`~/.codex/packages/standalone/releases/<version>/bin/codex`), and it delivers only
-in `LIVE` mode. With only the app's bundled binary, registration succeeds and each
-notification ends as `UNKNOWN`.
+The notifier delivers only in `LIVE` mode and needs the Codex app-server control
+socket (`~/.codex/app-server-control/app-server-control.sock`). It no longer runs
+a `codex` executable. See [GUIDE.md](GUIDE.md#codex-queue-routes).
 
 1. Replace and verify the running notifier with 0.2.1 or later
    before registering queue routes. Run one notifier, not two. An older

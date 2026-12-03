@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Codex queue routes: the notifier keeps at most one tabc notification item
+  queued per Codex thread. New mail updates that item; when nothing is unread
+  it is deleted. The item has one line per node and ends with a version tag
+  (`[tabc 3.2]`). Mail that was already queued is not queued again, including
+  after the item leaves the queue without a matching turn (`UNKNOWN`).
+- The notifier calls the Codex app-server queue methods over the local control
+  socket instead of running `codex queue`. A standalone `codex` on the
+  notifier's `PATH` is no longer needed. The queue methods are marked
+  experimental by Codex.
+- One notifier home owns each Codex thread; another home skips it.
+- A single 0.2.10 item already queued in a thread is adopted; extra 0.2.10
+  items are deleted.
+
+### Added
+
+- `tabm codex-status`, `tabm codex-resolve`, `tabm codex-release` and
+  `tabm codex-take` for Codex queue threads. See GUIDE.md.
+
 ## 0.2.10 — 2026-12-02
 
 ### Added

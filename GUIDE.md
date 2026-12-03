@@ -97,12 +97,17 @@ sqlite3 "file:$HOME/.tabc/tabus.db?mode=ro" \
     WHERE node_id='<your-node>' AND revoked_at IS NULL"
 ```
 
+From 0.2.11 the notifier keeps at most one tabc notification queued per Codex
+thread. New mail updates that item in place; when every node on the thread has
+read its mail, the item is deleted. The item lists one line per node, and its
+last line is a version tag such as `[tabc 3.2]`. The ring ledger records:
+
 | Outcome | What it means |
 |---|---|
-| `QUEUED` | Codex accepted the notification input for that thread. It is not `READ`, and the text can appear after the current reply ends |
-| `UNKNOWN` | The submission result is uncertain. The same notification is not submitted again automatically. Check the inbox with `dm`. If every notification ends here, check that `codex` on the notifier's own `PATH` resolves to the standalone install (`~/.codex/packages/standalone/releases/<version>/bin/codex`) and that its Codex environment reaches the same local daemon. The ChatGPT app's bundled `codex` is not accepted |
-| `DISABLED` | Automatic submission is off for the route, so nothing was submitted. Register again with `--auto-enter on` |
-| `UNSUPPORTED` | The running notifier predates the queue adapter. Replace it with the matching release, then register again |
+| `QUEUED` | Codex accepted a new notification item for that thread. It is not `READ`, and the text can appear after the current reply ends |
+| `UPDATED` | The queued item was replaced with the current unread summary |
+| `DELETED` | The queued item was removed because nothing is unread any more |
+| `UNKNOWN` | The item left the queue without a matching turn, or an add could not be confirmed. The same mail is not queued again; only newer mail is. Check the inbox with `dm`, and see `tabm codex-status` |
 
 If the target is another conversation's UUID, register again from your own
 conversation. Do not copy a UUID into the route.
@@ -126,12 +131,15 @@ register again from each conversation.
 Registration alone does not deliver. A queued notification also needs:
 
 - the notifier running with `DOORBELL_MODE=LIVE`. The default, `SHADOW`, only
-  records what it would have submitted.
-- a standalone Codex CLI that the notifier finds as `codex` on its own `PATH`,
-  installed under `~/.codex/packages/standalone/releases/<version>/bin/codex`.
-  The ChatGPT app's bundled `codex` is not accepted; with only that binary,
-  each notification ends as `UNKNOWN`.
+  queues announcements.
+- the Codex app-server control socket at
+  `~/.codex/app-server-control/app-server-control.sock`, which the Codex
+  managed daemon opens. Set `CODEX_APP_SERVER_SOCKET` to use another path. The
+  notifier calls the app-server queue methods, which Codex marks as
+  experimental; a Codex update can change them.
 - the ChatGPT app installed at `/Applications/ChatGPT.app`.
+
+From 0.2.11 the notifier no longer runs a `codex` executable.
 
 | Command | Queue route captured | Queue route not captured |
 |---|---|---|
@@ -141,6 +149,23 @@ Registration alone does not deliver. A queued notification also needs:
 When registration is refused, read the error. Do not work around it with a
 copied thread ID or another conversation's route.
 
+### Operating Codex queue threads
+
+Each Codex thread has one owner: the tabc home (`TABC_HOME`) whose notifier
+first queued an item there. Another home's notifier skips that thread. The
+owner records are files under `~/.local/state/tabc/codex-thread-owners`
+(`TABC_CODEX_OWNER_DIR` changes the path).
+
+| Command | What it does |
+|---|---|
+| `tabm codex-status` | Lists the threads this home tracks: state, held item, owner and the last status note |
+| `tabm codex-resolve <thread>` | For a thread in `UNKNOWN`: reads the queue again and keeps the item if the unconfirmed add is there. Without the item it changes nothing |
+| `tabm codex-resolve <thread> --confirm-idle` | As above, but returns the thread to idle when the item is not found. The same mail may then be notified twice |
+| `tabm codex-release <thread>` | Removes this home's ownership of an idle thread so another home can take it |
+| `tabm codex-take <thread> --yes` | Takes a thread whose owner home no longer exists. Items that home queued cannot be seen from here |
+
+A thread in `UNKNOWN` queues nothing until it is resolved.
+
 ### Sessions without a terminal: `tabc wait`
 
 How each kind of session learns about new mail (0.2.8):
@@ -148,7 +173,7 @@ How each kind of session learns about new mail (0.2.8):
 | Session | How new mail reaches it |
 |---|---|
 | A terminal (iTerm2, tmux) | The notifier types the notification into the registered terminal |
-| Codex desktop app in the ChatGPT app | The notifier, running in `LIVE` mode with a standalone Codex CLI, queues the notification into the registered conversation |
+| Codex desktop app in the ChatGPT app | The notifier, running in `LIVE` mode, keeps one notification queued in the registered conversation |
 | Claude Code desktop app | `tabc wait`, started in the background by the session |
 
 A session that cannot receive typed input, such as a Claude Code desktop app
