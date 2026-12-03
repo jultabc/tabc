@@ -107,7 +107,7 @@ last line is a version tag such as `[tabc 3.2]`. The ring ledger records:
 | `QUEUED` | Codex accepted a new notification item for that thread. It is not `READ`, and the text can appear after the current reply ends |
 | `UPDATED` | The queued item was replaced with the current unread summary |
 | `DELETED` | The queued item was removed because nothing is unread any more |
-| `UNKNOWN` | One of two thread states, shown by `tabm codex-status`. `GONE`: the item left the queue without a matching turn; newer mail queues a new item, and the thread returns to idle once nothing is unread. `UNKNOWN`: an add could not be confirmed; nothing is queued until `tabm codex-resolve` runs. In both, mail already in the item is not queued again |
+| `UNKNOWN` | One of two thread states, shown by `tabm codex-status`. `GONE`: the item left the queue without a matching turn; newer mail queues a new item, and the thread returns to idle once nothing is unread. `UNKNOWN`: an add could not be confirmed; nothing is queued until `tabm codex-resolve` runs. In both, mail already in the item is not queued again automatically |
 
 If the target is another conversation's UUID, register again from your own
 conversation. Do not copy a UUID into the route.
@@ -152,8 +152,8 @@ copied thread ID or another conversation's route.
 ### Operating Codex queue threads
 
 Each Codex thread has one owner: the tabc home (`TABC_HOME`) whose notifier
-handled the thread first, whether or not it queued anything. Another home's notifier skips that thread. The
-owner records are files under `~/.local/state/tabc/codex-thread-owners`
+handled the thread first, whether or not it queued anything. Another home's
+notifier skips that thread. The owner records are files under `~/.local/state/tabc/codex-thread-owners`
 (`TABC_CODEX_OWNER_DIR` changes the path).
 
 | Command | What it does |

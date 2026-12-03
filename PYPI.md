@@ -145,7 +145,8 @@ of a terminal. Replace the notifier with this release first, then run
 `tabc register --node <node> --kind codex --auto-enter on` from that
 conversation. `--codex-queue` requires that route with no terminal fallback.
 `QUEUED` means Codex accepted the notification input, not that it was read.
-This path was checked with codex-cli 0.162.1 on macOS only. From 0.2.8, a
+The 0.2.11 queue calls were checked against the Codex managed daemon of
+codex-cli 0.173.0 on macOS only. From 0.2.8, a
 conversation in the Codex desktop app inside the ChatGPT app
 (`/Applications/ChatGPT.app`) can register the same route; check that the output
 shows `route=codex-queue`. See the repository README for conditions and limits.

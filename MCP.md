@@ -39,8 +39,8 @@ MCP does not wake a desktop session. From 0.2.8, a Claude Code desktop session
 wakes on new mail with `tabc wait` started in the background, and a conversation
 in the Codex desktop app registers a Codex queue route from inside that
 conversation. That route delivers only while the notifier runs in `LIVE` mode
-and finds a standalone Codex CLI as `codex` on its own `PATH`; the ChatGPT app's
-bundled `codex` is not accepted. See "Sessions without a terminal" in [GUIDE.md](GUIDE.md) and the
+and can reach the local Codex app-server socket; without the socket, that
+round queues nothing. See "Sessions without a terminal" in [GUIDE.md](GUIDE.md) and the
 Codex section of the [README](README.md).
 Do not share one node between independent agent conversations: they would share
 the inbox and delivery states.
