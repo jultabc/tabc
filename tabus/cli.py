@@ -726,6 +726,22 @@ def _status_query(node, lean=False):
     return "ok", r, u
 
 
+def _status_lean_json(node):
+    """Takes a node; prints one JSON line {status, marker, boot, seq, unread} (or {status, reason}) from a signed /status?lean=1 query and returns the exit code (0 ok, 1 failed, 2 refused or no lean field)."""
+    kind, r, _ = _status_query(node, lean=True)
+    if kind != "ok":
+        print(json.dumps({"status": kind, "reason": r}))
+        return 2 if kind == "refused" else 1
+    fields = wake_marker.lean_fields(r)
+    port = wake_marker.port_of_url(BASE)
+    if fields is None or port is None:
+        print(json.dumps({"status": "refused", "reason": "no lean field" if fields is None else "no port in the daemon URL"}))
+        return 2
+    boot, seq, unread = fields
+    print(json.dumps({"status": "ok", "marker": wake_marker.marker_path(paths.home(), port, node), "boot": boot, "seq": seq, "unread": unread}))
+    return 0
+
+
 def fn_status(a):
     """Read-only view of this node's mailbox. Opens nothing, marks nothing.
 
@@ -736,6 +752,8 @@ def fn_status(a):
     🔴 A failed query is never shown as zero unread.
     """
     node = _require_acting_node(getattr(a, "node", None))
+    if getattr(a, "lean", False):
+        sys.exit(_status_lean_json(node))
     kind, r, _ = _status_query(node)
     if kind == "refused":
         print(f"status failed: {r} — do not assume the inbox is clear")
@@ -1774,7 +1792,16 @@ COMMANDS = {
     "status": (
         fn_status,
         "this node's unread mail: counts, the oldest, and where it blocks a send. Opens and marks nothing. Exit 0 read, 1 query failed, 2 daemon cannot answer",
-        [(("--node",), dict(default=None, help="acting node; falls back to TABC_NODE"))],
+        [
+            (("--node",), dict(default=None, help="acting node; falls back to TABC_NODE")),
+            (
+                ("--lean",),
+                dict(
+                    action="store_true",
+                    help="print one JSON line {status, marker, boot, seq, unread} from a /status?lean=1 query; this also registers the node for wake marker writes. Exit 0 ok, 1 failed, 2 refused or no lean field",
+                ),
+            ),
+        ],
     ),
     "wait": (
         fn_wait,

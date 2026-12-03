@@ -7,6 +7,10 @@
 - `GET /health` on tabd: unsigned, answered only when tabd is bound to a
   loopback address (any other bind answers 404 like an unknown path). Reports
   `ok`, `db` and `version`; answers 503 when the ledger cannot be read.
+- `tabc status --lean`: prints one JSON line `{status, marker, boot, seq,
+  unread}` from a signed `/status?lean=1` query and registers the node for wake
+  marker writes. For callers that watch the marker file themselves. Exit 0 ok,
+  1 failed, 2 refused or no lean field.
 
 ### Changed
 
