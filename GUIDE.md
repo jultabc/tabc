@@ -172,9 +172,9 @@ new item, and it returns to idle once nothing is unread.
 
 Each thread gets at most 30 seconds of app-server time per round, and one call
 waits at most 15 seconds for its reply. A reply that does not arrive in time,
-repeats a page cursor or has an unexpected shape ends that thread's round as
-unavailable; the other threads in the round are still handled, and the thread
-is tried again next round.
+repeats a page cursor, runs past 50 pages or has an unexpected shape ends
+that thread's round as unavailable; the other threads in the round are still
+handled, and the thread is tried again next round.
 
 ### Sessions without a terminal: `tabc wait`
 

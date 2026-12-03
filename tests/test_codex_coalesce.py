@@ -330,6 +330,61 @@ def test_gone():
     tidy(w)
 
 
+def versions_of(w, thread=T):
+    return w.db.execute("SELECT COUNT(*) FROM codex_item_versions WHERE thread_id=?", (thread,)).fetchone()[0]
+
+
+def round_failing_in_retire(w):
+    """Runs one round with retiring forced to fail; returns True when the failure reached the caller."""
+    def fail(self, th, reason):
+        raise RuntimeError("injected")
+    original = cc.Reconciler._retire_rows
+    cc.Reconciler._retire_rows = fail
+    try:
+        w.round()
+        return False
+    except RuntimeError:
+        return True
+    finally:
+        cc.Reconciler._retire_rows = original
+
+
+def test_retire_one_transaction():
+    w = fresh("consumed item: the notified mark and the retire are saved together")
+    w.mail("ada", 1, 10)
+    w.round()
+    first = w.text()
+    w.mail("ada", 2, 11)
+    w.round()
+    w.server.consume(T, text=first)
+    before = (w.phase(), w.node("ada")["notified"], versions_of(w))
+    failed = round_failing_in_retire(w)
+    after = (w.phase(), w.node("ada")["notified"], versions_of(w))
+    check("setup holds two versions with the mark at the second", before == ("HELD", 11, 2))
+    check("failure inside the retire rolls back the consumed mark", failed and after == before)
+    w.round()
+    check("next round consumes and retires", w.phase() in ("IDLE", "HELD") and versions_of(w) <= 1)
+    tidy(w)
+
+    w = fresh("GONE with nothing unread: the floor copy and the retire are saved together")
+    w.mail("ada", 1, 10)
+    w.round()
+    w.mail("ada", 2, 11)
+    w.server.lost.add("update")
+    w.round()
+    w.server.user_delete(T)
+    w.round()
+    w.read_all("ada")
+    before = (w.phase(), w.node("ada")["notified"], w.node("ada")["gone_floor"], versions_of(w))
+    failed = round_failing_in_retire(w)
+    after = (w.phase(), w.node("ada")["notified"], w.node("ada")["gone_floor"], versions_of(w))
+    check("setup reaches GONE with a floor above the mark", before[0] == "GONE" and before[2] == 11 and before[1] == 10)
+    check("failure inside the retire rolls back the floor copy", failed and after == before)
+    w.round()
+    check("next round retires to IDLE at the floor", w.phase() == "IDLE" and w.node("ada")["notified"] == 11)
+    tidy(w)
+
+
 def test_late_turn():
     w = fresh("late turn after GONE: stays GONE until found, then by tag")
     w.mail("ada", 1, 10)

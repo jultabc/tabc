@@ -595,14 +595,19 @@ class Reconciler:
         return self._gone_check(th, Wanted(None, {}), client)
 
     def _retire(self, th, reason):
+        """Takes a thread and a reason; retires its item to IDLE in one transaction."""
         with tx(self.db):
-            th.drop_versions(keep_item_seq=None)
-            for node in th.nodes():
-                th.set_node(node, in_item=0, gone_floor=None)
-            th.set(phase=IDLE, held_item_seq=None, held_client_msg_id=None, held_added_at=None,
-                   submission_id=None, body_hash=None, intent_item_seq=None, intent_version=None,
-                   intent_client_msg_id=None, intent_reason=None, noted=None)
-            th.event("RETIRED", reason)
+            self._retire_rows(th, reason)
+
+    def _retire_rows(self, th, reason):
+        """Takes a thread and a reason; drops item versions and sets IDLE inside the caller's transaction."""
+        th.drop_versions(keep_item_seq=None)
+        for node in th.nodes():
+            th.set_node(node, in_item=0, gone_floor=None)
+        th.set(phase=IDLE, held_item_seq=None, held_client_msg_id=None, held_added_at=None,
+               submission_id=None, body_hash=None, intent_item_seq=None, intent_version=None,
+               intent_client_msg_id=None, intent_reason=None, noted=None)
+        th.event("RETIRED", reason)
 
     # -- recovery after an unanswered call
 
@@ -669,7 +674,7 @@ class Reconciler:
                     th.set_node(node, notified=max(nr["notified"], top))
             if not match:
                 th.event("EDITED_OUTSIDE", f"item {seq}")
-        self._retire(th, "consumed")
+            self._retire_rows(th, "consumed")
 
     def _enter_gone(self, th):
         with tx(self.db):
@@ -697,7 +702,7 @@ class Reconciler:
                 for node, nr in th.nodes().items():
                     if nr["gone_floor"] is not None:
                         th.set_node(node, notified=nr["gone_floor"])
-            self._retire(th, "gone-cleared")
+                self._retire_rows(th, "gone-cleared")
             return "idle"
         if self._new_letters(th, want, floor_column="gone_floor"):
             ours = [i for i in client.queue_list(th.id)
