@@ -176,6 +176,13 @@ repeats a page cursor, runs past 50 pages or has an unexpected shape ends
 that thread's round as unavailable; the other threads in the round are still
 handled, and the thread is tried again next round.
 
+When the app-server refuses an add, update or delete, the notifier reads the
+queue again. If the item is gone, the thread follows the same path as an item
+that left the queue. Otherwise the item stays as it was, the refusal is
+recorded once as an event (`ADD_REFUSED`, `UPDATE_REFUSED`, `DELETE_REFUSED`),
+and the same call is not repeated for 10 minutes. New mail changes the text and
+is tried at once.
+
 ### Sessions without a terminal: `tabc wait`
 
 How each kind of session learns about new mail (0.2.8):

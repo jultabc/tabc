@@ -21,6 +21,9 @@
   that thread's round; other threads in the round are still handled.
 - Mail already announced by a queued or updated item is not announced again
   when the node later moves to a terminal route.
+- A refused add, update or delete is recorded once and not repeated with the
+  same text for 10 minutes. A refused update or delete first re-reads the
+  queue; an item that is still queued is kept.
 
 ### Added
 

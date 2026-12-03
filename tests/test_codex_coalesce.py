@@ -34,8 +34,10 @@ class FakeServer:
         self.clock = time.time()
         self.lost = set()
         self.refuse = set()
+        self.refuse_always = set()
         self.down = False
         self.after_update = None
+        self.before_update = None
         self.calls = []
 
     def consume(self, thread, index=0, text=None):
@@ -66,6 +68,8 @@ class FakeClient:
 
     def _fault(self, method):
         self.s.calls.append(method)
+        if method in self.s.refuse_always:
+            raise AppServerError(-32600, "refused")
         if method in self.s.refuse:
             self.s.refuse.discard(method)
             raise AppServerError(-32600, "refused")
@@ -89,6 +93,8 @@ class FakeClient:
         return sid
 
     def queue_update(self, thread, sid, text):
+        if self.s.before_update:
+            self.s.before_update()
         self._fault("update")
         for i in self.s.queues.get(thread, []):
             if i["id"] == sid:
@@ -727,14 +733,94 @@ def test_legacy():
     tidy(w)
 
 
+def events(w, kind, thread=T):
+    return w.db.execute("SELECT COUNT(*) FROM codex_thread_events WHERE thread_id=? AND kind=?",
+                        (thread, kind)).fetchone()[0]
+
+
 def test_refused_add():
-    w = fresh("server refuses add: back to IDLE")
+    w = fresh("server refuses add once: the same body waits; new mail or the retry time adds")
     w.mail("ada", 1, 10)
     w.server.refuse.add("add")
+    out = w.round()
+    check("refused add returns to IDLE", out[T] == "refused" and w.phase() == "IDLE" and not w.ours())
+    calls = len(w.server.calls)
+    for _ in range(5):
+        w.round()
+    check("same body is not sent again before the retry time", len(w.server.calls) == calls and not w.ours())
+    w.mail("ada", 2, 11)
     w.round()
-    check("refused add returns to IDLE", w.phase() == "IDLE" and not w.ours())
+    check("new mail changes the body and adds", len(w.ours()) == 1 and w.phase() == "HELD")
+    tidy(w)
+
+    w = fresh("server refuses add every time: one event, one call per retry time")
+    w.mail("ada", 1, 10)
+    w.server.refuse_always.add("add")
+    for _ in range(100):
+        w.round()
+    check("100 rounds: one add call and one event",
+          w.server.calls.count("add") == 1 and events(w, "ADD_REFUSED") == 1 and w.phase() == "IDLE")
+    old = cc.REFUSAL_RETRY_S
+    cc.REFUSAL_RETRY_S = 0
+    try:
+        w.round()
+    finally:
+        cc.REFUSAL_RETRY_S = old
+    check("after the retry time the same body is tried again", w.server.calls.count("add") == 2)
+    w.server.refuse_always.clear()
+    w.mail("ada", 2, 11)
     w.round()
-    check("next round adds", len(w.ours()) == 1)
+    check("accepted add clears the refusal", len(w.ours()) == 1 and w.db.execute(
+        "SELECT refused_hash FROM codex_threads WHERE thread_id=?", (T,)).fetchone()[0] is None)
+    tidy(w)
+
+
+def test_refused_delete():
+    w = fresh("server refuses delete every time: item kept, one call per retry time")
+    w.mail("ada", 1, 10)
+    w.round()
+    w.read_all("ada")
+    w.server.refuse_always.add("delete")
+    for _ in range(100):
+        out = w.round()
+    check("100 rounds: one delete call and one event",
+          w.server.calls.count("delete") == 1 and events(w, "DELETE_REFUSED") == 1)
+    check("item kept and thread HELD", out[T] == "refused" and w.phase() == "HELD" and len(w.ours()) == 1)
+    w.server.refuse_always.clear()
+    w.mail("ada", 1, 12)
+    w.round()
+    check("new mail updates the kept item", len(w.ours()) == 1 and "[tabc 1.2]" in w.text())
+    tidy(w)
+
+
+def test_refused_update():
+    w = fresh("server refuses update while our item is queued: item kept, delete still runs")
+    w.mail("ada", 1, 10)
+    w.round()
+    w.mail("ada", 2, 11)
+    w.server.refuse_always.add("update")
+    out = w.round()
+    check("refused update keeps the item HELD", out[T] == "refused" and w.phase() == "HELD" and len(w.ours()) == 1)
+    check("unconfirmed version is dropped", versions_of(w) == 1 and w.node("ada")["notified"] == 10)
+    updates = w.server.calls.count("update")
+    for _ in range(5):
+        w.round()
+    check("same body is not sent again", w.server.calls.count("update") == updates and events(w, "UPDATE_REFUSED") == 1)
+    w.read_all("ada")
+    w.round()
+    check("all read: the held item is deleted", not w.ours() and w.phase() == "IDLE")
+    tidy(w)
+
+    w = fresh("server refuses update because the item is gone: item-gone path")
+    w.mail("ada", 1, 10)
+    w.round()
+    w.mail("ada", 2, 11)
+    w.server.refuse.add("update")
+    w.server.before_update = lambda: w.server.user_delete(T)
+    lists = w.server.calls.count("list")
+    out = w.round()
+    check("refused update re-reads the queue", w.server.calls.count("list") == lists + 2)
+    check("refused update with the item missing goes GONE", out[T] == "gone" and w.phase() == "GONE")
     tidy(w)
 
 

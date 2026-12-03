@@ -167,14 +167,9 @@ def scan_unread(bcn):
 
     has_broadcast is whether any of that recipient's unread is an announcement,
     which is what lets a broadcast ring through an otherwise silent mode.
+    Removed and snoozed nodes are left out.
     """
     q = ",".join("?" * len(UNREAD_STATES))
-    # 🔴 Removed nodes drop out of the candidate set here too. Removal promises the
-    #    doorbell stops, and without this filter old unread deliveries keep the node
-    #    cycling through failed ring attempts forever.
-    #    Code and schema deploy separately, so this checks whether the table exists.
-    #    On a database that does not have it yet, only the filter is inactive and
-    #    the doorbell keeps running.
     removed = removed_nodes(bcn)
     # Both direct and TAC deliveries are notification candidates.
     # 🔴 The broadcast column may not exist yet: the migration and this process
