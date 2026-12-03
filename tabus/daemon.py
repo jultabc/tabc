@@ -36,7 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import paths, reply_link
 from . import nodekey  # base58 signature decoding, for verifying /send
-from . import health
+from . import health, wake, wake_marker
 from .send_refusal import declared_length, request_length_refusal
 from . import bus as tabus  # the store; kept under its old name so call sites read the same
 from .ring import ring_text
@@ -77,6 +77,28 @@ def stamp_mailbox_open(con, node: str) -> None:
         (node,),
     )
     con.commit()
+
+
+def status_answer(con, node):
+    """Takes a connection and a node; returns the /status answer: unread counts, the wake line and the check time."""
+    st = tabus.bus_inbox_status(con, node)
+    senders = tabus.bus_unread_senders(con, node, include_tac=True)
+    st["ring"] = ring_text(senders) if senders else None
+    st["checked_at"] = tabus.now_iso()
+    return st
+
+
+def lean_sample(node):
+    """Takes a node; returns (unopened count, wake line) counted the way /status counts them."""
+    con = tabus.connect()
+    try:
+        answer = status_answer(con, node)
+    finally:
+        con.close()
+    unread = wake.unopened_count(answer)
+    if unread is None:
+        raise ValueError("malformed status answer")
+    return unread, wake.wake_line(unread, answer)
 
 
 def wire_message(m: dict) -> dict:
@@ -460,11 +482,13 @@ class BusHandler(BaseHTTPRequestHandler):
             if node != self._acting():
                 return self._json(403, {"error": "a node may read only its own mailbox"})
             con = self._connect()
-            st = tabus.bus_inbox_status(con, node)
-            senders = tabus.bus_unread_senders(con, node, include_tac=True)
+            st = status_answer(con, node)
             con.close()
-            st["ring"] = ring_text(senders) if senders else None
-            st["checked_at"] = tabus.now_iso()
+            if q.get("lean") == "1" and health.is_loopback_address(self.client_address[0]):
+                markers = getattr(self.server, "lean_markers", None)
+                lean = markers.answer(node) if markers is not None else None
+                if lean is not None:
+                    st["lean"] = lean
             return self._json(200, st)
 
         if path == "/mailbox":
@@ -1181,6 +1205,8 @@ def main():
     except BaseException:
         server.server_close()
         raise
+    server.lean_markers = wake_marker.LeanMarkers(paths.home(), server.server_address[1], lean_sample)
+    server.lean_markers.start()
     print(READY_LINE.format(bind=a.bind, port=server.server_address[1]), flush=True)
     server.serve_forever()
 

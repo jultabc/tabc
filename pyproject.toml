@@ -58,7 +58,7 @@ packages = ["tabus"]
 [tool.setuptools.package-data]
 # The message catalogues ship with the code: they are a package resource, not
 # user state, and tabus.lang resolves them relative to the module.
-tabus = ["locales/en.json"]
+tabus = ["locales/en.json", "wait_lean.sh"]
 
 [tool.setuptools.exclude-package-data]
 tabus = ["locales/ko.json"]

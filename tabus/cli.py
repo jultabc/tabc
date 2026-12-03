@@ -29,12 +29,15 @@ Exit codes (each command follows this table):
   130  wait: interrupted (Ctrl-C) while waiting
 """
 
+import argparse
 import datetime
 import json
 import os
+import stat
 
-from . import paths, reply_link, route_capture, wake
+from . import paths, reply_link, route_capture, wake, wake_marker
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -57,6 +60,8 @@ except paths.ConfigError as _e:
 #    the other should not find a different length. Any prefix resolves, so this
 #    is a readability choice, not a correctness one.
 ID_PREFIX_LEN = 18
+# Longest one HTTP request may take before the client gives up.
+HTTP_TIMEOUT_SEC = 40
 
 def _my_node():
     """Return only the process-scoped node identity.
@@ -149,7 +154,7 @@ def call(method: str, path: str, payload=None, node=None):
     req.add_header("X-Node-Ts", ts)
     req.add_header("X-Node-Sig", sig)
     try:
-        with urllib.request.urlopen(req, data=data, timeout=40) as res:
+        with urllib.request.urlopen(req, data=data, timeout=HTTP_TIMEOUT_SEC) as res:
             return res.status, json.loads(res.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:
@@ -699,11 +704,12 @@ def _status_lines(r):
     return lines
 
 
-def _status_query(node):
+def _status_query(node, lean=False):
     """Node -> ("ok", answer, unopened) | ("refused", reason, None) | ("failed", reason, None) for one /status query (tabc status and tabc wait).
+    With lean=True the query asks tabd for the wake marker value too.
     Reasons are fixed words and the HTTP code: nothing from the answer body is passed on."""
     try:
-        code, r = call("GET", f"{MAPPING['status']}?node={node}", node=node)
+        code, r = call("GET", f"{MAPPING['status']}?node={node}" + (f"&{wake_marker.LEAN_QUERY}" if lean else ""), node=node)
     except (urllib.error.URLError, OSError, ValueError) as e:
         return "failed", f"no answer ({type(e).__name__})", None
     if not isinstance(r, dict):
@@ -745,11 +751,99 @@ THREAD_CLI_LIMIT = reply_link.THREAD_PAGE_DEFAULT  # the server page size and li
 
 
 
+def _stopped_line(detail):
+    """A reason -> the line printed when wait stops with exit 1."""
+    return f"wait stopped: {detail} — do not assume the inbox is clear"
+
+
+def _lean_wait_allowed(a):
+    """Parsed wait options -> True when the default options are in use and the shell wait can start here."""
+    return (
+        not a.follow
+        and a.every == wake.EVERY_DEFAULT
+        and a.max_failures == wake.FAILURES_DEFAULT
+        and wake_marker.shell_available()
+    )
+
+
+def _marker_ready(marker, boot, seq):
+    """Marker path, boot and seq from /status -> True when the file is a plain file holding a current line of that boot at that seq or later."""
+    try:
+        if not stat.S_ISREG(os.lstat(marker).st_mode):
+            return False
+        with open(marker, encoding="utf-8") as fh:
+            parsed = wake_marker.parse_marker(fh.read())
+    except (OSError, ValueError):
+        return False
+    return parsed is not None and parsed[0] == boot and parsed[1] >= seq
+
+
+def _exec_lean_wait(node, boot, seq, base):
+    """Node, boot, seq and base from one /status answer -> replaces this process with the shell wait (same PID); returns only when the shell wait cannot start."""
+    port = wake_marker.port_of_url(BASE)
+    if port is None:
+        return
+    marker = wake_marker.marker_path(paths.home(), port, node)
+    if not _marker_ready(marker, boot, seq):
+        return
+    recheck_checks = -(-wake_marker.RECHECK_SEC // wake_marker.LEAN_CHECK_SEC)
+    argv = [
+        wake_marker.SHELL_PATH, wake_marker.script_path(), marker, boot, str(seq), str(base),
+        str(wake_marker.LEAN_CHECK_SEC), str(wake_marker.STALE_CHECKS), str(int(recheck_checks)), wake_marker.MARKER_VERSION,
+        "--", sys.executable, "-m", "tabus.cli", "wait", "--node", node,
+    ]
+    try:
+        os.execv(wake_marker.SHELL_PATH, argv)
+    except OSError:
+        return
+
+
+def _status_query_within(node, seconds):
+    """Node and a time limit -> the _status_query answer when the whole request, body and parse finish within the limit, else None.
+    The request runs in a daemon thread, so an unfinished request does not hold the process."""
+    box = []
+
+    def work():
+        try:
+            box.append(_status_query(node, lean=True))
+        except BaseException as e:
+            box.append(("failed", f"no answer ({type(e).__name__})", None))
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(max(seconds, 0))
+    return box[0] if box else None
+
+
+def _status_before_deadline(node, every, seconds):
+    """Node, retry gap and seconds left -> the first full "ok" answer within the time; exits 1 when the time runs out and 2 when refused."""
+    end = time.monotonic() + seconds
+    while True:
+        left = end - time.monotonic()
+        result = _status_query_within(node, left) if left > 0 else None
+        if result is None:
+            print(_stopped_line(f"tabd gave no full answer within {wake_marker.LEAN_EXIT_DEADLINE_SEC} s"))
+            sys.exit(1)
+        kind, r, _ = result
+        if kind == "refused":
+            print(f"wait refused: {r}")
+            sys.exit(2)
+        if kind == "ok":
+            return result
+        left = end - time.monotonic()
+        if left <= 0:
+            print(_stopped_line(f"tabd gave no full answer within {wake_marker.LEAN_EXIT_DEADLINE_SEC} s"))
+            sys.exit(1)
+        time.sleep(min(every, left))
+
+
 def fn_wait(a):
     """Wait for new unopened mail of one node -> exit 0 with one line (or one line per rise with --follow).
 
     Reads only /status: opens nothing, marks nothing, records no mailbox open.
-    Exit codes: 0 new mail · 1 the query failed --max-failures times in a row · 2 refused (usage, node identity, key, HTTP 400/401/403, a tabd without /status)."""
+    With default options and a tabd that offers the wake marker, the process becomes the shell wait (same PID)
+    and comes back to this function every RECHECK_SEC, or when the marker stops moving.
+    Exit codes: 0 new mail · 1 the query failed --max-failures times in a row, or the marker stalled and tabd did not answer in time · 2 refused (usage, node identity, key, HTTP 400/401/403, a tabd without /status)."""
     node = _require_acting_node(getattr(a, "node", None))
     if not (wake.EVERY_MIN <= a.every <= wake.EVERY_MAX):
         print(f"--every must be {wake.EVERY_MIN:g} to {wake.EVERY_MAX:g} seconds")
@@ -761,28 +855,52 @@ def fn_wait(a):
     if not os.path.exists(_node_key_path(nk, node)):
         print(f"wait refused: no signing key for {node} on this installation")
         sys.exit(2)
-    base, failures, reason = None, 0, ""
+    want_lean = _lean_wait_allowed(a)
+    base, failures, reason, first = getattr(a, "resume_base", None), 0, "", None
+    stale_wall = getattr(a, "stale_wall", None)
+    if stale_wall is not None:
+        elapsed = wake_marker.stale_elapsed(stale_wall, getattr(a, "stale_checks", 0))
+        if getattr(a, "clock_unreliable", False):
+            print(_stopped_line("the clock moved backwards while waiting"))
+            sys.exit(1)
+        if elapsed >= wake_marker.LEAN_EXIT_DEADLINE_SEC:
+            print(_stopped_line(f"tabd gave no full answer within {wake_marker.LEAN_EXIT_DEADLINE_SEC} s"))
+            sys.exit(1)
     try:
+        if stale_wall is not None:
+            first = _status_before_deadline(node, a.every, wake_marker.LEAN_EXIT_DEADLINE_SEC - elapsed)
         while True:
-            kind, r, u = _status_query(node)
+            if first is not None:
+                kind, r, u = first
+                first = None
+            elif want_lean:
+                kind, r, u = _status_query(node, lean=True)
+            else:
+                kind, r, u = _status_query(node)
             if kind == "refused":
                 print(f"wait refused: {r}")
                 sys.exit(2)
             if kind == "failed":
                 failures, reason = failures + 1, r
                 if failures >= a.max_failures:
-                    print(f"wait stopped: /status failed {failures} times in a row ({reason}) — do not assume the inbox is clear")
+                    print(_stopped_line(f"/status failed {failures} times in a row ({reason})"))
                     sys.exit(1)
             else:
                 failures = 0
+                lean = wake_marker.lean_fields(r) if want_lean else None
+                want_lean = want_lean and lean is not None
+                count = lean[2] if lean else u
                 if base is None:
-                    woke, base = (u > 0 if a.wake_on_existing else False), u
+                    woke, base = (count > 0 if a.wake_on_existing else False), count
                 else:
-                    woke, base = wake.decide(base, u)
+                    woke, base = wake.decide(base, count)
                 if woke:
-                    print(wake.wake_line(u, r), flush=True)
+                    print(wake.wake_line(count, r), flush=True)
                     if not a.follow:
                         sys.exit(0)
+                elif lean:
+                    _exec_lean_wait(node, lean[0], lean[1], base)
+                    want_lean = False
             time.sleep(a.every)
     except KeyboardInterrupt:
         sys.exit(130)
@@ -1664,6 +1782,10 @@ COMMANDS = {
             (("--follow",), dict(action="store_true", help="print a line for every rise and keep running")),
             (("--wake-on-existing",), dict(action="store_true", help="wake at the first successful query when unopened mail is already waiting")),
             (("--max-failures",), dict(type=int, default=wake.FAILURES_DEFAULT, help=f"stop with exit 1 after this many failed queries in a row, {wake.FAILURES_MIN} to {wake.FAILURES_MAX} (default {wake.FAILURES_DEFAULT})")),
+            (("--resume-base",), dict(type=int, default=None, help=argparse.SUPPRESS)),
+            (("--stale-wall",), dict(type=int, default=None, help=argparse.SUPPRESS)),
+            (("--stale-checks",), dict(type=int, default=0, help=argparse.SUPPRESS)),
+            (("--clock-unreliable",), dict(action="store_true", help=argparse.SUPPRESS)),
         ],
     ),
     "thread": (
