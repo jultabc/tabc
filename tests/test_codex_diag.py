@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 from tabus import codex_coalesce as cc, codex_diag, codex_round  # noqa: E402
 from tabus.codex_appserver import AppServerError  # noqa: E402
-from test_codex_coalesce import FakeClient, World, T  # noqa: E402
+from test_codex_coalesce import FakeClient, World, T, T2  # noqa: E402
 
 fails = []
 SECRET = "sk-live-SECRET123"
@@ -231,6 +231,68 @@ def test_write_failure_isolated():
         if label == "unwritable path":
             check("failures counted, first failure logged once", diag.failures > 1 and len(lines) == 1)
         done(w)
+
+
+class BrokenRecords(cc.Reconciler):
+    """A Reconciler whose record building raises in the steps named in broken."""
+
+    broken = ()
+
+    def _rec(self, event, thread, **fields):
+        if event in self.broken:
+            raise ValueError("record build failed")
+        return super()._rec(event, thread, **fields)
+
+
+def test_record_build_failure_isolated():
+    for broken in (("phase",), ("call",), ("phase", "call", "refusal", "turn_started")):
+        w = world(f"record building raises for {'/'.join(broken)}: both threads notified once")
+        w.routes["ben"] = (T2, True)
+        w.mail("ada", 1, 10)
+        w.mail("ben", 1, 11)
+        BrokenRecords.broken = broken
+        outs = []
+        for n in (1, 2):
+            rec = BrokenRecords(w.db, w.snap(), lambda: FakeClient(w.server), w.home, w.owner_dir,
+                                lambda t: w.receipts.get(t, set()), diag=w.diag, round_id=n)
+            outs.append(rec.run())
+        check("one add per thread, both handled in the same round, both held",
+              outs[0] == {T: "queued", T2: "queued"} and outs[1] == {T: "held", T2: "held"}
+              and w.server.calls.count("add") == 2 and w.phase(T) == cc.HELD and w.phase(T2) == cc.HELD
+              and len(w.ours(T)) == 1 and len(w.ours(T2)) == 1)
+        check("failures counted, log lines carry the exception type only", w.diag.failures > 1
+              and any("ValueError" in x for x in w.diag_lines)
+              and not any("record build failed" in x for x in w.diag_lines))
+        done(w)
+    BrokenRecords.broken = ()
+
+
+def test_item_read_failure_isolated():
+    w = world("reading item fields for a record raises: notification unchanged")
+    w.mail("ada", 1, 10)
+    real = cc._item_fields
+
+    def broken(row):
+        raise KeyError("item fields")
+    cc._item_fields = broken
+    try:
+        out1, out2 = run(w), run(w)
+    finally:
+        cc._item_fields = real
+    check("one add, held, second round quiet, failures counted", out1 == {T: "queued"} and out2 == {T: "held"}
+          and w.server.calls.count("add") == 1 and w.phase() == cc.HELD and w.diag.failures > 1)
+    done(w)
+
+
+def test_refusal_event_detail_has_no_server_text():
+    w = world("refusal event detail: class and code only")
+    w.mail("ada", 1, 10)
+    w.server.refuse.add("add")
+    run(w, SecretClient)
+    details = [r[0] for r in w.db.execute("SELECT detail FROM codex_thread_events")]
+    check("event detail holds refused -32602 and no server text",
+          any("refused -32602" in d for d in details) and not any(SECRET in d or "bad input" in d for d in details))
+    done(w)
 
 
 def test_suppression_run():

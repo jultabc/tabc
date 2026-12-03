@@ -270,13 +270,15 @@ class Thread:
         return self.db.execute("SELECT * FROM codex_threads WHERE thread_id=?", (self.id,)).fetchone()
 
     def set(self, **fields):
-        """Takes column values; writes them with a fresh updated_at. A phase change calls on_phase(before, row)."""
-        before = self.row()["phase"] if self.on_phase and "phase" in fields else None
+        """Takes column values; writes them with a fresh updated_at. With a phase and an on_phase watcher, calls
+        on_phase.before() first and on_phase.after(before) after the write."""
+        watch = self.on_phase is not None and "phase" in fields
+        before = self.on_phase.before() if watch else None
         fields["updated_at"] = time.time()
         cols = ", ".join(f"{k}=?" for k in fields)
         self.db.execute(f"UPDATE codex_threads SET {cols} WHERE thread_id=?", (*fields.values(), self.id))
-        if self.on_phase and "phase" in fields and fields["phase"] != before:
-            self.on_phase(before, self.row())
+        if watch:
+            self.on_phase.after(before)
 
     def nodes(self):
         """Returns {node_id: row} for every node row of this thread."""
@@ -416,6 +418,28 @@ class _Observed:
         self._rec._call(self._th, "turns", t0, turns_read=read)
 
 
+class _PhaseWatch:
+    """Thread.set phase watcher: reads the phase before a write and stages a phase record after it, both under
+    the reconciler's _guard."""
+
+    def __init__(self, rec, th):
+        self._rec = rec
+        self._th = th
+
+    def before(self):
+        """Returns the phase before the write, or None when it could not be read."""
+        return self._rec._guard(lambda: self._th.row()["phase"])
+
+    def after(self, before):
+        """Takes the phase before the write; stages one phase record when the phase changed."""
+        def record():
+            row = self._th.row()
+            if row["phase"] != before:
+                self._rec._note("phase", self._th.id, phase_before=before, phase_after=row["phase"],
+                                **{k: v for k, v in _item_fields(row).items() if k != "phase"})
+        self._rec._guard(record)
+
+
 # ---------------------------------------------------------------- the reconciler
 
 
@@ -470,11 +494,25 @@ class Reconciler:
     # -- diagnostic records
 
     def _rec(self, event, thread, **fields):
+        """Takes an event, a thread and fields; returns one diagnostic record dict for this round."""
         return {"at": time.time(), "event": event, "round": self.round_id, "thread": thread, **fields}
+
+    def _guard(self, fn):
+        """Takes a diagnostic step; runs it and returns its value, or counts its exception in diag and returns
+        None. Diagnostic steps never change a round's state or result."""
+        try:
+            return fn()
+        except Exception as e:
+            self.diag.failed(e)
+            return None
 
     def _note(self, event, thread, **fields):
         """Stages a diagnostic record; it is kept only if the enclosing transaction commits."""
-        self._staged.append(self._rec(event, thread, **fields))
+        self._guard(lambda: self._staged.append(self._rec(event, thread, **fields)))
+
+    def _note_now(self, event, thread, **fields):
+        """Adds a diagnostic record outside a transaction to this step's records."""
+        self._guard(lambda: self._step_records.append(self._rec(event, thread, **fields)))
 
     def _tx(self):
         self._staged = []
@@ -486,21 +524,19 @@ class Reconciler:
         self._staged = []
 
     def _call(self, th, call, t0, result=None, exc=None, **fields):
-        try:
-            item = _item_fields(th.row())
-        except Exception:
-            item = {}
+        """Adds one call record (duration from t0, item fields, error class and code) to this step's records."""
         ms = round((time.monotonic() - t0) * 1000, 1)
-        extra = error_fields(exc) if exc is not None else {}
-        self._step_records.append(self._rec("call", th.id, call=call, ms=ms,
-                                            result=result or ("error" if exc is not None else "ok"),
-                                            **{**item, **extra, **{k: v for k, v in fields.items() if v is not None}}))
+
+        def make():
+            extra = error_fields(exc) if exc is not None else {}
+            return self._rec("call", th.id, call=call, ms=ms, result=result or ("error" if exc is not None else "ok"),
+                             **{**_item_fields(th.row()), **extra,
+                                **{k: v for k, v in fields.items() if v is not None}})
+        self._guard(lambda: self._step_records.append(make()))
 
     def _phase_changed(self, th):
-        def changed(before, row):
-            self._note("phase", th.id, phase_before=before, phase_after=row["phase"],
-                       **{k: v for k, v in _item_fields(row).items() if k != "phase"})
-        return changed
+        """Takes a thread; returns its phase watcher whose steps run under _guard."""
+        return _PhaseWatch(self, th)
 
     def _end_step(self, thread, before, word, err):
         """Writes the step's records, or counts a steady or suppressed round as one repeat."""
@@ -697,7 +733,7 @@ class Reconciler:
                 self.db.execute("DELETE FROM codex_item_versions WHERE thread_id=? AND item_seq=?", (th.id, seq))
                 th.set(phase=prev, intent_item_seq=None, intent_version=None, intent_client_msg_id=None,
                        intent_reason=None)
-                self._mark_refused(th, self._refusal_key(want), "ADD_REFUSED", str(e), error_fields(e))
+                self._mark_refused(th, self._refusal_key(want), "ADD_REFUSED", error_fields(e))
             return "refused"
         self._confirm_add(th, submission)
         return "queued"
@@ -722,17 +758,18 @@ class Reconciler:
         self._suppress = "refusal_hold"
         return "refused"
 
-    def _mark_refused(self, th, key, kind, detail, err, relist=None):
-        """Takes a thread, a refusal key, an event kind, detail, error fields and the re-read result; records the
-        refusal inside the caller's transaction."""
+    def _mark_refused(self, th, key, kind, err, relist=None, item="our item"):
+        """Takes a thread, a refusal key, an event kind, error fields, the re-read result and which item; records
+        the refusal inside the caller's transaction. The event detail holds the error class and code only."""
         now = time.time()
         th.set(refused_hash=key, refused_at=now)
-        th.note_once(kind, detail)
+        code = err.get("error_code")
+        th.note_once(kind, f"{item}: {err['reason_class']}" + (f" {code}" if code is not None else ""))
         self._note("refusal", th.id, kind=kind, relist=relist, retry_at=now + REFUSAL_RETRY_S, **err)
 
     def _note_absent(self, th, kind, err):
         """Records a refused call whose item the re-read no longer lists (not inside a transaction)."""
-        self._step_records.append(self._rec("refusal", th.id, kind=kind, relist="absent", **err))
+        self._note_now("refusal", th.id, kind=kind, relist="absent", **err)
 
     def _has_floor(self, th):
         return any(r["gone_floor"] is not None for r in th.nodes().values())
@@ -777,7 +814,7 @@ class Reconciler:
                 self.db.execute("DELETE FROM codex_item_versions WHERE thread_id=? AND item_seq=? AND version=?",
                                 (th.id, seq, ver))
                 th.set(phase=HELD, intent_item_seq=None, intent_version=None, intent_reason=None)
-                self._mark_refused(th, self._refusal_key(want), "UPDATE_REFUSED", str(e), error_fields(e),
+                self._mark_refused(th, self._refusal_key(want), "UPDATE_REFUSED", error_fields(e),
                                    relist="present")
             return "refused"
         self._confirm_update(th)
@@ -807,9 +844,9 @@ class Reconciler:
         none = Wanted(None, {})
         try:
             deleted = client.queue_delete(th.id, row["submission_id"])
-            detail, err = "server reported nothing deleted", {"reason_class": REASON_DELETED_FALSE}
+            err = {"reason_class": REASON_DELETED_FALSE}
         except AppServerError as e:
-            deleted, detail, err = False, str(e), error_fields(e)
+            deleted, err = False, error_fields(e)
         if deleted:
             highs = {n: nr["notified"] for n, nr in th.nodes().items() if nr["in_item"]}
             self._retire(th, "deleted")
@@ -820,7 +857,7 @@ class Reconciler:
             return self._gone_check(th, none, client)
         with self._tx():
             th.set(phase=HELD, intent_reason=None)
-            self._mark_refused(th, DELETE_REFUSAL_KEY, "DELETE_REFUSED", detail, err, relist="present")
+            self._mark_refused(th, DELETE_REFUSAL_KEY, "DELETE_REFUSED", err, relist="present")
         return "refused"
 
     def _retire(self, th, reason):
@@ -870,10 +907,9 @@ class Reconciler:
                 return None
             for message in turn["user_messages"]:
                 if message["client_id"] == row["held_client_msg_id"]:
-                    self._step_records.append(self._rec(
-                        "turn_started", th.id, client_msg_id=row["held_client_msg_id"],
-                        item_seq=row["held_item_seq"], server_started_at=turn["started_at"],
-                        first_seen_at=time.time()))
+                    self._note_now("turn_started", th.id, client_msg_id=row["held_client_msg_id"],
+                                   item_seq=row["held_item_seq"], server_started_at=turn["started_at"],
+                                   first_seen_at=time.time())
                     return message["text"] if message["text"] is not None else ""
         return None
 
@@ -986,12 +1022,12 @@ class Reconciler:
                 self._owned(th)
             try:
                 deleted = client.queue_delete(th.id, ours[0]["id"])
-                detail, err = "server reported nothing deleted", {"reason_class": REASON_DELETED_FALSE}
+                err = {"reason_class": REASON_DELETED_FALSE}
             except AppServerError as e:
-                deleted, detail, err = False, str(e), error_fields(e)
+                deleted, err = False, error_fields(e)
             if not deleted:
                 with self._tx():
-                    self._mark_refused(th, key, "DELETE_REFUSED", f"legacy item: {detail}", err)
+                    self._mark_refused(th, key, "DELETE_REFUSED", err, item="legacy item")
                 return "refused"
             return "legacy"
         with self._tx():
