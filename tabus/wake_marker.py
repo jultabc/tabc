@@ -140,7 +140,7 @@ def _write_atomic(directory, path, text):
 class LeanMarkers:
     """The tabd side of the lean wait.
 
-    sample(node) -> (unopened count, wake line) is the same count /status gives.
+    sample(node) -> (unopened count, wake line, status answer) is the same count /status gives.
     One lock covers each count, its file write and the update of the last value.
     Takes the state home, the tabd port, sample, and optionally log(line) and clock() for tests.
     """
@@ -158,28 +158,32 @@ class LeanMarkers:
         self._last = {}
 
     def _record(self, node):
-        """Counts, then writes the marker file; returns {"boot", "seq", "unread"} or None when the directory is not safe to write. Holds self._lock."""
-        unread, ring = self.sample(node)
+        """Counts, then writes the marker file; returns ({"boot", "seq", "unread"} or None when the file could not be written, the status answer of that count). Holds self._lock."""
+        unread, ring, status = self.sample(node)
         seq = self._seq.get(node, 0) + 1
         self._seq[node] = seq
         wake_dir = os.path.join(self.home, MARKER_DIRNAME)
         directory = os.path.dirname(marker_path(self.home, self.port, node))
         if not (_own_real_dir(wake_dir) and _own_real_dir(directory)):
             self.log(f"[tabd] wake marker directory is not a plain directory of this user: {MARKER_DIRNAME}/{self.port} — skipped")
-            return None
+            return None, status
         try:
             _write_atomic(directory, marker_path(self.home, self.port, node), marker_line(self.boot, seq, unread, ring))
         except OSError as e:
             self.log(f"[tabd] wake marker write failed: {type(e).__name__} — skipped")
-            return None
+            return None, status
         self._last[node] = (seq, unread)
-        return {"boot": self.boot, "seq": seq, "unread": unread}
+        return {"boot": self.boot, "seq": seq, "unread": unread}, status
 
-    def answer(self, node):
-        """Registers the node, counts now, writes the file and returns the /status "lean" value, or None when the file could not be written."""
+    def answer_status(self, node):
+        """Registers the node, counts now and writes the file; returns (the /status "lean" value or None when the file could not be written, the status answer of the same count)."""
         with self._lock:
             self._registered[node] = self.clock() + LEAN_REGISTRATION_SEC
             return self._record(node)
+
+    def answer(self, node):
+        """Registers the node, counts now, writes the file and returns the /status "lean" value, or None when the file could not be written."""
+        return self.answer_status(node)[0]
 
     def last(self, node):
         """Returns (seq, unread) of the last value written for the node, or None."""

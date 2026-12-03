@@ -85,7 +85,7 @@ class Counts:
         if node in self.failing:
             raise OSError("db gone")
         n = self.counts.get(node, 0)
-        return n, f"[dm] {n} unread · from: x"
+        return n, f"[dm] {n} unread · from: x", {"node": node, "unread": n}
 
 
 class Clock:
@@ -293,6 +293,15 @@ def run_shell(marker, seq0, base, env=None, timeout=20, **kw):
     return r.returncode, r.stdout.strip()
 
 
+def fake_path_with_swap(dates, call, src, dst):
+    """Like fake_path, and on the given call number also copies src over dst (a marker changing between two checks); returns the environment."""
+    env = fake_path(dates)
+    d = env["PATH"].split(os.pathsep)[0]
+    with open(os.path.join(d, "date"), "a") as fh:
+        fh.write(f'[ "$(cat "{d}/count")" -eq {call} ] && cp "{src}" "{dst}.s" && mv "{dst}.s" "{dst}"\nexit 0\n')
+    return env
+
+
 def fake_path(dates):
     """A directory holding a `date` that prints the given epoch seconds one per call (the last one repeats); returns the environment."""
     d = fresh_dir("fakedate")
@@ -318,10 +327,10 @@ for base, obs in rows:
     wake_ok, new_base = wake.decide(base, obs)
     put_marker(marker, BOOT, 11, obs, RING)
     rc, out = run_shell(marker, 10, base, recheck="2")
-    expect = (0, RING) if wake_ok else (0, f"HANDBACK --resume-base {new_base}")
-    if (rc, out) != expect:
+    ok = (rc, out) == (0, RING) if wake_ok else rc == 0 and out.startswith(f"HANDBACK --resume-base {new_base} --stale-wall ")
+    if not ok:
         same = False
-        detail.append((base, obs, rc, out, expect))
+        detail.append((base, obs, rc, out))
 check(f"12: wake.decide and the shell agree on all {len(rows)} rows (wake, and the base the shell hands back)", same, detail[:3])
 
 # 1. the order counter-example, in one run: seq 9 and 10 are not above seq0 = 10, 11 with the base count is no wake, 12 with more wakes
@@ -350,7 +359,7 @@ check("1: seq 12 with 5 (base 4) wakes at once", proc.returncode == 0 and proc.s
 # boot, stale, malformed, missing, version
 put_marker(marker, "other", 50, 9, RING)
 rc, out = run_shell(marker, 10, 4)
-check("boot: a different boot is handed back at once, with the base, no stale values", (rc, out) == (0, "HANDBACK --resume-base 4"), out)
+check("boot: a different boot is handed back at once, with the base and the time since the last seq change", rc == 0 and out.startswith("HANDBACK --resume-base 4 --stale-wall ") and out.endswith("--stale-checks 0"), out)
 put_marker(marker, BOOT, 10, 9, RING)
 rc, out = run_shell(marker, 10, 4)
 check("stale: seq unchanged for the stale count -> handed back with the checks counted and a small wall delta", rc == 0 and out.startswith("HANDBACK --resume-base 4 --stale-wall ") and out.endswith("--stale-checks 3"), out)
@@ -364,9 +373,11 @@ for label, text in (("garbled line", "garbage\n"), ("other version", "v3 b0b0 11
     check(f"{label}: never wakes, handed back as stale", out.startswith("HANDBACK --resume-base 4 --stale-wall") and out.endswith("--stale-checks 3"), out)
 put_marker(marker, BOOT, 11, 9, RING)
 rc, out = run_shell(marker, 10, 9, stale="40", recheck="3")
-check("recheck: handed back after the recheck count, the base kept", (rc, out) == (0, "HANDBACK --resume-base 9"), out)
+check("recheck: handed back after the recheck count, the base kept, with the time since the last seq change", rc == 0 and out.startswith("HANDBACK --resume-base 9 --stale-wall ") and out.endswith("--stale-checks 2"), out)
 rc, out = run_shell(marker, 10, 12, stale="40", recheck="3")
-check("recheck: a lower count lowers the base that is handed back", (rc, out) == (0, "HANDBACK --resume-base 9"), out)
+check("recheck: a lower count lowers the base that is handed back", rc == 0 and out.startswith("HANDBACK --resume-base 9 --stale-wall "), out)
+rc, out = run_shell(marker, 10, 9, stale="5", recheck="2", env=fake_path([1000, 1002, 1004]))
+check("recheck before stale: the hand-back still carries the wall time since the last seq change, so the deadline applies", out == "HANDBACK --resume-base 9 --stale-wall 2 --stale-checks 1", out)
 
 # 27 / 28 / 29. the wall clock
 put_marker(marker, BOOT, 10, 4, RING)
@@ -378,6 +389,11 @@ rc, out = run_shell(marker, 10, 4, env=fake_path([1000, 1002, 1002, 1002, 1003, 
 check("28: equal readings are not a drop", "--clock-unreliable" not in out, out)
 rc, out = run_shell(marker, 10, 4, env=fake_path([1000, 1002, 1004, 1006, 1008, 1100]), stale="5")
 check("29: a jump forward gives a wall delta above the deadline", out.startswith("HANDBACK --resume-base 4 --stale-wall 100 ") and wake_marker.stale_elapsed(100, 5) >= wake_marker.LEAN_EXIT_DEADLINE_SEC, out)
+moved = marker + ".moved"
+put_marker(moved, BOOT, 11, 4, RING)
+put_marker(marker, BOOT, 10, 4, RING)
+rc, out = run_shell(marker, 10, 4, env=fake_path_with_swap([1000, 1002, 949, 951, 953, 955, 957, 959, 961], 4, moved, marker), stale="5")
+check("L36 window: a drop before a later seq change does not mark the stale window after it", rc == 0 and "--clock-unreliable" not in out and out.endswith("--stale-checks 5"), out)
 rc, out = run_shell(marker, 10, 4, env=fake_path([1000, "x", "y", "z", "w", "v"]), stale="5")
 check("28: a reading that is not a number sets the flag", "--clock-unreliable" in out, out)
 

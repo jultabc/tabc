@@ -60,7 +60,7 @@ except paths.ConfigError as _e:
 #    the other should not find a different length. Any prefix resolves, so this
 #    is a readability choice, not a correctness one.
 ID_PREFIX_LEN = 18
-# Longest one HTTP request may take before the client gives up.
+# Seconds one socket operation of an HTTP request may wait (not a limit on the whole request).
 HTTP_TIMEOUT_SEC = 40
 
 def _my_node():

@@ -89,16 +89,17 @@ def status_answer(con, node):
 
 
 def lean_sample(node):
-    """Takes a node; returns (unopened count, wake line) counted the way /status counts them."""
-    con = tabus.connect()
+    """Takes a node; returns (unopened count, wake line, /status answer) from one read-only look at the ledger."""
+    con = tabus.open_readonly(tabus.DB_PATH)
     try:
+        con.row_factory = sqlite3.Row
         answer = status_answer(con, node)
     finally:
         con.close()
     unread = wake.unopened_count(answer)
     if unread is None:
         raise ValueError("malformed status answer")
-    return unread, wake.wake_line(unread, answer)
+    return unread, wake.wake_line(unread, answer), answer
 
 
 def wire_message(m: dict) -> dict:
@@ -481,14 +482,19 @@ class BusHandler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "node is required"})
             if node != self._acting():
                 return self._json(403, {"error": "a node may read only its own mailbox"})
+            markers = getattr(self.server, "lean_markers", None)
+            if q.get("lean") == "1" and markers is not None and health.is_loopback_address(self.client_address[0]):
+                try:
+                    lean, st = markers.answer_status(node)
+                except Exception as e:
+                    print(f"[tabd] wake marker sample failed: {type(e).__name__}", flush=True)
+                else:
+                    if lean is not None:
+                        st["lean"] = lean
+                    return self._json(200, st)
             con = self._connect()
             st = status_answer(con, node)
             con.close()
-            if q.get("lean") == "1" and health.is_loopback_address(self.client_address[0]):
-                markers = getattr(self.server, "lean_markers", None)
-                lean = markers.answer(node) if markers is not None else None
-                if lean is not None:
-                    st["lean"] = lean
             return self._json(200, st)
 
         if path == "/mailbox":

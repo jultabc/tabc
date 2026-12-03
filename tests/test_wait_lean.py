@@ -347,6 +347,9 @@ check("20: connected, never answered -> exit 1 at the deadline, not after the 40
 trickle = Bus("trickle")
 code, lines, took, _ = run_real(trickle, 3.0)
 check("23: a body that arrives a byte at a time -> exit 1 at the deadline plus a small margin", code == 1 and took <= 3.3, f"{code} {took:.2f}")
+for label, bus in (("never answered", silent), ("a byte at a time", trickle)):
+    code, lines, took, _ = run_real(bus, 3.0, stale_wall=2, stale_checks=1)
+    check(f"recheck hand-back (seq moved 2 s ago), tabd {label} -> exit 1 within the deadline counted from the last seq change", code == 1 and took <= 3.3, f"{code} {took:.2f}")
 
 late = Bus("late", body=answer(1, boot="nb", seq=77), delay=1.0)
 code, lines, took, execs = run_real(late, 6.0, resume_base=1)
@@ -419,7 +422,7 @@ def make_shim(check_sec=0.2, stale=5, recheck=4.0, registration=8.0, deadline=6.
         f"m.LEAN_EXIT_DEADLINE_SEC = {deadline}", f"w.EVERY_DEFAULT = {every}", f"w.FAILURES_DEFAULT = {failures}",
     ]
     if mode == "old":
-        lines.append("m.LeanMarkers.answer = lambda self, node: None")
+        lines += ["def _no_lean(self, node):", "    raise LookupError(node)", "m.LeanMarkers.answer_status = _no_lean"]
     if mode == "remote":
         lines += ["import tabus.health as h", "h.is_loopback_address = lambda a: False"]
     with open(os.path.join(d, "sitecustomize.py"), "w") as fh:
@@ -559,14 +562,14 @@ rc, out = finish(w, 10)
 took = time.time() - t0
 check("1: mail wakes the lean wait with the doorbell line (exit 0)", rc == 0 and out == "[dm] 1 unread · from: gus\n" and took <= 3.0, f"{rc} {out!r} {took:.2f}")
 
-# 8. tabd memory with 11 nodes registered
+# 8. tabd memory with every node in NODES registered
 for n in NODES:
     signed(base, "GET", f"/status?node={n}&lean=1", None, n)
 time.sleep(1.0)
 rss_tabd_after = rss(tabd.pid)
-print(f"RSS (KB) tabd: before any lean registration {rss_tabd_before}, with 11 nodes registered {rss_tabd_after}, growth {rss_tabd_after - rss_tabd_before}")
-check("8: tabd with 11 registered nodes grew by less than 8 MB", rss_tabd_after - rss_tabd_before < 8192, f"{rss_tabd_before} -> {rss_tabd_after}")
-check("tabd: eleven marker files, one per node, all in the port directory", len(os.listdir(os.path.dirname(wake_marker.marker_path(HOME, port, "erin")))) == 11)
+print(f"RSS (KB) tabd: before any lean registration {rss_tabd_before}, with {len(NODES)} nodes registered {rss_tabd_after}, growth {rss_tabd_after - rss_tabd_before}")
+check(f"8: tabd with {len(NODES)} registered nodes grew by less than 8 MB", rss_tabd_after - rss_tabd_before < 8192, f"{rss_tabd_before} -> {rss_tabd_after}")
+check("tabd: one marker file per node in NODES, all in the port directory", len(os.listdir(os.path.dirname(wake_marker.marker_path(HOME, port, "erin")))) == len(NODES))
 server_harness.stop(tabd)
 
 # B. 10: a cached marker is never the base
@@ -715,6 +718,33 @@ time.sleep(1.0)
 late_b = read_marker(port, "erin")[1]
 check("6: seq rises while registered, then stops moving after LEAN_REGISTRATION_SEC without renewal", mid > early and late_a == late_b and late_a >= mid, f"{early} {mid} {late_a} {late_b}")
 server_harness.stop(tabd)
+
+# the tabd sample reads the ledger read-only
+probe = (
+    "import sys, tabus.daemon as d\n"
+    "try:\n"
+    "    print(d.lean_sample('alice')[0])\n"
+    "except Exception as e:\n"
+    "    print('raised', type(e).__name__)\n"
+)
+gone_home = tempfile.mkdtemp(prefix="ro_", dir=WORK)
+gone_db = os.path.join(gone_home, "missing.db")
+r = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, capture_output=True, text=True, timeout=30, env=dict(os.environ, TABC_HOME=gone_home, TABC_DB=gone_db))
+check("sample: a missing ledger raises and no ledger file is created", r.stdout.startswith("raised") and not os.path.exists(gone_db), f"{r.stdout} {r.stderr[-200:]} {os.path.exists(gone_db)}")
+seed = (
+    "import tabus.bus as b\n"
+    "con = b.connect()\n"
+    "con.executescript(b.SCHEMA)\n"
+    "b.migrate(con)\n"
+    "con.close()\n"
+)
+ro_home = tempfile.mkdtemp(prefix="ro_", dir=WORK)
+ro_db = os.path.join(ro_home, "ledger.db")
+env_ro = dict(os.environ, TABC_HOME=ro_home, TABC_DB=ro_db)
+subprocess.run([sys.executable, "-c", seed], cwd=ROOT, check=True, capture_output=True, text=True, timeout=30, env=env_ro)
+before = os.stat(ro_db).st_mtime_ns
+r = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, capture_output=True, text=True, timeout=30, env=env_ro)
+check("sample: an existing empty ledger counts 0 through the read-only path and is not written", r.stdout.strip() == "0" and os.stat(ro_db).st_mtime_ns == before, f"{r.stdout} {r.stderr[-200:]}")
 
 print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
 sys.exit(1 if FAILS else 0)

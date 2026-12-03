@@ -6,10 +6,10 @@
 #   A different boot is handed back at once. A seq not above SEQ is ignored.
 #   Above SEQ: an unread count above BASE prints the ring line and exits 0;
 #   a count below BASE lowers BASE.
-#   A seq unchanged for STALE_CHECKS checks, or RECHECK_CHECKS checks passed, is handed back:
-#   it runs COMMAND with --resume-base BASE appended. A stale hand-back also appends
-#   --stale-wall <seconds> --stale-checks <checks>, and --clock-unreliable when the wall
-#   clock was ever read lower than the reading before.
+#   A different boot, a seq unchanged for STALE_CHECKS checks, or RECHECK_CHECKS checks passed
+#   is handed back: it runs COMMAND with --resume-base BASE --stale-wall <seconds>
+#   --stale-checks <checks> appended, counted from the last seq change, and
+#   --clock-unreliable when the wall clock was read lower than the reading before since then.
 # Exit: 0 woke, 130 interrupted; otherwise the shell is replaced by COMMAND.
 
 marker=$1
@@ -51,6 +51,13 @@ tick() {
     fi
 }
 
+handback() {
+    if [ "$clock_bad" = 1 ]; then
+        exec "$@" --resume-base "$base" --stale-wall "$((t - changed_at))" --stale-checks "$unchanged" --clock-unreliable
+    fi
+    exec "$@" --resume-base "$base" --stale-wall "$((t - changed_at))" --stale-checks "$unchanged"
+}
+
 prev=0
 clock_bad=0
 tick
@@ -67,12 +74,13 @@ while :; do
     { IFS=' ' read -r f_version f_boot f_seq f_unread f_ring; } 2>/dev/null <"$marker"
     if [ "$f_version" = "$version" ] && [ -n "$f_boot" ] && [ -n "$f_ring" ] && is_number "$f_seq" && is_number "$f_unread"; then
         if [ "$f_boot" != "$boot" ]; then
-            exec "$@" --resume-base "$base"
+            handback "$@"
         fi
         if [ "$f_seq" -gt "$last_seq" ]; then
             last_seq=$f_seq
             unchanged=0
             changed_at=$t
+            clock_bad=0
         else
             unchanged=$((unchanged + 1))
         fi
@@ -87,13 +95,7 @@ while :; do
     else
         unchanged=$((unchanged + 1))
     fi
-    if [ "$unchanged" -ge "$stale_limit" ]; then
-        if [ "$clock_bad" = 1 ]; then
-            exec "$@" --resume-base "$base" --stale-wall "$((t - changed_at))" --stale-checks "$unchanged" --clock-unreliable
-        fi
-        exec "$@" --resume-base "$base" --stale-wall "$((t - changed_at))" --stale-checks "$unchanged"
-    fi
-    if [ "$checks" -ge "$recheck_limit" ]; then
-        exec "$@" --resume-base "$base"
+    if [ "$unchanged" -ge "$stale_limit" ] || [ "$checks" -ge "$recheck_limit" ]; then
+        handback "$@"
     fi
 done
