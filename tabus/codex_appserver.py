@@ -53,7 +53,10 @@ def _read_exact(sock, n, deadline=None):
             if left <= 0:
                 raise AppServerUnavailable("reply deadline passed")
             sock.settimeout(left)
-        chunk = sock.recv(n - len(out))
+        try:
+            chunk = sock.recv(n - len(out))
+        except socket.timeout as e:
+            raise AppServerUnavailable("reply deadline passed") from e
         if not chunk:
             raise AppServerUnavailable("connection closed")
         out += chunk

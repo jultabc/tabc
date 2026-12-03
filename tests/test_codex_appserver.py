@@ -219,11 +219,11 @@ def test_mapping():
     check("mixed input has no text", turn["user_messages"][1]["text"] is None)
 
 
-def raises_unavailable(fn):
+def raises_unavailable(fn, text=""):
     try:
         fn()
-    except ca.AppServerUnavailable:
-        return True
+    except ca.AppServerUnavailable as e:
+        return text in str(e)
     return False
 
 
@@ -259,6 +259,20 @@ def test_deadline():
     finally:
         fake.close()
 
+    def slow(_rid):
+        time.sleep(2)
+        return server_frame(json.dumps({"id": _rid, "result": {"data": [], "nextCursor": None}}).encode())
+
+    fake = Fake(lambda m, p: {"result": {}} if m == "initialize" else [slow])
+    try:
+        with fake.client(timeout=5, session_timeout=1) as c:
+            start = time.monotonic()
+            ok = raises_unavailable(lambda: c.queue_list("T"), "deadline")
+            took = time.monotonic() - start
+        check("one receive stops at the session limit, not the call limit", ok and took < 1.5)
+    finally:
+        fake.close()
+
 
 def test_paging_limits():
     print("\nrepeated cursor and too many pages raise AppServerUnavailable")
@@ -290,7 +304,9 @@ def test_paging_limits():
     ca.MAX_PAGES = 3
     try:
         with fake.client() as c:
-            check("pages beyond MAX_PAGES", raises_unavailable(lambda: c.queue_list("T")))
+            start = time.monotonic()
+            ok = raises_unavailable(lambda: c.queue_list("T"), "exceeded")
+            check("pages beyond MAX_PAGES", ok and time.monotonic() - start < 2)
     finally:
         ca.MAX_PAGES = old
         fake.close()
