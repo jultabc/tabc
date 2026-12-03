@@ -23,10 +23,13 @@
   when the node later moves to a terminal route.
 - A refused add, update or delete is recorded once and not repeated with the
   same text for 10 minutes. A refused update or delete first re-reads the
-  queue; an item that is still queued is kept.
+  queue; an item that is still queued is kept. A delete answered with
+  nothing deleted is handled the same way.
 
 ### Added
 
+- `tabm codex-retry <thread>` clears a recorded refusal so the next round
+  sends again. `tabm codex-status` shows the refusal time.
 - `tabm codex-status`, `tabm codex-resolve`, `tabm codex-release` and
   `tabm codex-take` for Codex queue threads. See GUIDE.md.
 

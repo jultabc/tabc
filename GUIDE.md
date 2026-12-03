@@ -160,9 +160,10 @@ through a symbolic link counts as another home.
 
 | Command | What it does |
 |---|---|
-| `tabm codex-status [--events N]` | Lists the threads this home tracks: state, held item, owner, the last status note and the latest events (5 by default), such as an item edited outside tabc (`EDITED_OUTSIDE`) |
+| `tabm codex-status [--events N]` | Lists the threads this home tracks: state, held item, owner, the last status note, the time of the last refusal (`refused=`) and the latest events (5 by default), such as an item edited outside tabc (`EDITED_OUTSIDE`) |
 | `tabm codex-resolve <thread>` | For a thread in `UNKNOWN`: reads the queue again and keeps the item if the unconfirmed add is there. Without the item it changes nothing |
 | `tabm codex-resolve <thread> --confirm-idle` | As above, but returns the thread to idle when the item is not found. The same mail may then be notified twice |
+| `tabm codex-retry <thread>` | Forgets the last refusal of a thread this home owns, so the next round sends again. Refused when no refusal is recorded |
 | `tabm codex-release <thread>` | Removes this home's ownership of an idle thread so another home can take it |
 | `tabm codex-take <thread> --yes` | Takes a thread whose owner home no longer exists. Items that home queued cannot be seen from here |
 
@@ -181,7 +182,8 @@ queue again. If the item is gone, the thread follows the same path as an item
 that left the queue. Otherwise the item stays as it was, the refusal is
 recorded once as an event (`ADD_REFUSED`, `UPDATE_REFUSED`, `DELETE_REFUSED`),
 and the same call is not repeated for 10 minutes. New mail changes the text and
-is tried at once.
+is tried at once. An accepted call clears the refusal; `tabm codex-retry`
+clears it by hand.
 
 ### Sessions without a terminal: `tabc wait`
 

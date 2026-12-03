@@ -33,26 +33,46 @@ def _codex_db():
     return codex_coalesce.connect(paths.state(codex_round.RECEIPT_DB_NAME))
 
 
-def codex_status(a):
-    """Prints every codex-queue thread this home tracks: phase, owner, last status note and its latest events."""
+def _utc(epoch):
+    """Takes epoch seconds; returns them as a UTC ISO 8601 string."""
     from datetime import datetime, timezone
 
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def codex_retry(a):
+    """Forgets the last refusal of a thread this home owns, so the next round sends again."""
+    from . import codex_coalesce as cc, paths
+
+    db = _codex_db()
+    try:
+        at = cc.clear_refusal(db, a.thread, cc.owner_dir(), paths.home())
+    except ValueError as e:
+        raise SystemExit(f"refused: {e}")
+    finally:
+        db.close()
+    print(f"{a.thread}: refusal from {_utc(at)} cleared; the next round sends again")
+
+
+def codex_status(a):
+    """Prints every codex-queue thread this home tracks: phase, owner, last note, refusal time and latest events."""
     from . import codex_coalesce as cc
 
     db = _codex_db()
     try:
-        rows = db.execute("SELECT thread_id, phase, held_item_seq, noted FROM codex_threads"
+        rows = db.execute("SELECT thread_id, phase, held_item_seq, noted, refused_at FROM codex_threads"
                           " ORDER BY thread_id").fetchall()
         if not rows:
             print("no codex-queue threads")
         for r in rows:
+            refused = _utc(r["refused_at"]) if r["refused_at"] is not None else "-"
             print(f"{r['thread_id']}  {r['phase']:<13} item={r['held_item_seq'] or '-'}"
-                  f"  owner={cc.owner_of(r['thread_id'], cc.owner_dir()) or '-'}  note={r['noted'] or '-'}")
+                  f"  owner={cc.owner_of(r['thread_id'], cc.owner_dir()) or '-'}  note={r['noted'] or '-'}"
+                  f"  refused={refused}")
             events = db.execute("SELECT kind, detail, at FROM codex_thread_events WHERE thread_id=?"
                                 " ORDER BY id DESC LIMIT ?", (r["thread_id"], a.events)).fetchall()
             for e in events:
-                at = datetime.fromtimestamp(e["at"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                print(f"    {at}  {e['kind']}  {e['detail'] or ''}".rstrip())
+                print(f"    {_utc(e['at'])}  {e['kind']}  {e['detail'] or ''}".rstrip())
     finally:
         db.close()
 
@@ -122,6 +142,8 @@ def commands():
         (("--events",), dict(type=int, default=CODEX_STATUS_EVENTS, help="latest events shown per thread"))])
     specs["codex-resolve"] = (codex_resolve, "re-read the queue for a thread in UNKNOWN", [
         thread, (("--confirm-idle",), dict(action="store_true", help="accept IDLE when the add is not found"))])
+    specs["codex-retry"] = (codex_retry, "forget a refused add, update or delete so the next round sends again",
+                            [thread])
     specs["codex-release"] = (codex_release, "release this home's ownership of an IDLE thread", [thread])
     specs["codex-take"] = (codex_take, "take a thread whose owner home no longer exists", [
         thread, (("--yes",), dict(action="store_true", help="confirm after the warning"))])

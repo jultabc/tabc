@@ -35,6 +35,7 @@ class FakeServer:
         self.lost = set()
         self.refuse = set()
         self.refuse_always = set()
+        self.keep_on_delete = False
         self.down = False
         self.after_update = None
         self.before_update = None
@@ -111,6 +112,8 @@ class FakeClient:
 
     def queue_delete(self, thread, sid):
         self._fault("delete")
+        if self.s.keep_on_delete:
+            return False
         q = self.s.queues.get(thread, [])
         for n, i in enumerate(q):
             if i["id"] == sid:
@@ -775,6 +778,35 @@ def test_refused_add():
     tidy(w)
 
 
+def test_clear_refusal():
+    w = fresh("operator clears a refusal: the next round sends the same body again")
+    w.mail("ada", 1, 10)
+    w.server.refuse_always.add("add")
+    w.round()
+    w.server.refuse_always.clear()
+    w.round()
+    check("before clearing the same body waits", w.server.calls.count("add") == 1 and not w.ours())
+    for label, call in (("other home refused", lambda: cc.clear_refusal(w.db, T, w.owner_dir, "HOME-OTHER")),
+                        ("malformed id refused", lambda: cc.clear_refusal(w.db, "../x", w.owner_dir, w.home))):
+        try:
+            call()
+            ok = False
+        except ValueError:
+            ok = True
+        check(label, ok)
+    cc.clear_refusal(w.db, T, w.owner_dir, w.home)
+    w.round()
+    check("after clearing the add is sent and accepted", len(w.ours()) == 1 and w.phase() == "HELD"
+          and events(w, "REFUSAL_CLEARED") == 1)
+    try:
+        cc.clear_refusal(w.db, T, w.owner_dir, w.home)
+        ok = False
+    except ValueError:
+        ok = True
+    check("clearing with no refusal recorded is refused", ok)
+    tidy(w)
+
+
 def test_refused_delete():
     w = fresh("server refuses delete every time: item kept, one call per retry time")
     w.mail("ada", 1, 10)
@@ -790,6 +822,23 @@ def test_refused_delete():
     w.mail("ada", 1, 12)
     w.round()
     check("new mail updates the kept item", len(w.ours()) == 1 and "[tabc 1.2]" in w.text())
+    tidy(w)
+
+    w = fresh("delete answers not deleted while the item is queued: item kept, not GONE")
+    w.mail("ada", 1, 10)
+    w.round()
+    w.read_all("ada")
+    w.server.keep_on_delete = True
+    out = w.round()
+    check("item still queued stays HELD", out[T] == "refused" and w.phase() == "HELD" and len(w.ours()) == 1)
+    w.server.keep_on_delete = False
+    old = cc.REFUSAL_RETRY_S
+    cc.REFUSAL_RETRY_S = 0
+    try:
+        w.round()
+    finally:
+        cc.REFUSAL_RETRY_S = old
+    check("after the retry time the delete goes through", not w.ours() and w.phase() == "IDLE")
     tidy(w)
 
 

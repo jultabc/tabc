@@ -625,19 +625,20 @@ class Reconciler:
         none = Wanted(None, {})
         try:
             deleted = client.queue_delete(th.id, row["submission_id"])
+            detail = "server reported nothing deleted"
         except AppServerError as e:
-            if not any(i["id"] == row["submission_id"] for i in client.queue_list(th.id)):
-                return self._gone_check(th, none, client)
-            with tx(self.db):
-                th.set(phase=HELD, intent_reason=None)
-                self._mark_refused(th, none, "DELETE_REFUSED", str(e))
-            return "refused"
+            deleted, detail = False, str(e)
         if deleted:
             highs = {n: nr["notified"] for n, nr in th.nodes().items() if nr["in_item"]}
             self._retire(th, "deleted")
             self._record(highs, OUT_DELETED)
             return "deleted"
-        return self._gone_check(th, none, client)
+        if not any(i["id"] == row["submission_id"] for i in client.queue_list(th.id)):
+            return self._gone_check(th, none, client)
+        with tx(self.db):
+            th.set(phase=HELD, intent_reason=None)
+            self._mark_refused(th, none, "DELETE_REFUSED", detail)
+        return "refused"
 
     def _retire(self, th, reason):
         """Takes a thread and a reason; retires its item to IDLE in one transaction."""
@@ -846,6 +847,25 @@ def resolve_unknown(db, thread, client, home, directory, confirm_idle=False):
         rec._confirm_add(th, match[-1]["id"])
         return HELD
     return th.row()["phase"]
+
+
+def clear_refusal(db, thread, directory, home):
+    """Takes this home's receipt connection, a thread, the owner directory and this home; forgets the last refusal.
+
+    The next round sends the wanted state again. Refuses (ValueError) a malformed id, a thread this home does not
+    own, or a thread with no refusal recorded. Returns the refused_at time that was cleared.
+    """
+    thread = canonical_thread(thread)
+    if owner_of(thread, directory) != home:
+        raise ValueError("this home does not own the thread")
+    with tx(db):
+        row = Thread(db, thread).row()
+        if row is None or row["refused_hash"] is None:
+            raise ValueError("no refusal recorded for the thread")
+        th = Thread(db, thread)
+        th.set(refused_hash=None, refused_at=None, noted=None)
+        th.event("REFUSAL_CLEARED", "operator")
+    return row["refused_at"]
 
 
 def release_owner(db, thread, directory, home):
