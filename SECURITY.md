@@ -188,10 +188,10 @@ not provide one-time nonce enforcement inside that window.
   the doorbell adapters deliver sender names, unread counts, and the TAC name
   or UUID for TAC messages; if no usable sender is found or the lookup fails,
   they deliver nothing.
-  They never deliver a body. This includes the Codex queue adapter in the
-  0.2.1 release. It submits that text as input to an agent conversation,
-  and the text travels as a command-line argument that local process tools
-  can read.
+  They never deliver a body. This includes the Codex queue adapter. It
+  submits that text as input to an agent conversation. Before 0.2.11 the
+  text travelled as a command-line argument that local process tools could
+  read; from 0.2.11 it goes over the local Codex app-server socket.
 
 ---
 

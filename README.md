@@ -635,9 +635,9 @@ New program registration and re-registration of an existing program are allowed.
 The Codex-specific adapter queues notification input in the Codex thread
 through the local Codex app-server, without typing into a terminal. From 0.2.11
 each thread holds at most one tabc notification item, updated as mail arrives
-and deleted when everything is read. It is separate from the MCP adapter. Validation
-was performed with codex-cli 0.162.1 on macOS; other versions and desktop hosts
-are not covered by that result.
+and deleted when everything is read. It is separate from the MCP adapter. The 0.2.11
+queue calls were checked against the Codex managed daemon of codex-cli 0.173.0
+on macOS; other versions are not covered by that result.
 
 The Codex desktop app inside the ChatGPT app is also recognized: a conversation
 whose commands run under the app's bundled `codex app-server`, below the app's
@@ -650,9 +650,10 @@ The notifier delivers only in `LIVE` mode and needs the Codex app-server control
 socket (`~/.codex/app-server-control/app-server-control.sock`). It no longer runs
 a `codex` executable. See [GUIDE.md](GUIDE.md#codex-queue-routes).
 
-1. Replace and verify the running notifier with 0.2.1 or later
+1. Replace and verify the running notifier with 0.2.11 or later
    before registering queue routes. Run one notifier, not two. An older
-   notifier records `UNSUPPORTED` for this route.
+   notifier delivers through the 0.2.10 path, one queued notice per letter,
+   or records `UNSUPPORTED` before 0.2.1.
 2. Run registration from each intended Codex conversation, using the matching
    CLI:
 
@@ -693,18 +694,19 @@ combined with `--program`.
   delivery within a fixed time is not guaranteed. Pull the stored message and
   record its read state separately.
 - Notifications contain metadata only: sender names, unread counts, and the TAC
-  name or UUID for TAC messages. They never contain message bodies. The text is
-  a command-line argument that local process tools can see.
-- The notifier, not the registering conversation, runs `codex queue`. It needs a
-  native `codex` on its own `PATH` and a Codex environment that reaches the same
-  local daemon. Without that, each notification can end as `UNKNOWN`.
+  name or UUID for TAC messages, one line per node. They never contain message
+  bodies.
+- The notifier, not the registering conversation, queues the item. From 0.2.11
+  it talks to the Codex app-server over its local control socket and runs no
+  `codex` executable. Without that socket the round does nothing and is retried.
 - After replacing the notifier and registering, confirm one real round trip: a
   message arrives in the conversation, and a reply comes back. `QUEUED` alone
   does not show that.
-- The local receipt database permits one submission attempt per thread UUID
-  and notification ID. An uncertain result is `UNKNOWN` and is not retried
-  automatically under that ID. Losing the database or moving to another thread
-  is outside this duplicate-prevention boundary.
+- The local receipt database keeps, per thread, the queued item, its versions
+  and what each node was notified of. Mail already in an item is not queued
+  again automatically, including after an uncertain (`UNKNOWN`) result.
+  Losing the database or moving to another thread is outside this
+  duplicate-prevention boundary.
 
 ### How does a Claude Code session wake up on new mail?
 

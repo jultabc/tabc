@@ -107,7 +107,7 @@ last line is a version tag such as `[tabc 3.2]`. The ring ledger records:
 | `QUEUED` | Codex accepted a new notification item for that thread. It is not `READ`, and the text can appear after the current reply ends |
 | `UPDATED` | The queued item was replaced with the current unread summary |
 | `DELETED` | The queued item was removed because nothing is unread any more |
-| `UNKNOWN` | The item left the queue without a matching turn, or an add could not be confirmed. The same mail is not queued again; only newer mail is. Check the inbox with `dm`, and see `tabm codex-status` |
+| `UNKNOWN` | One of two thread states, shown by `tabm codex-status`. `GONE`: the item left the queue without a matching turn; newer mail queues a new item, and the thread returns to idle once nothing is unread. `UNKNOWN`: an add could not be confirmed; nothing is queued until `tabm codex-resolve` runs. In both, mail already in the item is not queued again |
 
 If the target is another conversation's UUID, register again from your own
 conversation. Do not copy a UUID into the route.
@@ -130,8 +130,8 @@ register again from each conversation.
 
 Registration alone does not deliver. A queued notification also needs:
 
-- the notifier running with `DOORBELL_MODE=LIVE`. The default, `SHADOW`, only
-  queues announcements.
+- the notifier running with `DOORBELL_MODE=LIVE`. In the default, `SHADOW`,
+  an item lists only nodes that have an unread announcement.
 - the Codex app-server control socket at
   `~/.codex/app-server-control/app-server-control.sock`, which the Codex
   managed daemon opens. Set `CODEX_APP_SERVER_SOCKET` to use another path. The
@@ -152,7 +152,7 @@ copied thread ID or another conversation's route.
 ### Operating Codex queue threads
 
 Each Codex thread has one owner: the tabc home (`TABC_HOME`) whose notifier
-first queued an item there. Another home's notifier skips that thread. The
+handled the thread first, whether or not it queued anything. Another home's notifier skips that thread. The
 owner records are files under `~/.local/state/tabc/codex-thread-owners`
 (`TABC_CODEX_OWNER_DIR` changes the path).
 
@@ -164,7 +164,9 @@ owner records are files under `~/.local/state/tabc/codex-thread-owners`
 | `tabm codex-release <thread>` | Removes this home's ownership of an idle thread so another home can take it |
 | `tabm codex-take <thread> --yes` | Takes a thread whose owner home no longer exists. Items that home queued cannot be seen from here |
 
-A thread in `UNKNOWN` queues nothing until it is resolved.
+A thread in `UNKNOWN` queues nothing until it is resolved. `codex-resolve`
+refuses other states. A thread in `GONE` needs no command: newer mail queues a
+new item, and it returns to idle once nothing is unread.
 
 ### Sessions without a terminal: `tabc wait`
 
@@ -496,15 +498,16 @@ The same visible text can therefore use different byte counts in NFC and NFD.
   terminal, not a convenience. A Codex queue route does not type into a
   terminal; it submits input to the conversation.
 - Message delivery is at-least-once, not exactly-once. A recipient absorbs
-  duplicates. Codex queue notifications are separate: the local receipt
-  database allows one submission attempt per thread UUID and notification ID,
-  and an `UNKNOWN` result is not submitted again automatically.
+  duplicates. Codex queue notifications are separate: each thread holds at
+  most one tabc notification item, and mail that was already in an item is
+  not queued again automatically, including after an `UNKNOWN` result.
 - An alarm depends on a route. A node without one receives by `pull`, and no
   amount of sending will make it ring.
-- A Codex queue route submits notification input to a Codex thread. It was
-  checked with codex-cli 0.162.1 on macOS only. The notification text is a
-  command-line argument that local process tools can see. It carries sender
-  names, unread counts and TAC names or UUIDs, never a body.
+- A Codex queue route submits notification input to a Codex thread through
+  the local Codex app-server socket. It was checked against the Codex managed
+  daemon of codex-cli 0.173.0 on macOS only, and the queue methods it uses are
+  marked experimental by Codex. The notification text carries node names,
+  sender names, unread counts and TAC names or UUIDs, never a body.
 
 `SECURITY.md` states the five clauses and how far each is currently kept.
 
