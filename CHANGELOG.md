@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- `GET /health` on tabd: unsigned, answered only when tabd is bound to a
+  loopback address (any other bind answers 404 like an unknown path). Reports
+  `ok`, `db` and `version`; answers 503 when the ledger cannot be read.
+
 ### Changed
 
 - Codex queue routes: the notifier keeps at most one tabc notification item

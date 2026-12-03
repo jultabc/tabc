@@ -36,6 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import paths, reply_link
 from . import nodekey  # base58 signature decoding, for verifying /send
+from . import health
 from .send_refusal import declared_length, request_length_refusal
 from . import bus as tabus  # the store; kept under its old name so call sites read the same
 from .ring import ring_text
@@ -347,6 +348,9 @@ class BusHandler(BaseHTTPRequestHandler):
             return
         path, _, query = self.path.partition("?")
         q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
+
+        if path == health.HEALTH_PATH and getattr(self.server, "health_enabled", False):
+            return self._json(*health.health_answer())
 
         if path == "/who":
             if not self._authorized():
@@ -1168,6 +1172,7 @@ def main():
             raise
         print(f"[tabd] {a.bind}:{a.port} is already in use — not started", flush=True)
         sys.exit(EXIT_PORT_IN_USE)
+    server.health_enabled = health.is_loopback_address(server.server_address[0])
     # 🔴 The ledger is prepared only once the port is held: a second tabd refused for
     #    a taken port must leave the store as it was. If preparing it
     #    fails, the socket is closed before the error goes out.
