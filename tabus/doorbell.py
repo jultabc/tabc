@@ -126,7 +126,7 @@ def route_for(node_id):
     non-delivery again.
     """
     try:
-        con = sqlite3.connect(f"file:{TABC_DB}?mode=ro", uri=True, timeout=5.0)
+        con = bus.open_readonly(TABC_DB)
         try:
             row = con.execute(
                 f"SELECT adapter, target, {doorbell_poll.route_enter_select(con)} FROM tab_routes"
@@ -295,7 +295,7 @@ def unread_senders(node_id):
        produce the same message.
     """
     try:
-        con = sqlite3.connect(f"file:{TABC_DB}?mode=ro", uri=True, timeout=5.0)
+        con = bus.open_readonly(TABC_DB)
         con.row_factory = sqlite3.Row
         try:
             return bus.bus_unread_senders(con, node_id, include_tac=True)

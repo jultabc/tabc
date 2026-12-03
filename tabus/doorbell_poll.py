@@ -40,7 +40,7 @@ from zoneinfo import ZoneInfo
 #   in two places, which is the recurring shape.
 #   The sys.path insert this used to need is gone: inside the package a relative
 #   import finds its sibling without touching the interpreter's search path.
-from . import paths
+from . import bus, paths
 from .bus import UNREAD_STATES, parse_instant
 from .codex_coalesce import NOTIFIED_OUTCOMES
 
@@ -122,8 +122,7 @@ def ledger():
 def tabus_ro():
     """🔴 Open read-only. Enforced through the connection URI so that even a
     mistake cannot write to the message store."""
-    path = os.path.abspath(TABC_DB)
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+    con = bus.open_readonly(TABC_DB)
     con.row_factory = sqlite3.Row
     return con
 

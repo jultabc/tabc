@@ -1,8 +1,6 @@
 """Liveness answer for tabd: the loopback test and the read-only ledger check."""
 
 import ipaddress
-import os
-import sqlite3
 
 from . import bus
 
@@ -20,9 +18,9 @@ def is_loopback_address(address) -> bool:
 
 def ledger_readable(path=None) -> bool:
     """Takes a ledger path (default bus.DB_PATH); returns True when it opens read-only and answers the probe query."""
-    target = os.path.abspath(bus.DB_PATH if path is None else path)
+    target = bus.DB_PATH if path is None else path
     try:
-        con = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+        con = bus.open_readonly(target)
         try:
             con.execute(LEDGER_PROBE_SQL).fetchall()
         finally:

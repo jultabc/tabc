@@ -120,6 +120,46 @@ def test_write_lock_does_not_block_the_read():
         writer.close()
 
 
+SPECIAL_NAMES = ("x#y", "x?y", "led%3F", "a b", "plain")
+READONLY_URI_OWNERS = ("bus.py", "tac_migration.py")
+
+
+def test_special_characters_in_the_ledger_path():
+    for name in SPECIAL_NAMES:
+        folder = os.path.join(tempfile.mkdtemp(prefix="health_"), name)
+        os.makedirs(folder)
+        path = os.path.join(folder, "tabus.db")
+        con = sqlite3.connect(path)
+        con.execute("CREATE TABLE messages (id INTEGER)")
+        con.commit()
+        con.close()
+        parent = os.path.dirname(folder)
+        before = sorted(os.listdir(parent)), sorted(os.listdir(folder))
+        assert health.health_answer(path) == (200, OK_BODY), name
+        assert (sorted(os.listdir(parent)), sorted(os.listdir(folder))) == before, name
+
+
+def test_special_characters_missing_ledger_creates_nothing():
+    for name in SPECIAL_NAMES:
+        parent = tempfile.mkdtemp(prefix="health_")
+        folder = os.path.join(parent, name)
+        os.makedirs(folder)
+        path = os.path.join(folder, "tabus.db")
+        assert health.health_answer(path) == (503, DB_ERROR_BODY), name
+        assert os.listdir(folder) == [] and os.listdir(parent) == [name], name
+
+
+def test_readonly_uri_is_built_in_one_place():
+    package = os.path.join(ROOT, "tabus")
+    found = []
+    for fname in sorted(os.listdir(package)):
+        if fname.endswith(".py") and fname not in READONLY_URI_OWNERS:
+            with open(os.path.join(package, fname), encoding="utf-8") as f:
+                if "mode=ro" in f.read():
+                    found.append(fname)
+    assert found == [], found
+
+
 def test_unreadable_file_answers_503():
     path = os.path.join(tempfile.mkdtemp(prefix="health_"), "locked.db")
     con = sqlite3.connect(path)

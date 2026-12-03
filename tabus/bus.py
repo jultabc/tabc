@@ -56,6 +56,7 @@ from .send_refusal import (  # the limits stay importable as tabus.MAX_*_BYTES
     unread_blocked_dm,
     unread_blocked_tac,
 )
+import pathlib
 import platform
 import sqlite3
 import sys
@@ -482,6 +483,19 @@ def fmt_age(sec):
     if sec < 86400:
         return f"{sec // 3600}h ago"
     return f"{sec // 86400}d ago"
+
+
+READONLY_TIMEOUT_SEC = 5.0
+
+
+def readonly_uri(path) -> str:
+    """Takes a file path; returns the SQLite URI that opens it read-only, with the path percent-encoded."""
+    return pathlib.Path(path).absolute().as_uri() + "?mode=ro"
+
+
+def open_readonly(path, timeout=READONLY_TIMEOUT_SEC):
+    """Takes a ledger path; returns a read-only connection that never creates the file."""
+    return sqlite3.connect(readonly_uri(path), uri=True, timeout=timeout)
 
 
 def connect():

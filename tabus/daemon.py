@@ -65,7 +65,7 @@ BODY_READ_SEC = 30
 #    reads this line as the proof that the process it spawned holds the port: the same
 #    sentence written out in two places would drift the first time one of them changed.
 READY_LINE = ("[tabd] http://{bind}:{port} listening. "
-              "Every request is authenticated by node-key signature.")
+              "Every request except GET /health is authenticated by node-key signature.")
 
 
 def stamp_mailbox_open(con, node: str) -> None:
@@ -1156,7 +1156,7 @@ def main():
     ap.add_argument(
         "--bind",
         default=paths.DEFAULT_BUS_HOST,
-        help="LAN address, to accept remote clients. Every request is signed regardless.",
+        help="LAN address, to accept remote clients. Every request is signed regardless; GET /health answers only on a loopback bind.",
     )
     a = ap.parse_args()
     # 🔴 The socket is taken here, and the line below is printed after that. Printed
