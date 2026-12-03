@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Verify the codex-queue diagnostic log: records, redaction, turn and read boundaries, rotation and write failure."""
 
+import io
 import json
 import os
 import shutil
 import sqlite3
 import sys
 import tempfile
+from contextlib import redirect_stdout
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -479,6 +481,36 @@ def test_health_errors_visible():
             refused.append(text)
     check("--limit and --events refuse negative and non-numbers", refused == ["-1", "x"])
     shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_outcome_text_has_no_server_text():
+    """Server messages carry a token-like string; the outcome text and the doorbell log line hold neither."""
+    from tabus import doorbell
+
+    class ListRefused(FakeClient):
+        def queue_list(self, thread):
+            raise AppServerError(-32602, f"bad thread near {SECRET}")
+
+    class Down(FakeClient):
+        def __enter__(self):
+            raise AppServerConnectFailed(f"no socket near {SECRET}")
+
+    for client, want in ((ListRefused, "refused: refused -32602"), (Down, "unavailable: connect_failed")):
+        w = world(f"{client.__name__}: outcome is the word, the reason class and the code only")
+        w.mail("ada", 1, 10)
+        out = run(w, client)
+        check(f"{client.__name__}: outcome {want!r}", out.get(T) == want)
+        buf = io.StringIO()
+        real, doorbell.codex_round.run_round = doorbell.codex_round.run_round, lambda *a, **k: ({"ada"}, out)
+        try:
+            with redirect_stdout(buf):
+                doorbell._codex_round("LIVE", {})
+        finally:
+            doorbell.codex_round.run_round = real
+        lines = buf.getvalue().splitlines()
+        check(f"{client.__name__}: doorbell line printed without server text",
+              any(want in line for line in lines) and not any(SECRET in line or "near" in line for line in lines))
+        done(w)
 
 
 def test_status_and_show():

@@ -48,6 +48,12 @@ def error_fields(exc):
     return {"reason_class": REASON_UNKNOWN, "error_type": type(exc).__name__}
 
 
+def error_summary(err):
+    """Takes error_fields output; returns "<reason_class>" or "<reason_class> <error_code>" with no message text."""
+    code = err.get("error_code")
+    return err["reason_class"] + (f" {code}" if code is not None else "")
+
+
 class DiagLog:
     """Appends records to path, rotating at DIAG_MAX_BYTES and keeping DIAG_KEEP old files.
 

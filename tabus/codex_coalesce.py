@@ -14,7 +14,7 @@ import uuid
 from contextlib import ExitStack
 
 from .codex_appserver import AppServerError, AppServerUnavailable
-from .codex_diag import REASON_DELETED_FALSE, NullDiag, error_fields
+from .codex_diag import REASON_DELETED_FALSE, NullDiag, error_fields, error_summary
 from .codex_queue import thread_id as canonical_thread
 
 OWNER_DIR = os.path.join("~", ".local", "state", "tabc", "codex-thread-owners")
@@ -475,7 +475,7 @@ class Reconciler:
         return sorted(threads)
 
     def run(self):
-        """Runs every target thread once; returns {thread: outcome or error text}."""
+        """Runs every target thread once; returns {thread: outcome word or "<word>: <reason_class> [code]"}."""
         out = {}
         for thread in self.targets():
             self._step_records, self._staged, self._suppress = [], [], None
@@ -490,9 +490,11 @@ class Reconciler:
             except NotOwner:
                 out[thread] = word = "not-owner"
             except AppServerUnavailable as e:
-                out[thread], word, err = f"unavailable: {e}", "unavailable", error_fields(e)
+                word, err = "unavailable", error_fields(e)
+                out[thread] = f"{word}: {error_summary(err)}"
             except AppServerError as e:
-                out[thread], word, err = f"refused: {e}", "refused", error_fields(e)
+                word, err = "refused", error_fields(e)
+                out[thread] = f"{word}: {error_summary(err)}"
             self._end_step(thread, before, word, err)
         return out
 
@@ -772,8 +774,7 @@ class Reconciler:
         the refusal inside the caller's transaction. The event detail holds the error class and code only."""
         now = time.time()
         th.set(refused_hash=key, refused_at=now)
-        code = err.get("error_code")
-        th.note_once(kind, f"{item}: {err['reason_class']}" + (f" {code}" if code is not None else ""))
+        th.note_once(kind, f"{item}: {error_summary(err)}")
         self._note("refusal", th.id, kind=kind, relist=relist, retry_at=now + REFUSAL_RETRY_S, **err)
 
     def _note_absent(self, th, kind, err):
