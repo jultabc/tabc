@@ -178,6 +178,19 @@ for label, setup in (("wake directory is a link", "wake"), ("port directory is a
     got = w.answer("alice")
     w.round()
     check(f"14: {label} -> not written, no answer value, a log line", got is None and os.listdir(outside) == [] and len(logs) >= 1, f"{got} {os.listdir(outside)} {logs}")
+home = fresh_dir("linkmany")
+outside = fresh_dir("targetmany")
+os.symlink(outside, os.path.join(home, "wake"))
+logs = []
+many = {f"n{i}": i for i in range(5)}
+w = wake_marker.LeanMarkers(home, 4000, Counts(**many), log=logs.append, clock=Clock())
+for node in many:
+    w.answer(node)
+logs.clear()
+rounds = 3
+for _ in range(rounds):
+    w.round()
+check("14: link folder with several nodes -> one log line per round, naming the node count", len(logs) == rounds and all(f"{len(many)} node(s)" in line for line in logs) and os.listdir(outside) == [], logs)
 home = os.path.join(fresh_dir("gone"), "missing", "home")
 logs = []
 w = wake_marker.LeanMarkers(home, 4000, Counts(alice=1), log=logs.append, clock=Clock())

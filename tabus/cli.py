@@ -756,6 +756,11 @@ def _stopped_line(detail):
     return f"wait stopped: {detail} — do not assume the inbox is clear"
 
 
+def _deadline_line():
+    """Returns the line printed when the stale hand-back gets no full answer within LEAN_EXIT_DEADLINE_SEC."""
+    return _stopped_line(f"tabd gave no full answer within {wake_marker.LEAN_EXIT_DEADLINE_SEC} s")
+
+
 def _lean_wait_allowed(a):
     """Parsed wait options -> True when the default options are in use and the shell wait can start here."""
     return (
@@ -822,7 +827,7 @@ def _status_before_deadline(node, every, seconds):
         left = end - time.monotonic()
         result = _status_query_within(node, left) if left > 0 else None
         if result is None:
-            print(_stopped_line(f"tabd gave no full answer within {wake_marker.LEAN_EXIT_DEADLINE_SEC} s"))
+            print(_deadline_line())
             sys.exit(1)
         kind, r, _ = result
         if kind == "refused":
@@ -832,7 +837,7 @@ def _status_before_deadline(node, every, seconds):
             return result
         left = end - time.monotonic()
         if left <= 0:
-            print(_stopped_line(f"tabd gave no full answer within {wake_marker.LEAN_EXIT_DEADLINE_SEC} s"))
+            print(_deadline_line())
             sys.exit(1)
         time.sleep(min(every, left))
 
@@ -864,7 +869,7 @@ def fn_wait(a):
             print(_stopped_line("the clock moved backwards while waiting"))
             sys.exit(1)
         if elapsed >= wake_marker.LEAN_EXIT_DEADLINE_SEC:
-            print(_stopped_line(f"tabd gave no full answer within {wake_marker.LEAN_EXIT_DEADLINE_SEC} s"))
+            print(_deadline_line())
             sys.exit(1)
     try:
         if stale_wall is not None:

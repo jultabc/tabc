@@ -120,8 +120,8 @@ def _own_real_dir(path):
     return True
 
 
-def _write_atomic(directory, path, text):
-    """Takes the marker directory, the target path and text; writes a new 0600 file beside the target and renames it over the target."""
+def _write_atomic(path, text):
+    """Takes the target path and text; writes a new 0600 file beside the target and renames it over the target."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     tmp = f"{path}.{secrets.token_hex(4)}.tmp"
     fd = os.open(tmp, flags, MARKER_FILE_MODE)
@@ -158,28 +158,29 @@ class LeanMarkers:
         self._last = {}
 
     def _record(self, node):
-        """Counts, then writes the marker file; returns ({"boot", "seq", "unread"} or None when the file could not be written, the status answer of that count). Holds self._lock."""
+        """Counts, then writes the marker file; returns ({"boot", "seq", "unread"} or None, the status answer of that count, the reason the file was not written or None). Holds self._lock."""
         unread, ring, status = self.sample(node)
         seq = self._seq.get(node, 0) + 1
         self._seq[node] = seq
         wake_dir = os.path.join(self.home, MARKER_DIRNAME)
-        directory = os.path.dirname(marker_path(self.home, self.port, node))
-        if not (_own_real_dir(wake_dir) and _own_real_dir(directory)):
-            self.log(f"[tabd] wake marker directory is not a plain directory of this user: {MARKER_DIRNAME}/{self.port} — skipped")
-            return None, status
+        path = marker_path(self.home, self.port, node)
+        if not (_own_real_dir(wake_dir) and _own_real_dir(os.path.dirname(path))):
+            return None, status, f"{MARKER_DIRNAME}/{self.port} is not a plain directory of this user"
         try:
-            _write_atomic(directory, marker_path(self.home, self.port, node), marker_line(self.boot, seq, unread, ring))
+            _write_atomic(path, marker_line(self.boot, seq, unread, ring))
         except OSError as e:
-            self.log(f"[tabd] wake marker write failed: {type(e).__name__} — skipped")
-            return None, status
+            return None, status, f"write failed ({type(e).__name__})"
         self._last[node] = (seq, unread)
-        return {"boot": self.boot, "seq": seq, "unread": unread}, status
+        return {"boot": self.boot, "seq": seq, "unread": unread}, status, None
 
     def answer_status(self, node):
-        """Registers the node, counts now and writes the file; returns (the /status "lean" value or None when the file could not be written, the status answer of the same count)."""
+        """Registers the node, counts now and writes the file; returns (the /status "lean" value or None when the file could not be written, the status answer of the same count). A file not written is logged in one line."""
         with self._lock:
             self._registered[node] = self.clock() + LEAN_REGISTRATION_SEC
-            return self._record(node)
+            lean, status, problem = self._record(node)
+        if problem:
+            self.log(f"[tabd] wake marker skipped: {problem}")
+        return lean, status
 
     def answer(self, node):
         """Registers the node, counts now, writes the file and returns the /status "lean" value, or None when the file could not be written."""
@@ -202,18 +203,21 @@ class LeanMarkers:
         return list(self._registered)
 
     def round(self):
-        """One writer round: every live node is counted and written under the lock. A node that fails is logged once per round and the rest go on."""
-        failed, kind = 0, ""
+        """One writer round: every live node is counted and written under the lock. Nodes not written are logged together in one line at the end of the round; the rest go on."""
+        problems = {}
         for node in self.registered():
             with self._lock:
                 if node not in self._registered:
                     continue
                 try:
-                    self._record(node)
+                    problem = self._record(node)[2]
                 except Exception as e:
-                    failed, kind = failed + 1, type(e).__name__
-        if failed:
-            self.log(f"[tabd] wake marker round failed: {kind}, {failed} node(s)")
+                    problem = f"count failed ({type(e).__name__})"
+            if problem:
+                problems[problem] = problems.get(problem, 0) + 1
+        if problems:
+            parts = ", ".join(f"{reason}: {count} node(s)" for reason, count in sorted(problems.items()))
+            self.log(f"[tabd] wake marker round skipped {sum(problems.values())} node(s) — {parts}")
 
     def run(self, stop):
         """Takes a threading.Event; runs a round every LEAN_CHECK_SEC until the event is set."""
