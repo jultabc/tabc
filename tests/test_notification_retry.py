@@ -28,7 +28,7 @@ class RetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(poll, "LEDGER_DB", os.path.join(tmp, "rings.db")), \
                 patch.object(poll, "_unknown_attempts", {}), \
-                patch.object(poll, "_tabus_ro", side_effect=lambda: sqlite3.connect(":memory:")), \
+                patch.object(poll, "tabus_ro", side_effect=lambda: sqlite3.connect(":memory:")), \
                 patch.object(poll, "scan_unread", return_value=[("bob", 1, 9, ["m"], False)]), \
                 patch.object(poll.time, "monotonic", return_value=100) as clock:
             poll.record_ring("bob", 9, 1, "LIVE", "UNKNOWN")

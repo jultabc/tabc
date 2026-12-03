@@ -25,6 +25,75 @@ def rotate_key(a):
     cmd_rotate_key(a)
 
 
+def _codex_db():
+    from . import codex_coalesce, codex_round, paths
+
+    return codex_coalesce.connect(paths.state(codex_round.RECEIPT_DB_NAME))
+
+
+def codex_status(a):
+    """Prints every codex-queue thread this home tracks: phase, owner and the last status note."""
+    from . import codex_coalesce as cc
+
+    db = _codex_db()
+    try:
+        rows = db.execute("SELECT thread_id, phase, held_item_seq, noted FROM codex_threads"
+                          " ORDER BY thread_id").fetchall()
+        if not rows:
+            print("no codex-queue threads")
+        for r in rows:
+            print(f"{r['thread_id']}  {r['phase']:<13} item={r['held_item_seq'] or '-'}"
+                  f"  owner={cc.owner_of(r['thread_id'], cc.owner_dir()) or '-'}  note={r['noted'] or '-'}")
+    finally:
+        db.close()
+
+
+def codex_resolve(a):
+    """Re-reads the queue for a thread in UNKNOWN; holds the add when found, IDLE only with --confirm-idle."""
+    from . import codex_coalesce as cc, paths
+    from .codex_appserver import AppServerClient
+
+    db = _codex_db()
+    try:
+        with AppServerClient() as client:
+            phase = cc.resolve_unknown(db, a.thread, client, paths.home(), cc.owner_dir(),
+                                       confirm_idle=a.confirm_idle)
+    except ValueError as e:
+        raise SystemExit(f"refused: {e}")
+    finally:
+        db.close()
+    if phase == cc.UNKNOWN:
+        print("the add was not found in the queue. Resolving to IDLE may notify the same mail twice;"
+              " repeat with --confirm-idle to accept that")
+    else:
+        print(f"{a.thread} -> {phase}")
+
+
+def codex_release(a):
+    """Removes this home's owner record for an IDLE thread so another home can take it."""
+    from . import codex_coalesce as cc, paths
+
+    db = _codex_db()
+    try:
+        cc.release_owner(db, a.thread, cc.owner_dir(), paths.home())
+    except ValueError as e:
+        raise SystemExit(f"refused: {e}")
+    finally:
+        db.close()
+    print(f"{a.thread} released")
+
+
+def codex_take(a):
+    """Makes this home the owner of a thread whose owner home no longer exists (--yes after the warning)."""
+    from . import codex_coalesce as cc, paths
+
+    try:
+        old = cc.take_orphan(a.thread, cc.owner_dir(), paths.home(), confirmed=a.yes)
+    except ValueError as e:
+        raise SystemExit(f"refused: {e}")
+    print(f"{a.thread} owner: {old or '-'} -> {paths.home()}")
+
+
 def commands():
     specs = {
         "config": (cli.fn_config, "read or set the local owner email", [
@@ -39,6 +108,13 @@ def commands():
             (("--by",), dict(required=True, help="operator recorded in the audit")),
         ]),
     }
+    thread = (("thread",), dict(help="Codex thread id"))
+    specs["codex-status"] = (codex_status, "list codex-queue threads tracked by this home", [])
+    specs["codex-resolve"] = (codex_resolve, "re-read the queue for a thread in UNKNOWN", [
+        thread, (("--confirm-idle",), dict(action="store_true", help="accept IDLE when the add is not found"))])
+    specs["codex-release"] = (codex_release, "release this home's ownership of an IDLE thread", [thread])
+    specs["codex-take"] = (codex_take, "take a thread whose owner home no longer exists", [
+        thread, (("--yes",), dict(action="store_true", help="confirm after the warning"))])
     for action, description in (
         ("disable", "disable a node, retaining its history"),
         ("enable", "enable a previously disabled node"),

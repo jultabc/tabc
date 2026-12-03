@@ -118,13 +118,45 @@ def ledger():
     return con
 
 
-def _tabus_ro():
+def tabus_ro():
     """🔴 Open read-only. Enforced through the connection URI so that even a
     mistake cannot write to the message store."""
     path = os.path.abspath(TABC_DB)
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
     con.row_factory = sqlite3.Row
     return con
+
+
+def route_enter_select(bcn):
+    """Takes a read-only bus connection; returns the SQL column expression for a route's auto_enter (0 before the column exists)."""
+    columns = {row[1] for row in bcn.execute("PRAGMA table_info(tab_routes)")}
+    return "auto_enter" if "auto_enter" in columns else "0"
+
+
+def removed_nodes(bcn):
+    """Takes a read-only bus connection; returns the set of removed node ids (empty before the table exists)."""
+    if bcn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='removed_nodes'"
+    ).fetchone() is None:
+        return set()
+    return {r[0] for r in bcn.execute("SELECT node_id FROM removed_nodes")}
+
+
+def snoozed_nodes(bcn):
+    """Takes a read-only bus connection; returns the node ids whose snooze has not expired (empty before the column exists)."""
+    if not any(r[1] == "snooze_until" for r in bcn.execute("PRAGMA table_info(nodes)")):
+        return set()
+    now_utc = datetime.now(timezone.utc)
+    out = set()
+    for node_id, until in bcn.execute(
+        "SELECT node_id, snooze_until FROM nodes WHERE snooze_until IS NOT NULL"
+    ):
+        try:
+            if parse_instant(until) > now_utc:
+                out.add(node_id)
+        except ValueError:
+            pass
+    return out
 
 
 def scan_unread(bcn):
@@ -142,17 +174,7 @@ def scan_unread(bcn):
     #    Code and schema deploy separately, so this checks whether the table exists.
     #    On a database that does not have it yet, only the filter is inactive and
     #    the doorbell keeps running.
-    has_removed = (
-        bcn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='removed_nodes'"
-        ).fetchone()
-        is not None
-    )
-    removed_filter = (
-        "AND d.recipient_id NOT IN (SELECT node_id FROM removed_nodes)"
-        if has_removed
-        else ""
-    )
+    removed = removed_nodes(bcn)
     # Both direct and TAC deliveries are notification candidates.
     # 🔴 The broadcast column may not exist yet: the migration and this process
     #    restart independently, and there is a window between them. Missing, it
@@ -162,35 +184,19 @@ def scan_unread(bcn):
         r["name"] == "broadcast" for r in bcn.execute("PRAGMA table_info(messages)")
     )
     bc_sel = "m.broadcast" if has_bc else "0"
-    # 🔴 Quiet is one concept: a node whose snooze has not expired drops out of the
-    #    candidate set entirely, and not even a broadcast gets through.
-    #    It returns on its own, because the comparison is re-evaluated every poll.
-    #    Compared through parse_instant — never as strings.
-    #    Missing column yields an empty set rather than an exception.
-    has_snz = any(
-        r["name"] == "snooze_until" for r in bcn.execute("PRAGMA table_info(nodes)")
-    )
-    snoozed = set()
-    if has_snz:
-        _now_utc = datetime.now(timezone.utc)
-        for r in bcn.execute(
-            "SELECT node_id, snooze_until FROM nodes WHERE snooze_until IS NOT NULL"
-        ):
-            try:
-                if parse_instant(r["snooze_until"]) > _now_utc:
-                    snoozed.add(r["node_id"])
-            except ValueError:
-                pass
+    snoozed = snoozed_nodes(bcn)
     rows = bcn.execute(
         f"SELECT d.recipient_id AS recipient_id, d.message_id AS message_id, d.id AS id, "
         f"{bc_sel} AS broadcast "
         f"FROM deliveries d JOIN messages m ON m.id = d.message_id "
-        f"WHERE d.state IN ({q}) {removed_filter} "
+        f"WHERE d.state IN ({q}) "
         f"ORDER BY d.recipient_id, d.id",
         UNREAD_STATES,
     ).fetchall()
     grouped = {}
     for r in rows:
+        if r["recipient_id"] in removed:
+            continue
         g = grouped.setdefault(r["recipient_id"], {"ids": [], "high": 0, "bc": 0})
         g["ids"].append(r["message_id"])
         g["high"] = max(g["high"], r["id"])
@@ -207,7 +213,7 @@ def scan_unread(bcn):
     ]
 
 
-def _last_rung_high(led, recipient, mode):
+def last_rung_high(led, recipient, mode):
     """The high-water mark of what has actually rung. Only suppressing outcomes count.
 
     What this number means, exactly: everything up to here definitely reached
@@ -276,7 +282,7 @@ def decide(mode="SHADOW"):
         # A sqlite3 connection used as a context manager commits or rolls back but
         # does not close. At a two-second poll that would leak a connection per
         # round, so closing is applied explicitly.
-        with closing(_tabus_ro()) as bcn, closing(ledger()) as led:
+        with closing(tabus_ro()) as bcn, closing(ledger()) as led:
             for recipient, unread, high, mids, has_broadcast in scan_unread(bcn):
                 recipients += 1
                 total_unread += unread
@@ -288,7 +294,7 @@ def decide(mode="SHADOW"):
                 )
                 attempted = _unknown_attempts.get((recipient, mode))
                 cooling = attempted is not None and time.monotonic() - attempted < UNKNOWN_RETRY_SECONDS
-                if high > _last_rung_high(led, recipient, mode) and not cooling:
+                if high > last_rung_high(led, recipient, mode) and not cooling:
                     out.append(
                         {
                             "recipient": recipient,

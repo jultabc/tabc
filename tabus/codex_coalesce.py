@@ -1,0 +1,817 @@
+"""Keep at most one tabc notification per Codex thread in its pending input queue.
+
+Each doorbell round computes, per thread, the wanted text from current unread state
+and reconciles the one queued item tabc owns: add, update, delete, or nothing.
+Every server call is preceded by a committed intent so a restart can recover it.
+"""
+
+import hashlib
+import json
+import os
+import sqlite3
+import time
+import uuid
+
+from .codex_appserver import AppServerError, AppServerUnavailable
+from .codex_queue import thread_id as canonical_thread
+
+OWNER_DIR = os.path.join("~", ".local", "state", "tabc", "codex-thread-owners")
+TAG_PREFIX = "[tabc "
+CLIENT_ID_PREFIX = "tabc-"
+
+NEW, IDLE, ADD_INTENT, HELD = "NEW", "IDLE", "ADD_INTENT", "HELD"
+UPDATE_INTENT, DELETE_INTENT, GONE = "UPDATE_INTENT", "DELETE_INTENT", "GONE"
+LEGACY, UNKNOWN = "LEGACY", "UNKNOWN"
+INTENT_PHASES = (ADD_INTENT, UPDATE_INTENT, DELETE_INTENT)
+FENCE_PHASES = (IDLE, HELD, GONE)
+
+OUT_QUEUED, OUT_UPDATED, OUT_DELETED, OUT_UNKNOWN = "QUEUED", "UPDATED", "DELETED", "UNKNOWN"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS codex_threads (
+    thread_id TEXT PRIMARY KEY,
+    phase TEXT NOT NULL,
+    next_item_seq INTEGER NOT NULL DEFAULT 1,
+    held_item_seq INTEGER,
+    held_client_msg_id TEXT,
+    held_added_at REAL,
+    submission_id TEXT,
+    body_hash TEXT,
+    intent_item_seq INTEGER,
+    intent_version INTEGER,
+    intent_client_msg_id TEXT,
+    intent_added_at REAL,
+    intent_reason TEXT,
+    server TEXT,
+    noted TEXT,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS codex_thread_nodes (
+    thread_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    notified INTEGER NOT NULL DEFAULT 0,
+    prev_notified INTEGER NOT NULL DEFAULT 0,
+    in_item INTEGER NOT NULL DEFAULT 0,
+    eligible INTEGER NOT NULL DEFAULT 0,
+    fence_item_seq INTEGER,
+    fence_version INTEGER,
+    gone_floor INTEGER,
+    PRIMARY KEY (thread_id, node_id)
+);
+CREATE TABLE IF NOT EXISTS codex_item_versions (
+    thread_id TEXT NOT NULL,
+    item_seq INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    client_msg_id TEXT NOT NULL,
+    submission_id TEXT,
+    text TEXT NOT NULL,
+    highs TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('intent','confirmed')),
+    created_at REAL NOT NULL,
+    PRIMARY KEY (thread_id, item_seq, version)
+);
+CREATE TABLE IF NOT EXISTS codex_thread_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    detail TEXT,
+    at REAL NOT NULL
+);
+"""
+
+
+def connect(receipt_db):
+    """Takes the receipt database path; returns a connection with the coalesce tables created."""
+    db = sqlite3.connect(receipt_db, timeout=5, isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.executescript(SCHEMA)
+    return db
+
+
+def body_hash(body):
+    """Takes a notification body; returns its sha256 hex digest."""
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+def tag_line(item_seq, version):
+    """Takes an item number and a version; returns the version tag line placed last in the text."""
+    return f"{TAG_PREFIX}{item_seq}.{version}]"
+
+
+def full_text(body, item_seq, version):
+    """Takes a body, an item number and a version; returns the text queued for that version."""
+    return f"{body}\n{tag_line(item_seq, version)}"
+
+
+def parse_tag(text):
+    """Takes queued or consumed text; returns (item_seq, version) from its last line, or None."""
+    last = text.rsplit("\n", 1)[-1]
+    if not (last.startswith(TAG_PREFIX) and last.endswith("]")):
+        return None
+    seq, dot, ver = last[len(TAG_PREFIX):-1].partition(".")
+    if not (dot and seq.isdigit() and ver.isdigit()):
+        return None
+    return int(seq), int(ver)
+
+
+# ---------------------------------------------------------------- owner records
+
+
+def owner_dir(environ=None):
+    """Takes an environment mapping; returns the per-user directory of thread owner records."""
+    env = os.environ if environ is None else environ
+    return os.path.expanduser(env.get("TABC_CODEX_OWNER_DIR") or OWNER_DIR)
+
+
+def owner_of(thread, directory):
+    """Takes a thread id and the owner directory; returns the owning TABC home path or None."""
+    try:
+        with open(os.path.join(directory, thread), encoding="utf-8") as f:
+            return f.read().strip() or None
+    except FileNotFoundError:
+        return None
+
+
+def _write_owner(path, home, replace):
+    """Takes a record path and a home; writes the record whole (link when not replace, rename when replace)."""
+    tmp = f"{path}.tmp-{os.getpid()}-{uuid.uuid4().hex}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(home)
+    try:
+        if replace:
+            os.replace(tmp, path)
+        else:
+            os.link(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def claim_owner(thread, home, directory):
+    """Takes a thread id, this home and the owner directory; returns True when this home owns the thread."""
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    try:
+        _write_owner(os.path.join(directory, thread), home, replace=False)
+    except FileExistsError:
+        return owner_of(thread, directory) == home
+    return True
+
+
+# ---------------------------------------------------------------- snapshot
+
+
+class Snapshot:
+    """One round of read-only input: routes, eligibility, unread and wanted text per node."""
+
+    def __init__(self, mode, routes, snoozed, removed, unread, senders, ring_text, last_rung):
+        self.mode = mode
+        self.routes = routes
+        self.snoozed = snoozed
+        self.removed = removed
+        self.unread = unread
+        self._senders = senders
+        self._ring_text = ring_text
+        self._last_rung = last_rung
+        self._lines = {}
+
+    def eligible(self, node, thread):
+        """Takes a node and a thread; returns True when this node can be notified in that thread."""
+        route = self.routes.get(node)
+        return bool(route and route[0] == thread and route[1]
+                    and node not in self.snoozed and node not in self.removed)
+
+    def included(self, node, thread):
+        """Takes a node and a thread; returns True when the node belongs in the thread's text now."""
+        if not self.eligible(node, thread):
+            return False
+        count, _high, has_bc = self.unread.get(node, (0, 0, False))
+        return count > 0 and (self.mode == "LIVE" or has_bc)
+
+    def high(self, node):
+        """Takes a node; returns the highest unread delivery id (0 when none)."""
+        return self.unread.get(node, (0, 0, False))[1]
+
+    def line(self, node):
+        """Takes a node; returns its notification line, or None when the sender lookup failed."""
+        if node not in self._lines:
+            senders = self._senders(node)
+            text = self._ring_text(senders) if senders else None
+            self._lines[node] = f"{node}: {text}" if text else None
+        return self._lines[node]
+
+    def nodes_for(self, thread):
+        """Takes a thread; returns the nodes whose live route targets it."""
+        return sorted(n for n, r in self.routes.items() if r[0] == thread)
+
+    def last_rung(self, node):
+        """Takes a node; returns the last queued high from the 0.2.10 ring ledger."""
+        return self._last_rung(node)
+
+
+class Wanted:
+    """The wanted state of one thread: body text (or None) and the high per included node."""
+
+    def __init__(self, body, highs):
+        self.body = body
+        self.highs = highs
+
+
+class Paused(Exception):
+    """An input for this thread could not be read; the thread does nothing this round."""
+
+
+class NotOwner(Exception):
+    """The owner record no longer names this home; the thread does nothing this round."""
+
+
+def wanted(snap, thread):
+    """Takes a snapshot and a thread; returns Wanted, or raises Paused when a sender lookup failed."""
+    nodes = [n for n in snap.nodes_for(thread) if snap.included(n, thread)]
+    if not nodes:
+        return Wanted(None, {})
+    lines = []
+    for n in nodes:
+        line = snap.line(n)
+        if line is None:
+            raise Paused(f"sender lookup failed for {n}")
+        lines.append(line)
+    return Wanted("\n".join(lines), {n: snap.high(n) for n in nodes})
+
+
+# ---------------------------------------------------------------- state helpers
+
+
+class Thread:
+    """Database access for one thread's row, node rows and item versions."""
+
+    def __init__(self, db, thread):
+        self.db = db
+        self.id = thread
+
+    def row(self):
+        """Returns the thread row, or None for a thread never seen."""
+        return self.db.execute("SELECT * FROM codex_threads WHERE thread_id=?", (self.id,)).fetchone()
+
+    def set(self, **fields):
+        """Takes column values; writes them with a fresh updated_at."""
+        fields["updated_at"] = time.time()
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.db.execute(f"UPDATE codex_threads SET {cols} WHERE thread_id=?", (*fields.values(), self.id))
+
+    def nodes(self):
+        """Returns {node_id: row} for every node row of this thread."""
+        return {r["node_id"]: r for r in self.db.execute(
+            "SELECT * FROM codex_thread_nodes WHERE thread_id=?", (self.id,))}
+
+    def ensure_node(self, node, eligible):
+        """Takes a node and its eligibility now; inserts a node row when missing."""
+        self.db.execute(
+            "INSERT OR IGNORE INTO codex_thread_nodes (thread_id, node_id, eligible) VALUES (?, ?, ?)",
+            (self.id, node, int(eligible)))
+
+    def set_node(self, node, **fields):
+        """Takes a node and column values; updates that node row."""
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.db.execute(f"UPDATE codex_thread_nodes SET {cols} WHERE thread_id=? AND node_id=?",
+                        (*fields.values(), self.id, node))
+
+    def versions(self, item_seq):
+        """Takes an item number; returns its version rows oldest first with highs decoded."""
+        rows = self.db.execute(
+            "SELECT * FROM codex_item_versions WHERE thread_id=? AND item_seq=? ORDER BY version",
+            (self.id, item_seq)).fetchall()
+        return [dict(r, highs=json.loads(r["highs"])) for r in rows]
+
+    def add_version(self, item_seq, version, client_msg_id, text, highs, state="intent", submission_id=None):
+        """Takes a version's fields; inserts the version row."""
+        self.db.execute(
+            "INSERT INTO codex_item_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (self.id, item_seq, version, client_msg_id, submission_id, text,
+             json.dumps(highs, sort_keys=True), state, time.time()))
+
+    def confirm_version(self, item_seq, version, submission_id=None):
+        """Takes an item number and version; marks that version confirmed."""
+        self.db.execute(
+            "UPDATE codex_item_versions SET state='confirmed', submission_id=coalesce(?, submission_id)"
+            " WHERE thread_id=? AND item_seq=? AND version=?", (submission_id, self.id, item_seq, version))
+
+    def drop_versions(self, keep_item_seq=None):
+        """Takes an item number to keep (or None); deletes every other item's versions."""
+        self.db.execute(
+            "DELETE FROM codex_item_versions WHERE thread_id=? AND item_seq IS NOT ?",
+            (self.id, keep_item_seq))
+
+    def event(self, kind, detail=""):
+        """Takes an event kind and detail; appends one row to the thread event log."""
+        self.db.execute("INSERT INTO codex_thread_events (thread_id, kind, detail, at) VALUES (?, ?, ?, ?)",
+                        (self.id, kind, detail, time.time()))
+
+    def note_once(self, kind, detail=""):
+        """Takes an event kind and detail; logs it unless the same kind was already noted for this phase."""
+        row = self.row()
+        if row["noted"] != kind:
+            self.event(kind, detail)
+            self.set(noted=kind)
+
+
+def for_node(node_row, item_seq, version):
+    """Takes a node row, an item number and a version; returns True when that version counts for the node (after its fence)."""
+    fence_item, fence_ver = node_row["fence_item_seq"], node_row["fence_version"]
+    return fence_item is None or fence_item != item_seq or version > fence_ver
+
+
+def tx(db):
+    """Takes a connection; returns a context manager running one BEGIN IMMEDIATE transaction."""
+    class _Tx:
+        def __enter__(self):
+            db.execute("BEGIN IMMEDIATE")
+
+        def __exit__(self, exc_type, *_):
+            db.execute("ROLLBACK" if exc_type else "COMMIT")
+    return _Tx()
+
+
+# ---------------------------------------------------------------- the reconciler
+
+
+class Reconciler:
+    """Runs one round over every target thread; open_client returns a context-managed app-server client."""
+
+    def __init__(self, db, snap, open_client, home, owner_directory, receipts, record=None, log=print):
+        self.db = db
+        self.snap = snap
+        self.open_client = open_client
+        self.home = home
+        self.owner_directory = owner_directory
+        self.receipts = receipts
+        self.record = record or (lambda node, high, unread, outcome: None)
+        self.log = log
+
+    def targets(self):
+        """Returns route targets plus non-idle threads this home owns."""
+        threads = {r[0] for r in self.snap.routes.values()}
+        for (t,) in self.db.execute("SELECT thread_id FROM codex_threads WHERE phase != ?", (IDLE,)):
+            if owner_of(t, self.owner_directory) == self.home:
+                threads.add(t)
+        return sorted(threads)
+
+    def run(self):
+        """Runs every target thread once; returns {thread: outcome or error text}."""
+        out = {}
+        for thread in self.targets():
+            try:
+                out[thread] = self.step(thread)
+            except Paused as e:
+                out[thread] = f"paused: {e}"
+            except NotOwner:
+                out[thread] = "not-owner"
+            except AppServerUnavailable as e:
+                out[thread] = f"unavailable: {e}"
+            except AppServerError as e:
+                out[thread] = f"refused: {e}"
+        return out
+
+    # -- one thread
+
+    def step(self, thread):
+        """Takes a thread; reconciles it once and returns a short outcome word."""
+        th = Thread(self.db, thread)
+        if not claim_owner(thread, self.home, self.owner_directory):
+            with tx(self.db):
+                if th.row() is None:
+                    self._insert(thread, IDLE)
+                th.note_once("NOT_OWNER", owner_of(thread, self.owner_directory) or "")
+            return "not-owner"
+        want = wanted(self.snap, thread)
+        if self._quiet(th, want):
+            return "idle"
+        with self.open_client() as client:
+            return self._step(th, want, client)
+
+    def _quiet(self, th, want):
+        """Returns True for an IDLE thread with no new letter after the fence; that round needs no server call."""
+        row = th.row()
+        if row is None or row["phase"] != IDLE:
+            return False
+        with tx(self.db):
+            for n in self.snap.nodes_for(th.id):
+                th.ensure_node(n, self.snap.eligible(n, th.id))
+        self._fence(th)
+        return want.body is None or not self._new_letters(th, want)
+
+    def _insert(self, thread, phase):
+        self.db.execute(
+            "INSERT INTO codex_threads (thread_id, phase, updated_at) VALUES (?, ?, ?)",
+            (thread, phase, time.time()))
+
+    def _step(self, th, want, client):
+        with tx(self.db):
+            if th.row() is None:
+                self._insert(th.id, NEW)
+            for n in self.snap.nodes_for(th.id):
+                th.ensure_node(n, self.snap.eligible(n, th.id))
+        phase = th.row()["phase"]
+        if phase in (NEW, LEGACY):
+            result = self._adopt(th, client) if phase == NEW else self._legacy(th, client)
+            if th.row()["phase"] != IDLE:
+                return result
+        if phase == UNKNOWN:
+            with tx(self.db):
+                th.note_once(UNKNOWN, "unconfirmed add; run the resolve command")
+            return "unknown"
+        if phase in INTENT_PHASES:
+            result = self._recover(th, want, client)
+            self._fence(th)
+            return result
+        self._fence(th)
+        return self._act(th, want, client)
+
+    def _owned(self, th):
+        """Raises NotOwner unless the owner record still names this home; called inside each intent transaction."""
+        if owner_of(th.id, self.owner_directory) != self.home:
+            raise NotOwner(th.id)
+
+    # -- re-enable fence
+
+    def _fence(self, th):
+        row = th.row()
+        if row["phase"] not in FENCE_PHASES:
+            return
+        with tx(self.db):
+            versions = th.versions(row["held_item_seq"]) if row["held_item_seq"] else []
+            for node, nr in th.nodes().items():
+                now = self.snap.eligible(node, th.id)
+                if now == bool(nr["eligible"]):
+                    continue
+                if not now:
+                    th.set_node(node, eligible=0)
+                    continue
+                if self._alive(node, versions):
+                    th.set_node(node, eligible=1)
+                    continue
+                top = max((v["version"] for v in versions), default=None)
+                th.set_node(node, eligible=1, notified=0,
+                            gone_floor=0 if row["phase"] == GONE else nr["gone_floor"],
+                            fence_item_seq=row["held_item_seq"] if versions else None,
+                            fence_version=top)
+
+    @staticmethod
+    def _alive(node, versions):
+        """Takes a node and an item's versions; returns True when its notice may still be queued."""
+        confirmed = [v for v in versions if v["state"] == "confirmed"]
+        last = confirmed[-1]["version"] if confirmed else 0
+        if confirmed and node in confirmed[-1]["highs"]:
+            return True
+        return any(v["state"] == "intent" and v["version"] > last and node in v["highs"] for v in versions)
+
+    # -- action table
+
+    def _new_letters(self, th, want, floor_column="notified"):
+        nodes = th.nodes()
+        for node, high in want.highs.items():
+            floor = nodes[node][floor_column] if node in nodes else 0
+            if high > (floor or 0):
+                return True
+        return False
+
+    def _act(self, th, want, client):
+        phase = th.row()["phase"]
+        if phase == IDLE:
+            if want.body is not None and self._new_letters(th, want):
+                return self._add(th, want, client)
+            return "idle"
+        if phase == HELD:
+            items = client.queue_list(th.id)
+            row = th.row()
+            if not any(i.get("id") == row["submission_id"] for i in items):
+                return self._gone_check(th, want, client)
+            if want.body is None:
+                return self._delete(th, client)
+            if self._new_letters(th, want) or body_hash(want.body) != row["body_hash"]:
+                return self._update(th, want, client)
+            return "held"
+        if phase == GONE:
+            return self._gone_round(th, want, client)
+        return phase.lower()
+
+    def _add(self, th, want, client):
+        with tx(self.db):
+            self._owned(th)
+            row = th.row()
+            seq = row["next_item_seq"]
+            cid = f"{CLIENT_ID_PREFIX}{uuid.uuid4()}"
+            text = full_text(want.body, seq, 1)
+            th.add_version(seq, 1, cid, text, want.highs)
+            th.set(phase=ADD_INTENT, next_item_seq=seq + 1, intent_item_seq=seq, intent_version=1,
+                   intent_client_msg_id=cid, intent_added_at=time.time(), intent_reason="new",
+                   noted=None)
+        try:
+            submission = client.queue_add(th.id, cid, text)
+        except AppServerError as e:
+            with tx(self.db):
+                prev = GONE if th.row()["held_item_seq"] and self._has_floor(th) else IDLE
+                self.db.execute("DELETE FROM codex_item_versions WHERE thread_id=? AND item_seq=?", (th.id, seq))
+                th.set(phase=prev, intent_item_seq=None, intent_version=None, intent_client_msg_id=None)
+                th.event("ADD_REFUSED", str(e))
+            return "add-refused"
+        self._confirm_add(th, submission)
+        return "queued"
+
+    def _has_floor(self, th):
+        return any(r["gone_floor"] is not None for r in th.nodes().values())
+
+    def _confirm_add(self, th, submission):
+        with tx(self.db):
+            row = th.row()
+            seq, ver = row["intent_item_seq"], row["intent_version"]
+            (version,) = [v for v in th.versions(seq) if v["version"] == ver]
+            th.confirm_version(seq, ver, submission)
+            th.drop_versions(keep_item_seq=seq)
+            for node, nr in th.nodes().items():
+                fields = {"prev_notified": nr["notified"], "gone_floor": None,
+                          "in_item": int(node in version["highs"])}
+                if node in version["highs"]:
+                    fields["notified"] = version["highs"][node]
+                th.set_node(node, **fields)
+            body = version["text"].rsplit("\n", 1)[0]
+            th.set(phase=HELD, held_item_seq=seq, held_client_msg_id=version["client_msg_id"],
+                   held_added_at=row["intent_added_at"], submission_id=submission,
+                   body_hash=body_hash(body), intent_item_seq=None, intent_version=None,
+                   intent_client_msg_id=None, intent_reason=None, noted=None)
+        self._record(version["highs"], OUT_QUEUED)
+
+    def _update(self, th, want, client):
+        with tx(self.db):
+            self._owned(th)
+            row = th.row()
+            seq = row["held_item_seq"]
+            ver = max(v["version"] for v in th.versions(seq)) + 1
+            text = full_text(want.body, seq, ver)
+            th.add_version(seq, ver, row["held_client_msg_id"], text, want.highs)
+            th.set(phase=UPDATE_INTENT, intent_item_seq=seq, intent_version=ver, intent_reason="update")
+        try:
+            client.queue_update(th.id, row["submission_id"], text)
+        except AppServerError:
+            return self._gone_check(th, want, client)
+        self._confirm_update(th)
+        return "updated"
+
+    def _confirm_update(self, th):
+        with tx(self.db):
+            row = th.row()
+            seq, ver = row["intent_item_seq"], row["intent_version"]
+            (version,) = [v for v in th.versions(seq) if v["version"] == ver]
+            th.confirm_version(seq, ver)
+            for node in th.nodes():
+                fields = {"in_item": int(node in version["highs"])}
+                if node in version["highs"]:
+                    fields["notified"] = version["highs"][node]
+                th.set_node(node, **fields)
+            body = version["text"].rsplit("\n", 1)[0]
+            th.set(phase=HELD, body_hash=body_hash(body), intent_item_seq=None,
+                   intent_version=None, intent_reason=None)
+        self._record(version["highs"], OUT_UPDATED)
+
+    def _delete(self, th, client):
+        with tx(self.db):
+            self._owned(th)
+            th.set(phase=DELETE_INTENT, intent_reason="delete")
+        row = th.row()
+        if client.queue_delete(th.id, row["submission_id"]):
+            highs = {n: nr["notified"] for n, nr in th.nodes().items() if nr["in_item"]}
+            self._retire(th, "deleted")
+            self._record(highs, OUT_DELETED)
+            return "deleted"
+        return self._gone_check(th, Wanted(None, {}), client)
+
+    def _retire(self, th, reason):
+        with tx(self.db):
+            th.drop_versions(keep_item_seq=None)
+            for node in th.nodes():
+                th.set_node(node, in_item=0, gone_floor=None)
+            th.set(phase=IDLE, held_item_seq=None, held_client_msg_id=None, held_added_at=None,
+                   submission_id=None, body_hash=None, intent_item_seq=None, intent_version=None,
+                   intent_client_msg_id=None, intent_reason=None, noted=None)
+            th.event("RETIRED", reason)
+
+    # -- recovery after an unanswered call
+
+    def _recover(self, th, want, client):
+        row = th.row()
+        items = client.queue_list(th.id)
+        if row["phase"] == ADD_INTENT:
+            match = [i for i in items if i["client_id"] == row["intent_client_msg_id"]]
+            if match:
+                self._confirm_add(th, match[-1]["id"])
+                return "queued"
+            with tx(self.db):
+                th.set(phase=UNKNOWN)
+                th.note_once(UNKNOWN, "add intent not found in the queue")
+            return "unknown"
+        present = any(i.get("id") == row["submission_id"] for i in items)
+        if not present:
+            return self._gone_check(th, want, client)
+        if row["phase"] == DELETE_INTENT or want.body is None:
+            return self._delete(th, client)
+        return self._update(th, want, client)
+
+    # -- a held item is no longer queued
+
+    def _find_turn(self, th, client):
+        """Returns the consumed input text of our held item, "" for non-text input, or None when not found."""
+        row = th.row()
+        for turn in client.turns_newest_first(th.id):
+            if turn["started_at"] < (row["held_added_at"] or 0) - 1:
+                return None
+            for message in turn["user_messages"]:
+                if message["client_id"] == row["held_client_msg_id"]:
+                    return message["text"] if message["text"] is not None else ""
+        return None
+
+    def _gone_check(self, th, want, client):
+        text = self._find_turn(th, client)
+        if text is None:
+            self._enter_gone(th)
+            return "gone"
+        self._consumed(th, text)
+        self._fence(th)
+        return self._act(th, want, client)
+
+    def _consumed(self, th, text):
+        with tx(self.db):
+            row = th.row()
+            seq = row["held_item_seq"]
+            versions = th.versions(seq)
+            tag = parse_tag(text) if text else None
+            match = [v for v in versions if tag and tag == (seq, v["version"]) and v["text"] == text]
+            nodes = th.nodes()
+            for node, nr in nodes.items():
+                mine = [v for v in versions if for_node(nr, seq, v["version"])]
+                if not any(node in v["highs"] for v in versions):
+                    continue
+                if match:
+                    v = match[0]
+                    if not for_node(nr, seq, v["version"]):
+                        continue
+                    th.set_node(node, notified=v["highs"].get(node, nr["prev_notified"]))
+                else:
+                    top = max((v["highs"][node] for v in mine if node in v["highs"]), default=0)
+                    th.set_node(node, notified=max(nr["notified"], top))
+            if not match:
+                th.event("EDITED_OUTSIDE", f"item {seq}")
+        self._retire(th, "consumed")
+
+    def _enter_gone(self, th):
+        with tx(self.db):
+            row = th.row()
+            seq = row["held_item_seq"]
+            versions = th.versions(seq)
+            floors = {}
+            for node, nr in th.nodes().items():
+                top = max((v["highs"][node] for v in versions
+                           if node in v["highs"] and for_node(nr, seq, v["version"])), default=0)
+                floors[node] = max(nr["notified"], top)
+                th.set_node(node, gone_floor=floors[node])
+            th.set(phase=GONE, intent_item_seq=None, intent_version=None, intent_reason=None)
+            th.note_once(GONE, f"item {seq} left the queue without a matching turn")
+        self._record({n: f for n, f in floors.items() if f}, OUT_UNKNOWN)
+
+    def _gone_round(self, th, want, client):
+        text = self._find_turn(th, client)
+        if text is not None:
+            self._consumed(th, text)
+            self._fence(th)
+            return self._act(th, want, client)
+        if want.body is None:
+            with tx(self.db):
+                for node, nr in th.nodes().items():
+                    if nr["gone_floor"] is not None:
+                        th.set_node(node, notified=nr["gone_floor"])
+            self._retire(th, "gone-cleared")
+            return "idle"
+        if self._new_letters(th, want, floor_column="gone_floor"):
+            ours = [i for i in client.queue_list(th.id)
+                    if i["client_id"].startswith(CLIENT_ID_PREFIX)]
+            if ours:
+                return "gone"
+            return self._add(th, want, client)
+        return "gone"
+
+    # -- 0.2.10 items and first contact
+
+    def _adopt(self, th, client):
+        items = client.queue_list(th.id)
+        ours = [i for i in items if i.get("id") in self.receipts(th.id)]
+        with tx(self.db):
+            for node in th.nodes():
+                th.set_node(node, notified=self.snap.last_rung(node))
+            if not ours:
+                th.set(phase=IDLE)
+                return "idle"
+            if len(ours) > 1:
+                th.set(phase=LEGACY)
+                return "legacy"
+            self._hold_legacy(th, ours[0])
+        return "held"
+
+    def _hold_legacy(self, th, item):
+        row = th.row()
+        seq = row["next_item_seq"]
+        highs = {n: r["notified"] for n, r in th.nodes().items() if r["notified"]}
+        th.add_version(seq, 0, item["client_id"], item["text"], highs,
+                       state="confirmed", submission_id=item["id"])
+        th.set(phase=HELD, next_item_seq=seq + 1, held_item_seq=seq,
+               held_client_msg_id=item["client_id"], held_added_at=time.time(),
+               submission_id=item["id"], body_hash=None)
+
+    def _legacy(self, th, client):
+        items = client.queue_list(th.id)
+        ours = [i for i in items if i.get("id") in self.receipts(th.id)]
+        if len(ours) > 1:
+            with tx(self.db):
+                self._owned(th)
+            client.queue_delete(th.id, ours[0]["id"])
+            return "legacy"
+        with tx(self.db):
+            if ours:
+                self._hold_legacy(th, ours[0])
+            else:
+                th.set(phase=IDLE)
+        return "held" if ours else "idle"
+
+    def _record(self, highs, outcome):
+        if self.snap is None:
+            return
+        for node, high in highs.items():
+            self.record(node, high, self.snap.unread.get(node, (0, 0, False))[0], outcome)
+
+
+# ---------------------------------------------------------------- operator commands
+
+
+def resolve_unknown(db, thread, client, home, directory, confirm_idle=False):
+    """Takes a thread in UNKNOWN, an open client, this home and the owner directory; re-reads the queue and returns HELD, IDLE or UNKNOWN.
+
+    IDLE is returned only with confirm_idle, because an unconfirmed add may still be queued.
+    Refuses (ValueError) a thread this home does not own.
+    """
+    if owner_of(thread, directory) != home:
+        raise ValueError("this home does not own the thread")
+    th = Thread(db, thread)
+    row = th.row()
+    if row is None or row["phase"] != UNKNOWN:
+        raise ValueError("thread is not UNKNOWN")
+    items = client.queue_list(thread)
+    match = [i for i in items if i["client_id"] == row["intent_client_msg_id"]]
+    rec = Reconciler(db, None, None, None, None, None)
+    with tx(db):
+        if th.row()["phase"] != UNKNOWN:
+            raise ValueError("thread changed while resolving")
+        if match:
+            th.set(phase=ADD_INTENT)
+        elif not confirm_idle:
+            return UNKNOWN
+        else:
+            if row["intent_item_seq"] != row["held_item_seq"]:
+                db.execute("DELETE FROM codex_item_versions WHERE thread_id=? AND item_seq=?",
+                           (thread, row["intent_item_seq"]))
+            th.set(phase=GONE if row["held_item_seq"] else IDLE, intent_item_seq=None,
+                   intent_version=None, intent_client_msg_id=None, intent_reason=None)
+            th.event("RESOLVED", "operator confirmed no queued item")
+    if match:
+        rec._confirm_add(th, match[-1]["id"])
+        return HELD
+    return th.row()["phase"]
+
+
+def release_owner(db, thread, directory, home):
+    """Takes this home's receipt connection, a thread, the owner directory and this home; removes the owner record.
+
+    Refuses (ValueError) unless this home owns the thread and the thread is IDLE, checked in one transaction.
+    """
+    with tx(db):
+        row = Thread(db, thread).row()
+        if row is not None and row["phase"] != IDLE:
+            raise ValueError(f"thread is {row['phase']}, not IDLE")
+        owner = owner_of(thread, directory)
+        if owner != home:
+            raise ValueError(f"owner is {owner or 'nobody'}, not this home")
+        os.unlink(os.path.join(directory, canonical_thread(thread)))
+
+
+def take_orphan(thread, directory, home, confirmed=False):
+    """Takes a thread, the owner directory, this home and confirmation; makes this home the owner when the old owner home is gone.
+
+    Refuses (ValueError) when the old owner home still exists or confirmation is missing; returns the old owner.
+    """
+    owner = owner_of(thread, directory)
+    if owner is None or owner == home:
+        claim_owner(canonical_thread(thread), home, directory)
+        return owner
+    if os.path.exists(owner):
+        raise ValueError(f"owner home {owner} exists; release the thread from that home")
+    if not confirmed:
+        raise ValueError(f"owner home {owner} is gone; items it queued cannot be seen from here. Repeat with confirmation")
+    _write_owner(os.path.join(directory, canonical_thread(thread)), home, replace=True)
+    return owner

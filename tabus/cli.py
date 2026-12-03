@@ -339,7 +339,7 @@ def fn_register(a):
             if a.kind != "codex" or setting != "on":
                 print("--codex-queue requires --kind codex --auto-enter on")
                 sys.exit(2)
-            from .codex_queue import capture_current_thread
+            from .codex_queue import CODEX_QUEUE_ADAPTER, capture_current_thread
             queue_target = capture_current_thread()
             if queue_target is None and force_queue:
                 print("cannot verify the current Codex managed-daemon thread; registration not sent")
@@ -348,7 +348,7 @@ def fn_register(a):
                 if take_route:
                     print("Codex queue delivery does not support --take-route; registration not sent")
                     sys.exit(2)
-                adapter, target = "codex-queue", queue_target
+                adapter, target = CODEX_QUEUE_ADAPTER, queue_target
         # A failed local capture cannot invalidate a previously stored route.
         # Do not send legacy auto-revocation fields, even to an older daemon.
         if not getattr(captured, "rejected", False) and take_route:

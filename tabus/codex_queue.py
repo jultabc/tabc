@@ -1,50 +1,16 @@
-"""Deliver notifications to an explicit Codex thread, without terminal input.
+"""Codex thread identity for codex-queue routes: canonical thread ids and capture of the current thread.
 
-This module does not register routes or mark messages read. The receipt journal
-records delivery attempts, not messages. An uncertain attempt is never retried
-automatically: the queue command has no caller-supplied idempotency key.
-
-Notification text is passed in argv and can be visible to local process tools.
-Callers must pass notification metadata only, never message bodies or secrets.
-Receipt parsing requires exactly one success line on stdout. Additional stdout
-is treated as UNKNOWN even if submission may have succeeded.
-
-Rollout order: deploy and verify the updated doorbell daemon first, then
-register each intended Codex node with the documented options; an older daemon
-returns DELIVER_UNSUPPORTED.
+Notification delivery to the thread is done by codex_coalesce through the app-server queue API.
 """
 
 import os
 from pathlib import Path
-import re
-import sqlite3
 import subprocess
 import uuid
 
 from .terminal_frontend import NO_TTY, VERSION_PART
 
-
-def deliver_notification(target, notification_id, message, auto_enter):
-    """Doorbell boundary: use only a recognized local native Codex binary."""
-    import pwd
-    import shutil
-    from . import paths
-    from .terminal_frontend import executable_kind
-    executable = shutil.which("codex")
-    if not executable or not notification_id:
-        return "UNKNOWN", -1
-    executable = os.path.realpath(executable)
-    if executable_kind(executable, pwd.getpwuid(os.getuid()).pw_dir) != "codex":
-        return "UNKNOWN", -1
-    try:
-        queue = QueueDelivery(paths.state("codex_queue_receipts.db"), executable)
-        try:
-            state, _ = queue.deliver(target, notification_id, message, auto_enter=auto_enter)
-            return state, 1 if state == "QUEUED" else 0
-        finally:
-            queue.close()
-    except (OSError, sqlite3.Error, ValueError):
-        return "UNKNOWN", -1
+CODEX_QUEUE_ADAPTER = "codex-queue"
 
 
 DESKTOP_ROOT = Path("/Applications/ChatGPT.app/Contents")
@@ -171,86 +137,3 @@ def current_thread(environ=None):
     """
     env = os.environ if environ is None else environ
     return thread_id(env.get("CODEX_THREAD_ID"))
-
-
-class QueueDelivery:
-    """One attempted submission per (thread UUID, notification identity).
-
-    Use a dedicated local receipt database. The caller supplies an absolute,
-    trusted Codex executable path; no route may supply executable arguments.
-    The caller must reuse the same delivery_id after restart, timeout, or any
-    exception, including a receipt UPDATE/commit failure after queue acceptance.
-    Never allocate a new identity merely to retry an uncertain submission.
-    """
-
-    def __init__(self, receipt_db, executable, run=None):
-        if not os.path.isabs(executable):
-            raise ValueError("Codex executable must be an absolute path")
-        self.executable = executable
-        self.run = run or subprocess.run
-        self.db = sqlite3.connect(receipt_db, timeout=5)
-        self.db.execute("""CREATE TABLE IF NOT EXISTS codex_queue_receipts (
-            thread_id TEXT NOT NULL,
-            delivery_id TEXT NOT NULL,
-            state TEXT NOT NULL CHECK(state IN ('PENDING','QUEUED','UNKNOWN')),
-            submission_id TEXT,
-            PRIMARY KEY(thread_id, delivery_id)
-        )""")
-        self.db.commit()
-
-    def close(self):
-        self.db.close()
-
-    def deliver(self, target, delivery_id, message, *, auto_enter=False):
-        target = thread_id(target)
-        if not isinstance(delivery_id, str) or not delivery_id:
-            raise ValueError("stable delivery_id required")
-        if not isinstance(message, str) or not message or "\x00" in message:
-            raise ValueError("nonempty notification text required")
-        # Queue submits input; it has no equivalent to typing without Enter.
-        if auto_enter is not True:
-            return "DISABLED", None
-
-        self.db.execute("BEGIN IMMEDIATE")
-        try:
-            row = self.db.execute(
-                "SELECT state, submission_id FROM codex_queue_receipts "
-                "WHERE thread_id=? AND delivery_id=?", (target, delivery_id),
-            ).fetchone()
-            if row:
-                self.db.commit()
-                return ("UNKNOWN" if row[0] == "PENDING" else row[0]), row[1]
-            self.db.execute(
-                "INSERT INTO codex_queue_receipts VALUES (?, ?, 'PENDING', NULL)",
-                (target, delivery_id),
-            )
-            self.db.commit()
-        except BaseException:
-            self.db.rollback()
-            raise
-
-        state, submission = "UNKNOWN", None
-        try:
-            result = self.run(
-                [self.executable, "queue", "--remote=unix://",
-                 f"--thread={target}", f"--message={message}"],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                timeout=15, check=False,
-            )
-            receipt = re.fullmatch(
-                r"Queued message ([0-9a-f-]{36}) for thread " + re.escape(target) + r"\.",
-                result.stdout.strip(),
-            )
-            if result.returncode == 0 and receipt:
-                submission = thread_id(receipt.group(1))
-                state = "QUEUED"
-        except (OSError, subprocess.SubprocessError, ValueError):
-            # Failure can follow acceptance. Do not translate it to safe retry.
-            pass
-        self.db.execute(
-            "UPDATE codex_queue_receipts SET state=?, submission_id=? "
-            "WHERE thread_id=? AND delivery_id=?",
-            (state, submission, target, delivery_id),
-        )
-        self.db.commit()
-        return state, submission
