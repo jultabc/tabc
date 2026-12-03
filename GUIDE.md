@@ -161,7 +161,7 @@ through a symbolic link counts as another home.
 | Command | What it does |
 |---|---|
 | `tabm codex-diag [--thread T] [--since TIME] [--limit N]` | Prints the diagnostic log, oldest first (last 50 records by default, `--limit 0` for all). `TIME` is a UTC date or date-time such as `2026-12-03T01:00` or `2026-12-03T01:00:05.250Z`; missing parts count as zero and anything else is refused |
-| `tabm codex-status [--events N]` | Lists the diagnostic log health (`failures=`), then the threads this home tracks: state, held item, owner, the last status note, the time of the last refusal (`refused=`) and the latest events (5 by default), such as an item edited outside tabc (`EDITED_OUTSIDE`) |
+| `tabm codex-status [--events N]` | Lists the diagnostic log health (`failures=`, `?` when the stored count could not be read), then the threads this home tracks: state, held item, owner, the last status note, the time of the last refusal (`refused=`) and the latest events (5 by default), such as an item edited outside tabc (`EDITED_OUTSIDE`) |
 | `tabm codex-resolve <thread>` | For a thread in `UNKNOWN`: reads the queue again and keeps the item if the unconfirmed add is there. Without the item it changes nothing |
 | `tabm codex-resolve <thread> --confirm-idle` | As above, but returns the thread to idle when the item is not found. The same mail may then be notified twice |
 | `tabm codex-retry <thread>` | Forgets the last refusal of a thread this home owns, so the next round sends again. Refused when no refusal is recorded |
@@ -199,7 +199,7 @@ log uses about 20 MB at most.
 | `phase` | Each committed thread state change: `phase_before`, `phase_after`, item fields |
 | `round` | The end of a thread's round: `outcome`, `phase_before`, `phase_after` |
 | `refusal` | A refused call: `kind`, `relist` (`present` or `absent` when the queue was read again), `retry_at` |
-| `suppressed`, `suppressed_end` | The first round tabc held a notification back (`reason`: `refusal_hold`, `already_notified`, `not_owner`, `snoozed`, `shadow`, `held_waiting`) and the end of that run with its `count` |
+| `suppressed`, `suppressed_end` | The first round tabc held a notification back (`reason`: `refusal_hold`, `already_notified`, `not_owner`, `snoozed`, `shadow`, `no_mail`, `held_waiting`, `unknown_wait`, `paused`, `unavailable_<reason_class>`) and the end of that run with its `count` |
 | `turn_started` | A turn whose input carries our item's `client_msg_id`: `server_started_at` (the server's value) and `first_seen_at` (when tabc saw it) |
 | `unread_snapshot_changed` | A node's unread deliveries changed between rounds: counts and highest ids before and after |
 | `read` | A delivery that left the unread set and was found `READ` or `PROCESSED`. `observed_at` is when tabc saw the state, not when it was read |

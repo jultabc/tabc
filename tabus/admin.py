@@ -63,6 +63,19 @@ def codex_retry(a):
     print(f"{a.thread}: refusal from {_utc(at)} cleared; the next round sends again")
 
 
+def _count(text):
+    """Takes command-line text; returns it as an int of 0 or more, or raises argparse.ArgumentTypeError."""
+    import argparse
+
+    try:
+        n = int(text)
+    except ValueError:
+        n = -1
+    if n < 0:
+        raise argparse.ArgumentTypeError(f"must be a whole number 0 or more, got {text!r}")
+    return n
+
+
 def codex_status(a):
     """Prints the diagnostic log health, then every codex-queue thread this home tracks: phase, owner, last note,
     refusal time and latest events."""
@@ -71,7 +84,8 @@ def codex_status(a):
     db = _codex_db()
     try:
         failures, last = codex_diag.load_health(db)
-        print(f"diag={codex_round.diag_path()}  failures={failures}  last_failure={_utc(last) if last else '-'}")
+        print(f"diag={codex_round.diag_path()}  failures={'?' if failures is None else failures}"
+              f"  last_failure={_utc(last) if last else '-'}")
         rows = db.execute("SELECT thread_id, phase, held_item_seq, noted, refused_at FROM codex_threads"
                           " ORDER BY thread_id").fetchall()
         if not rows:
@@ -169,11 +183,11 @@ def commands():
     }
     thread = (("thread",), dict(help="Codex thread id"))
     specs["codex-status"] = (codex_status, "list codex-queue threads tracked by this home", [
-        (("--events",), dict(type=int, default=CODEX_STATUS_EVENTS, help="latest events shown per thread"))])
+        (("--events",), dict(type=_count, default=CODEX_STATUS_EVENTS, help="latest events shown per thread"))])
     specs["codex-diag"] = (codex_diag_show, "print the codex-queue diagnostic log, oldest first", [
         (("--thread",), dict(default=None, help="only this Codex thread id")),
         (("--since",), dict(default=None, help="UTC start such as 2026-12-03T01:00 or 2026-12-03T01:00:05.250Z")),
-        (("--limit",), dict(type=int, default=CODEX_DIAG_LIMIT, help="last N records; 0 prints all"))])
+        (("--limit",), dict(type=_count, default=CODEX_DIAG_LIMIT, help="last N records; 0 prints all"))])
     specs["codex-resolve"] = (codex_resolve, "re-read the queue for a thread in UNKNOWN", [
         thread, (("--confirm-idle",), dict(action="store_true", help="accept IDLE when the add is not found"))])
     specs["codex-retry"] = (codex_retry, "forget a refused add, update or delete so the next round sends again",

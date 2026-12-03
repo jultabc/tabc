@@ -431,7 +431,11 @@ class _PhaseWatch:
         return self._rec._guard(lambda: self._th.row()["phase"])
 
     def after(self, before):
-        """Takes the phase before the write; stages one phase record when the phase changed."""
+        """Takes the phase before the write (None when it could not be read); stages one phase record when the
+        phase changed, nothing when the phase before is unknown."""
+        if before is None:
+            return
+
         def record():
             row = self._th.row()
             if row["phase"] != before:
@@ -482,6 +486,7 @@ class Reconciler:
                 out[thread] = word = self.step(thread)
             except Paused as e:
                 out[thread], word = f"paused: {e}", "paused"
+                self._suppress = "paused"
             except NotOwner:
                 out[thread] = word = "not-owner"
             except AppServerUnavailable as e:
@@ -539,12 +544,14 @@ class Reconciler:
         return _PhaseWatch(self, th)
 
     def _end_step(self, thread, before, word, err):
-        """Writes the step's records, or counts a steady or suppressed round as one repeat."""
+        """Writes the step's records, or counts a steady, unreachable or suppressed round as one repeat."""
         try:
             records = self._step_records
             steady = word == "held" and all(r["event"] == "call" and r["call"] == "list"
                                              and r["result"] == "ok" for r in records)
-            reason = self._suppress or ("held_waiting" if steady else None)
+            unreachable = word == "unavailable" and [r["call"] for r in records] == ["connect"]
+            reason = (self._suppress or ("held_waiting" if steady else None)
+                      or (f"unavailable_{err['reason_class']}" if unreachable else None))
             if reason:
                 self.diag.suppress(thread, reason, self.round_id)
                 return
@@ -593,7 +600,7 @@ class Reconciler:
                 th.ensure_node(n, self.snap.eligible(n, th.id))
         self._fence(th)
         if want.body is None:
-            self._suppress = self._silent_reason(th.id)
+            self._suppress = self._silent_reason(th.id) or "no_mail"
             return True
         if not self._new_letters(th, want):
             self._suppress = "already_notified"
@@ -632,6 +639,7 @@ class Reconciler:
         if phase == UNKNOWN:
             with self._tx():
                 th.note_once(UNKNOWN, "unconfirmed add; run the resolve command")
+            self._suppress = "unknown_wait"
             return "unknown"
         if phase in INTENT_PHASES:
             result = self._recover(th, want, client)

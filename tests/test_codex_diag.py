@@ -13,7 +13,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 from tabus import codex_coalesce as cc, codex_diag, codex_round  # noqa: E402
-from tabus.codex_appserver import AppServerError  # noqa: E402
+from tabus.codex_appserver import AppServerConnectFailed, AppServerError  # noqa: E402
 from test_codex_coalesce import FakeClient, World, T, T2  # noqa: E402
 
 fails = []
@@ -329,6 +329,22 @@ def test_item_read_failure_isolated():
     done(w)
 
 
+def test_phase_before_failure_skips_phase_record():
+    w = world("phase before-read fails: no phase record with an empty before, notification unchanged")
+    w.mail("ada", 1, 10)
+    real = cc._PhaseWatch.before
+    cc._PhaseWatch.before = lambda self: self._rec._guard(lambda: 1 / 0)
+    try:
+        out = run(w)
+    finally:
+        cc._PhaseWatch.before = real
+    phases = [r for r in records(w) if r["event"] == "phase" and r.get("phase_before") is None
+              and r["phase_after"] != cc.NEW]
+    check("queued, held, no phase line without a before, failures counted", out == {T: "queued"}
+          and w.phase() == cc.HELD and not phases and w.diag.failures > 0)
+    done(w)
+
+
 def test_refusal_event_detail_has_no_server_text():
     w = world("refusal event detail: class and code only")
     w.mail("ada", 1, 10)
@@ -354,6 +370,91 @@ def test_suppression_run():
     end = [r for r in records(w) if r["event"] == "suppressed_end"]
     check("end line counts the held rounds", len(end) == 1 and end[0]["count"] == 4)
     done(w)
+
+
+def rounds(w, event="round"):
+    return [r for r in records(w) if r["event"] == event]
+
+
+def test_idle_rounds_suppressed():
+    w = world("idle rounds after the item is gone: no round line each round, one suppressed line")
+    w.mail("ada", 1, 10)
+    run(w)
+    w.server.consume(T)
+    w.read_all("ada")
+    for _ in range(12):
+        run(w)
+    written = len(rounds(w))
+    for _ in range(10):
+        run(w)
+    check("ten more idle rounds add no round line", len(rounds(w)) == written)
+    sup = [r for r in rounds(w, "suppressed") if r["reason"] == "no_mail"]
+    check("one no_mail suppressed line for the idle run", len(sup) == 1)
+    w.mail("ada", 2, 11)
+    run(w)
+    end = rounds(w, "suppressed_end")
+    check("new mail ends the run with its count", end and end[-1]["count"] >= 10)
+    done(w)
+
+
+def test_unknown_and_unreachable_suppressed():
+    w = world("UNKNOWN waiting for resolve: one suppressed line, not a round line each round")
+    w.mail("ada", 1, 10)
+    run(w)
+    w.db.execute("UPDATE codex_threads SET phase=? WHERE thread_id=?", (cc.UNKNOWN, T))
+    w.db.commit()
+    for _ in range(5):
+        run(w)
+    check("one round line at most, one unknown_wait line", len([r for r in rounds(w) if r["outcome"] == "unknown"]) <= 1
+          and len([r for r in rounds(w, "suppressed") if r["reason"] == "unknown_wait"]) == 1)
+    done(w)
+
+    w = world("sender lookup fails every round: one paused line, no round line each round")
+    w.mail("ada", 1, 10)
+    w.sender_fail.add("ada")
+    outs = [run(w) for _ in range(5)]
+    check("outcome paused; one paused line; no round line", all(o[T].startswith("paused") for o in outs)
+          and len([r for r in rounds(w, "suppressed") if r["reason"] == "paused"]) == 1 and not rounds(w))
+    done(w)
+
+    w = world("app-server unreachable every round: one suppressed line with the reason class")
+
+    class Down(FakeClient):
+        def __enter__(self):
+            raise AppServerConnectFailed("no socket")
+    w.mail("ada", 1, 10)
+    outs = [run(w, Down) for _ in range(5)]
+    sup = [r for r in rounds(w, "suppressed") if r["reason"] == "unavailable_connect_failed"]
+    check("outcome stays unavailable; one suppressed line; no round line",
+          all(o[T].startswith("unavailable") for o in outs) and len(sup) == 1 and not rounds(w))
+    done(w)
+
+
+def test_health_errors_visible():
+    from argparse import ArgumentTypeError
+
+    from tabus import admin
+    print("\nhealth store and read failures are visible; negative counts refused")
+    tmp = tempfile.mkdtemp(prefix="codex-diag-")
+    diag = codex_diag.DiagLog(os.path.join(tmp, "d.jsonl"))
+    diag.failures = 1
+    db = sqlite3.connect(os.path.join(tmp, "r.db"))
+    db.close()
+    codex_diag.save_health(db, diag)
+    check("failed health store is counted", diag.failures == 2)
+    db = sqlite3.connect(os.path.join(tmp, "r2.db"))
+    check("no health table yet reads as zero", codex_diag.load_health(db) == (0, None))
+    db.execute("CREATE TABLE codex_diag_health (id INTEGER)")
+    check("unreadable health reads as unknown", codex_diag.load_health(db) == (None, None))
+    db.close()
+    refused = []
+    for text in ("-1", "x", "0", "7"):
+        try:
+            admin._count(text)
+        except ArgumentTypeError:
+            refused.append(text)
+    check("--limit and --events refuse negative and non-numbers", refused == ["-1", "x"])
+    shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_status_and_show():

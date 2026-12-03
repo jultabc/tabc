@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS codex_diag_health (
 
 def save_health(db, diag):
     """Takes the receipt connection and a DiagLog; stores its failure count and last failure time when they
-    changed. Errors are ignored (the round result does not depend on it)."""
+    changed. A failed store is counted in the DiagLog."""
     if getattr(diag, "_saved_failures", 0) == diag.failures:
         return
     try:
@@ -164,16 +164,19 @@ def save_health(db, diag):
         db.execute("INSERT OR REPLACE INTO codex_diag_health (id, failures, last_failure_at) VALUES (1, ?, ?)",
                    (diag.failures, diag.last_failure_at))
         diag._saved_failures = diag.failures
-    except Exception:
-        pass
+    except Exception as e:
+        diag.failed(e)
 
 
 def load_health(db):
-    """Takes the receipt connection; returns (failures, last_failure_at) or (0, None) when nothing was stored."""
+    """Takes the receipt connection; returns (failures, last_failure_at), (0, None) when nothing was stored, or
+    (None, None) when the stored values could not be read."""
     try:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='codex_diag_health'").fetchone() is None:
+            return 0, None
         row = db.execute("SELECT failures, last_failure_at FROM codex_diag_health WHERE id = 1").fetchone()
     except Exception:
-        return 0, None
+        return None, None
     return (row[0], row[1]) if row else (0, None)
 
 
