@@ -430,6 +430,30 @@ def test_unknown_and_unreachable_suppressed():
     done(w)
 
 
+def test_lost_reply_rounds_kept():
+    for method in ("add", "update", "delete"):
+        w = world(f"{method} reply lost after the server took it: call error and round kept, no diag failure")
+        w.mail("ada", 1, 10)
+        if method != "add":
+            run(w)
+            if method == "update":
+                w.mail("ada", 2, 11)
+            else:
+                w.read_all("ada")
+        w.server.lost.add(method)
+        before = len(records(w))
+        out = run(w)
+        new = records(w)[before:]
+        err = [r for r in new if r["event"] == "call" and r.get("call") == method and r["result"] == "error"]
+        rnd = [r for r in new if r["event"] == "round" and r["outcome"] == "unavailable"]
+        check(f"{method}: unavailable, one error call and one round line, failures 0",
+              out[T].startswith("unavailable") and len(err) == 1 and len(rnd) == 1 and w.diag.failures == 0)
+        run(w)
+        check(f"{method}: next round settles with one item at most", len(w.ours()) <= 1
+              and w.server.calls.count("add") == 1)
+        done(w)
+
+
 def test_health_errors_visible():
     from argparse import ArgumentTypeError
 

@@ -549,7 +549,8 @@ class Reconciler:
             records = self._step_records
             steady = word == "held" and all(r["event"] == "call" and r["call"] == "list"
                                              and r["result"] == "ok" for r in records)
-            unreachable = word == "unavailable" and [r["call"] for r in records] == ["connect"]
+            unreachable = (word == "unavailable" and len(records) == 1 and records[0].get("event") == "call"
+                           and records[0].get("call") == "connect" and records[0].get("result") == "error")
             reason = (self._suppress or ("held_waiting" if steady else None)
                       or (f"unavailable_{err['reason_class']}" if unreachable else None))
             if reason:
