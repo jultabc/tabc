@@ -62,14 +62,15 @@ def _states(bcn, ids):
 
 
 def observe_unread(bcn, routes, diag, round_id, last=_LAST_UNREAD):
-    """Takes a read-only bus connection, the codex routes, a DiagLog, a round id and the previous round's unread
-    ids; writes unread_snapshot_changed for each node whose unread set changed and read for each delivery seen
-    in a read state, then stores this round's ids in last."""
+    """Takes a read-only bus connection, the codex routes, a DiagLog, a round id and the previous round's
+    {node: (thread, unread ids)}; writes unread_snapshot_changed for each node whose unread set changed on the
+    same thread and read for each delivery seen in a read state, then stores this round's ids in last. A node
+    whose thread changed starts a new baseline with no records."""
     now_ids = _unread_ids(bcn, set(routes))
     gone = {}
     for node, ids in now_ids.items():
-        before = last.get(node)
-        if before is not None and before != ids:
+        thread, before = last.get(node, (None, None))
+        if thread == routes[node][0] and before != ids:
             diag.write("unread_snapshot_changed", round=round_id, thread=routes[node][0], node=node,
                        unread_before=len(before), unread_after=len(ids),
                        high_before=max(before, default=0), high_after=max(ids, default=0))
@@ -80,7 +81,7 @@ def observe_unread(bcn, routes, diag, round_id, last=_LAST_UNREAD):
             diag.write("read", round=round_id, thread=routes[gone[did]][0], node=gone[did], delivery_id=did,
                        state=states[did], observed_at=time.time())
     last.clear()
-    last.update(now_ids)
+    last.update({node: (routes[node][0], ids) for node, ids in now_ids.items()})
 
 
 def codex_routes(bcn, log):

@@ -161,6 +161,51 @@ def test_read_boundary():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_read_not_moved_to_new_thread():
+    tmp = tempfile.mkdtemp(prefix="codex-diag-")
+    diag = codex_diag.DiagLog(os.path.join(tmp, "d.jsonl"))
+    print("\nroute moves to another thread while a letter is read: no record names the new thread")
+    last = {}
+    con = bus_with([(1, "ada", "ACCEPTED")])
+    codex_round.observe_unread(con, {"ada": (T, True)}, diag, 1, last)
+    con.execute("UPDATE deliveries SET state='READ' WHERE id=1")
+    codex_round.observe_unread(con, {"ada": (T2, True)}, diag, 2, last)
+    check("no read or snapshot record after the thread changed", codex_diag.read_records(diag.path) == [])
+    con.execute("INSERT INTO deliveries VALUES (2, 'ada', 'ACCEPTED')")
+    codex_round.observe_unread(con, {"ada": (T2, True)}, diag, 3, last)
+    con.execute("UPDATE deliveries SET state='READ' WHERE id=2")
+    codex_round.observe_unread(con, {"ada": (T2, True)}, diag, 4, last)
+    reads = [r for r in codex_diag.read_records(diag.path) if r["event"] == "read"]
+    check("later reads on the new thread are recorded there", len(reads) == 1 and reads[0]["delivery_id"] == 2
+          and reads[0]["thread"] == T2)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_since_forms():
+    tmp = tempfile.mkdtemp(prefix="codex-diag-")
+    path = os.path.join(tmp, "d.jsonl")
+    print("\n--since: same-second records kept for every precision; malformed text refused")
+    diag = codex_diag.DiagLog(path)
+    diag.write("call", at=1.25, thread=T, call="list", result="ok")
+    diag.write("call", at=0.5, thread=T, call="list", result="ok")
+    kept = {form: len(codex_diag.read_records(path, since=form)) for form in (
+        "1970-01-01T00:00:01Z", "1970-01-01T00:00:01", "1970-01-01T00:00", "1970-01-01",
+        "1970-01-01T00:00:01.250Z", "1970-01-01T00:00:01.251Z", "1970-01-01T00:00:01.25Z",
+        "1970-01-01T00:00:01.26")}
+    check("same second kept, earlier dropped, millisecond bound exact", kept == {
+        "1970-01-01T00:00:01Z": 1, "1970-01-01T00:00:01": 1, "1970-01-01T00:00": 2, "1970-01-01": 2,
+        "1970-01-01T00:00:01.250Z": 1, "1970-01-01T00:00:01.251Z": 0, "1970-01-01T00:00:01.25Z": 1,
+        "1970-01-01T00:00:01.26": 0})
+    bad = []
+    for form in ("yesterday", "1970-13-01", "1970-01-01 00:00", "1970-01-01T25:00", ""):
+        try:
+            codex_diag.read_records(path, since=form)
+        except ValueError:
+            bad.append(form)
+    check("malformed --since refused", len(bad) == 5)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_rolled_back_not_written():
     w = world("a transaction that rolls back after a phase change: its records are not written")
     w.mail("ada", 1, 10)
@@ -335,6 +380,12 @@ def test_status_and_show():
         except SystemExit:
             refused = True
         check("malformed thread id refused", refused)
+        try:
+            admin.codex_diag_show(Namespace(thread=None, since="yesterday", limit=0))
+            refused = False
+        except SystemExit:
+            refused = True
+        check("malformed --since refused by the command", refused)
     finally:
         os.environ.pop("TABC_HOME", None)
         shutil.rmtree(tmp, ignore_errors=True)

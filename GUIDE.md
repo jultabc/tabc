@@ -160,7 +160,7 @@ through a symbolic link counts as another home.
 
 | Command | What it does |
 |---|---|
-| `tabm codex-diag [--thread T] [--since TIME] [--limit N]` | Prints the diagnostic log, oldest first (last 50 records by default, `--limit 0` for all). `TIME` is a UTC ISO 8601 prefix such as `2026-12-03T01:00` |
+| `tabm codex-diag [--thread T] [--since TIME] [--limit N]` | Prints the diagnostic log, oldest first (last 50 records by default, `--limit 0` for all). `TIME` is a UTC date or date-time such as `2026-12-03T01:00` or `2026-12-03T01:00:05.250Z`; missing parts count as zero and anything else is refused |
 | `tabm codex-status [--events N]` | Lists the diagnostic log health (`failures=`), then the threads this home tracks: state, held item, owner, the last status note, the time of the last refusal (`refused=`) and the latest events (5 by default), such as an item edited outside tabc (`EDITED_OUTSIDE`) |
 | `tabm codex-resolve <thread>` | For a thread in `UNKNOWN`: reads the queue again and keeps the item if the unconfirmed add is there. Without the item it changes nothing |
 | `tabm codex-resolve <thread> --confirm-idle` | As above, but returns the thread to idle when the item is not found. The same mail may then be notified twice |

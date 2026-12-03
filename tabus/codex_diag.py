@@ -5,6 +5,7 @@ DiagLog(path, log).write(event, **fields) appends {"at", "event", ...fields}; it
 
 import json
 import os
+import re
 import time
 from datetime import datetime, timezone
 
@@ -17,11 +18,24 @@ REASON_REFUSED = "refused"
 REASON_DELETED_FALSE = "deleted_false"
 REASON_UNKNOWN = "unknown"
 ISO_FIELDS = ("first_seen_at", "retry_at", "since", "observed_at")
+SINCE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:T(\d{2})(?::(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?)?)?Z?")
 
 
 def utc_iso(epoch):
     """Takes epoch seconds; returns a UTC ISO 8601 string with milliseconds."""
     return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def parse_since(text):
+    """Takes a UTC ISO 8601 date or date-time (to any precision, optional Z); returns it in the record "at"
+    form (YYYY-MM-DDTHH:MM:SS.mmmZ) with missing parts as zero. Raises ValueError for any other text."""
+    m = SINCE_RE.fullmatch(text or "")
+    if m is None:
+        raise ValueError(f"--since must look like 2026-12-03T01:00 or 2026-12-03T01:00:05.250Z, got {text!r}")
+    day, hh, mm, ss, frac = m.groups()
+    stamp = f"{day}T{hh or '00'}:{mm or '00'}:{ss or '00'}.{(frac or '').ljust(3, '0')[:3]}"
+    datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S.%f")
+    return stamp + "Z"
 
 
 def error_fields(exc):
@@ -164,8 +178,10 @@ def load_health(db):
 
 
 def read_records(path, thread=None, since=None):
-    """Takes the log path, an optional thread id and an optional UTC ISO start; returns matching records oldest
-    first from the rotated files and the current file. Unreadable lines are skipped."""
+    """Takes the log path, an optional thread id and an optional UTC ISO start (any form parse_since takes);
+    returns matching records oldest first from the rotated files and the current file. Unreadable lines are
+    skipped."""
+    since = parse_since(since) if since is not None else None
     out = []
     for name in [f"{path}.{n}" for n in range(DIAG_KEEP, 0, -1)] + [path]:
         try:

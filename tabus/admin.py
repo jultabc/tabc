@@ -96,9 +96,9 @@ def codex_diag_show(a):
 
     try:
         thread = canonical_thread(a.thread) if a.thread else None
+        records = codex_diag.read_records(codex_round.diag_path(), thread, a.since)
     except ValueError as e:
         raise SystemExit(f"refused: {e}")
-    records = codex_diag.read_records(codex_round.diag_path(), thread, a.since)
     for r in records[-a.limit:] if a.limit > 0 else records:
         rest = "  ".join(f"{k}={r[k]}" for k in sorted(r) if k not in ("at", "event", "thread"))
         print(f"{r.get('at')}  {r.get('event')}  {r.get('thread', '-')}  {rest}".rstrip())
@@ -172,7 +172,7 @@ def commands():
         (("--events",), dict(type=int, default=CODEX_STATUS_EVENTS, help="latest events shown per thread"))])
     specs["codex-diag"] = (codex_diag_show, "print the codex-queue diagnostic log, oldest first", [
         (("--thread",), dict(default=None, help="only this Codex thread id")),
-        (("--since",), dict(default=None, help="UTC start, ISO 8601 prefix such as 2026-12-03T01:00")),
+        (("--since",), dict(default=None, help="UTC start such as 2026-12-03T01:00 or 2026-12-03T01:00:05.250Z")),
         (("--limit",), dict(type=int, default=CODEX_DIAG_LIMIT, help="last N records; 0 prints all"))])
     specs["codex-resolve"] = (codex_resolve, "re-read the queue for a thread in UNKNOWN", [
         thread, (("--confirm-idle",), dict(action="store_true", help="accept IDLE when the add is not found"))])
