@@ -26,6 +26,7 @@ INTENT_PHASES = (ADD_INTENT, UPDATE_INTENT, DELETE_INTENT)
 FENCE_PHASES = (IDLE, HELD, GONE)
 
 OUT_QUEUED, OUT_UPDATED, OUT_DELETED, OUT_UNKNOWN = "QUEUED", "UPDATED", "DELETED", "UNKNOWN"
+NOTIFIED_OUTCOMES = (OUT_QUEUED, OUT_UPDATED)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS codex_threads (
@@ -123,10 +124,18 @@ def owner_dir(environ=None):
     return os.path.expanduser(env.get("TABC_CODEX_OWNER_DIR") or OWNER_DIR)
 
 
+def owner_path(thread, directory):
+    """Takes a thread id and the owner directory; returns the owner record path for the canonical id.
+
+    Raises ValueError for a thread id that is not a UUID.
+    """
+    return os.path.join(directory, canonical_thread(thread))
+
+
 def owner_of(thread, directory):
     """Takes a thread id and the owner directory; returns the owning TABC home path or None."""
     try:
-        with open(os.path.join(directory, thread), encoding="utf-8") as f:
+        with open(owner_path(thread, directory), encoding="utf-8") as f:
             return f.read().strip() or None
     except FileNotFoundError:
         return None
@@ -152,7 +161,7 @@ def claim_owner(thread, home, directory):
     """Takes a thread id, this home and the owner directory; returns True when this home owns the thread."""
     os.makedirs(directory, mode=0o700, exist_ok=True)
     try:
-        _write_owner(os.path.join(directory, thread), home, replace=False)
+        _write_owner(owner_path(thread, directory), home, replace=False)
     except FileExistsError:
         return owner_of(thread, directory) == home
     return True
@@ -754,8 +763,9 @@ def resolve_unknown(db, thread, client, home, directory, confirm_idle=False):
     """Takes a thread in UNKNOWN, an open client, this home and the owner directory; re-reads the queue and returns HELD, IDLE or UNKNOWN.
 
     IDLE is returned only with confirm_idle, because an unconfirmed add may still be queued.
-    Refuses (ValueError) a thread this home does not own.
+    Refuses (ValueError) a malformed thread id or a thread this home does not own.
     """
+    thread = canonical_thread(thread)
     if owner_of(thread, directory) != home:
         raise ValueError("this home does not own the thread")
     th = Thread(db, thread)
@@ -790,6 +800,7 @@ def release_owner(db, thread, directory, home):
 
     Refuses (ValueError) unless this home owns the thread and the thread is IDLE, checked in one transaction.
     """
+    thread = canonical_thread(thread)
     with tx(db):
         row = Thread(db, thread).row()
         if row is not None and row["phase"] != IDLE:
@@ -797,21 +808,22 @@ def release_owner(db, thread, directory, home):
         owner = owner_of(thread, directory)
         if owner != home:
             raise ValueError(f"owner is {owner or 'nobody'}, not this home")
-        os.unlink(os.path.join(directory, canonical_thread(thread)))
+        os.unlink(owner_path(thread, directory))
 
 
 def take_orphan(thread, directory, home, confirmed=False):
     """Takes a thread, the owner directory, this home and confirmation; makes this home the owner when the old owner home is gone.
 
-    Refuses (ValueError) when the old owner home still exists or confirmation is missing; returns the old owner.
+    Refuses (ValueError) a malformed thread id, an old owner home that still exists, or missing confirmation; returns the old owner.
     """
+    thread = canonical_thread(thread)
     owner = owner_of(thread, directory)
     if owner is None or owner == home:
-        claim_owner(canonical_thread(thread), home, directory)
+        claim_owner(thread, home, directory)
         return owner
     if os.path.exists(owner):
         raise ValueError(f"owner home {owner} exists; release the thread from that home")
     if not confirmed:
         raise ValueError(f"owner home {owner} is gone; items it queued cannot be seen from here. Repeat with confirmation")
-    _write_owner(os.path.join(directory, canonical_thread(thread)), home, replace=True)
+    _write_owner(owner_path(thread, directory), home, replace=True)
     return owner

@@ -16,6 +16,11 @@
 - One notifier home owns each Codex thread; another home skips it.
 - A single 0.2.10 item already queued in a thread is adopted; extra 0.2.10
   items are deleted.
+- Each Codex thread gets at most 30 seconds of app-server time per round. A
+  late reply, a repeated page cursor or a reply of an unexpected shape ends
+  that thread's round; other threads in the round are still handled.
+- Mail already announced by a queued or updated item is not announced again
+  when the node later moves to a terminal route.
 
 ### Added
 

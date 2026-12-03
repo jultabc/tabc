@@ -8,13 +8,16 @@ import json
 import os
 import socket
 import struct
+import time
 
 DEFAULT_SOCKET = os.path.join("~", ".codex", "app-server-control", "app-server-control.sock")
 CLIENT_NAME = "tabc-doorbell"
 CONNECT_TIMEOUT_S = 5.0
 CALL_TIMEOUT_S = 15.0
+SESSION_TIMEOUT_S = 30.0
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 TURN_PAGE_SIZE = 20
+MAX_PAGES = 50
 
 OP_CONT, OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
 
@@ -38,10 +41,18 @@ def socket_path(environ=None):
     return os.path.expanduser(env.get("CODEX_APP_SERVER_SOCKET") or DEFAULT_SOCKET)
 
 
-def _read_exact(sock, n):
-    """Takes a socket and a byte count; returns exactly that many bytes or raises AppServerUnavailable."""
+def _read_exact(sock, n, deadline=None):
+    """Takes a socket, a byte count and an optional monotonic deadline; returns exactly that many bytes.
+
+    Raises AppServerUnavailable when the connection closes or the deadline passes.
+    """
     out = bytearray()
     while len(out) < n:
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise AppServerUnavailable("reply deadline passed")
+            sock.settimeout(left)
         chunk = sock.recv(n - len(out))
         if not chunk:
             raise AppServerUnavailable("connection closed")
@@ -66,52 +77,94 @@ def _send_frame(sock, opcode, payload):
     sock.sendall(bytes(head) + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
 
 
-def _recv_frame(sock):
-    """Takes a socket; returns (fin, opcode, payload) of one server frame."""
-    b0, b1 = _read_exact(sock, 2)
+def _recv_frame(sock, deadline=None):
+    """Takes a socket and an optional monotonic deadline; returns (fin, opcode, payload) of one server frame."""
+    b0, b1 = _read_exact(sock, 2, deadline)
     n = b1 & 0x7F
     if n == 126:
-        n = struct.unpack("!H", _read_exact(sock, 2))[0]
+        n = struct.unpack("!H", _read_exact(sock, 2, deadline))[0]
     elif n == 127:
-        n = struct.unpack("!Q", _read_exact(sock, 8))[0]
+        n = struct.unpack("!Q", _read_exact(sock, 8, deadline))[0]
     if n > MAX_FRAME_BYTES:
         raise AppServerUnavailable("frame too large")
-    mask = _read_exact(sock, 4) if b1 & 0x80 else None
-    payload = _read_exact(sock, n)
+    mask = _read_exact(sock, 4, deadline) if b1 & 0x80 else None
+    payload = _read_exact(sock, n, deadline)
     if mask:
         payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
     return bool(b0 & 0x80), b0 & 0x0F, payload
 
 
+def _obj(value, what):
+    """Takes a reply value and its name; returns it when it is a JSON object, else raises AppServerUnavailable."""
+    if not isinstance(value, dict):
+        raise AppServerUnavailable(f"{what} is not an object")
+    return value
+
+
+def _objs(value, what):
+    """Takes a reply value and its name; returns a list of objects (None is empty), else raises AppServerUnavailable."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise AppServerUnavailable(f"{what} is not a list")
+    return [_obj(v, what) for v in value]
+
+
+def _str(value, what, empty=""):
+    """Takes a reply value and its name; returns it when it is a string (None becomes empty), else raises."""
+    if value is None:
+        return empty
+    if not isinstance(value, str):
+        raise AppServerUnavailable(f"{what} is not a string")
+    return value
+
+
 def queued_item(raw):
-    """Takes one raw queued submission; returns {"id", "client_id", "text"} with its text parts joined."""
-    parts = raw.get("input") or []
-    return {"id": raw.get("id"), "client_id": raw.get("clientUserMessageId") or "",
-            "text": "".join(p.get("text") or "" for p in parts if p.get("type") == "text")}
+    """Takes one raw queued submission; returns {"id", "client_id", "text"} with its text parts joined.
+
+    Raises AppServerUnavailable when the submission does not have the expected shape.
+    """
+    raw = _obj(raw, "queued submission")
+    sid = _str(raw.get("id"), "queued submission id")
+    if not sid:
+        raise AppServerUnavailable("queued submission without id")
+    parts = _objs(raw.get("input"), "queued input")
+    return {"id": sid, "client_id": _str(raw.get("clientUserMessageId"), "client message id"),
+            "text": "".join(_str(p.get("text"), "input text") for p in parts if p.get("type") == "text")}
 
 
 def turn_view(raw):
     """Takes one raw turn; returns {"started_at", "user_messages": [{"client_id", "text"}]}.
 
     A message's text is None unless its input is exactly one text part.
+    Raises AppServerUnavailable when the turn does not have the expected shape.
     """
+    raw = _obj(raw, "turn")
     messages = []
-    for item in raw.get("items") or []:
+    for item in _objs(raw.get("items"), "turn items"):
         if item.get("type") != "userMessage":
             continue
-        content = item.get("content") or []
+        content = _objs(item.get("content"), "message content")
         single = len(content) == 1 and content[0].get("type") == "text"
-        messages.append({"client_id": item.get("clientId") or "",
-                         "text": (content[0].get("text") or "") if single else None})
-    return {"started_at": raw.get("startedAt") or 0, "user_messages": messages}
+        messages.append({"client_id": _str(item.get("clientId"), "message client id"),
+                         "text": _str(content[0].get("text"), "message text") if single else None})
+    started = raw.get("startedAt") or 0
+    if not isinstance(started, (int, float)) or isinstance(started, bool):
+        raise AppServerUnavailable("turn startedAt is not a number")
+    return {"started_at": started, "user_messages": messages}
 
 
 class AppServerClient:
-    """One websocket session with the app-server; call() sends a request and returns its result."""
+    """One websocket session with the app-server, limited to session_timeout seconds from open().
 
-    def __init__(self, path=None, timeout=CALL_TIMEOUT_S):
+    call() sends a request and returns its result.
+    """
+
+    def __init__(self, path=None, timeout=CALL_TIMEOUT_S, session_timeout=SESSION_TIMEOUT_S):
         self.path = path or socket_path()
         self.timeout = timeout
+        self.session_timeout = session_timeout
+        self.session_deadline = None
         self.sock = None
         self.next_id = 0
 
@@ -124,6 +177,7 @@ class AppServerClient:
 
     def open(self):
         """Connects, upgrades to websocket and sends initialize with experimentalApi; raises AppServerUnavailable."""
+        self.session_deadline = time.monotonic() + self.session_timeout
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             sock.settimeout(CONNECT_TIMEOUT_S)
@@ -134,7 +188,12 @@ class AppServerClient:
                 f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
                 "Sec-WebSocket-Version: 13\r\n\r\n").encode())
             head = b""
+            deadline = time.monotonic() + CONNECT_TIMEOUT_S
             while b"\r\n\r\n" not in head:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise AppServerUnavailable("handshake deadline passed")
+                sock.settimeout(left)
                 chunk = sock.recv(4096)
                 if not chunk:
                     raise AppServerUnavailable("handshake closed")
@@ -175,12 +234,12 @@ class AppServerClient:
         except OSError as e:
             raise AppServerUnavailable(f"send failed: {e}") from e
 
-    def _recv_message(self):
-        """Returns the next complete text message as a decoded JSON value; answers pings."""
+    def _recv_message(self, deadline):
+        """Takes a monotonic deadline; returns the next complete text message as a decoded JSON value; answers pings."""
         parts = []
         while True:
             try:
-                fin, op, payload = _recv_frame(self.sock)
+                fin, op, payload = _recv_frame(self.sock, deadline)
             except OSError as e:
                 raise AppServerUnavailable(f"receive failed: {e}") from e
             if op == OP_PING:
@@ -203,12 +262,20 @@ class AppServerClient:
                     raise AppServerUnavailable("reply is not JSON") from e
 
     def call(self, method, params):
-        """Takes a method and params; returns the result object, raises AppServerError or AppServerUnavailable."""
+        """Takes a method and params; returns the result object within self.timeout seconds and the session limit.
+
+        Raises AppServerError for a JSON-RPC error and AppServerUnavailable for no reply in time or a malformed one.
+        """
         self.next_id += 1
         rid = self.next_id
+        deadline = min(time.monotonic() + self.timeout, self.session_deadline)
+        try:
+            self.sock.settimeout(self.timeout)
+        except OSError as e:
+            raise AppServerUnavailable(f"socket unusable: {e}") from e
         self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
         while True:
-            msg = self._recv_message()
+            msg = self._recv_message(deadline)
             if not isinstance(msg, dict) or msg.get("id") != rid:
                 continue
             if "error" in msg:
@@ -218,25 +285,34 @@ class AppServerClient:
                 raise AppServerUnavailable("reply without result")
             return msg["result"]
 
+    def _pages(self, method, params):
+        """Takes a paged list method and its params; yields each page's data objects in order.
+
+        Raises AppServerUnavailable when a cursor repeats or the pages exceed MAX_PAGES.
+        """
+        seen, cursor = set(), None
+        for _ in range(MAX_PAGES):
+            page = dict(params, cursor=cursor) if cursor else params
+            result = _obj(self.call(method, page), f"{method} result")
+            yield from _objs(result.get("data"), f"{method} data")
+            cursor = _str(result.get("nextCursor"), f"{method} cursor", empty=None)
+            if not cursor:
+                return
+            if cursor in seen:
+                raise AppServerUnavailable(f"{method} repeated a cursor")
+            seen.add(cursor)
+        raise AppServerUnavailable(f"{method} exceeded {MAX_PAGES} pages")
+
     def queue_list(self, thread_id):
         """Takes a thread id; returns every queued submission (all pages) as queued_item dicts."""
-        items, cursor = [], None
-        while True:
-            params = {"threadId": thread_id}
-            if cursor:
-                params["cursor"] = cursor
-            result = self.call("thread/queue/list", params)
-            items += [queued_item(r) for r in result.get("data") or []]
-            cursor = result.get("nextCursor")
-            if not cursor:
-                return items
+        return [queued_item(r) for r in self._pages("thread/queue/list", {"threadId": thread_id})]
 
     def queue_add(self, thread_id, client_msg_id, text):
         """Takes a thread id, a client message id and text; returns the new submission id."""
-        result = self.call("thread/queue/add", {
+        result = _obj(self.call("thread/queue/add", {
             "threadId": thread_id, "clientUserMessageId": client_msg_id,
-            "input": [{"type": "text", "text": text}]})
-        return result["queuedSubmission"]["id"]
+            "input": [{"type": "text", "text": text}]}), "queue add result")
+        return queued_item(result.get("queuedSubmission"))["id"]
 
     def queue_update(self, thread_id, submission_id, text):
         """Takes a thread id, a submission id and text; replaces the queued input."""
@@ -246,18 +322,14 @@ class AppServerClient:
 
     def queue_delete(self, thread_id, submission_id):
         """Takes a thread id and a submission id; returns the server's deleted flag."""
-        return bool(self.call("thread/queue/delete", {
-            "threadId": thread_id, "queuedSubmissionId": submission_id}).get("deleted"))
+        result = _obj(self.call("thread/queue/delete", {
+            "threadId": thread_id, "queuedSubmissionId": submission_id}), "queue delete result")
+        deleted = result.get("deleted")
+        if not isinstance(deleted, bool):
+            raise AppServerUnavailable("queue delete result without deleted flag")
+        return deleted
 
     def turns_newest_first(self, thread_id):
         """Takes a thread id; yields turn_view dicts from newest to oldest, one page at a time."""
-        cursor = None
-        while True:
-            params = {"threadId": thread_id, "limit": TURN_PAGE_SIZE, "sortDirection": "desc"}
-            if cursor:
-                params["cursor"] = cursor
-            result = self.call("thread/turns/list", params)
-            yield from (turn_view(t) for t in result.get("data") or [])
-            cursor = result.get("nextCursor")
-            if not cursor:
-                return
+        params = {"threadId": thread_id, "limit": TURN_PAGE_SIZE, "sortDirection": "desc"}
+        yield from (turn_view(t) for t in self._pages("thread/turns/list", params))

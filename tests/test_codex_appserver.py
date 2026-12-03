@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -80,11 +81,14 @@ class Fake:
                     return
                 frames = reply if isinstance(reply, list) else [
                     server_frame(json.dumps(dict(reply, id=msg["id"])).encode())]
-                for f in frames:
-                    conn.sendall(f(msg["id"]) if callable(f) else f)
+                try:
+                    for f in frames:
+                        conn.sendall(f(msg["id"]) if callable(f) else f)
+                except OSError:
+                    return
 
-    def client(self):
-        return ca.AppServerClient(self.path, timeout=5)
+    def client(self, timeout=5, session_timeout=30):
+        return ca.AppServerClient(self.path, timeout=timeout, session_timeout=session_timeout)
 
     def close(self):
         self.sock.close()
@@ -215,11 +219,112 @@ def test_mapping():
     check("mixed input has no text", turn["user_messages"][1]["text"] is None)
 
 
+def raises_unavailable(fn):
+    try:
+        fn()
+    except ca.AppServerUnavailable:
+        return True
+    return False
+
+
+def test_deadline():
+    print("\nnotifications without a reply: the call ends at its deadline")
+
+    def notify(_rid):
+        time.sleep(0.2)
+        return server_frame(json.dumps({"method": "thread/status", "params": {}}).encode())
+
+    def handler(method, params):
+        if method == "initialize":
+            return {"result": {}}
+        return [notify] * 40
+
+    fake = Fake(handler)
+    try:
+        with fake.client(timeout=1) as c:
+            start = time.monotonic()
+            ok = raises_unavailable(lambda: c.queue_list("T"))
+            took = time.monotonic() - start
+        check("call raises AppServerUnavailable", ok)
+        check("call ends near its deadline", took < 2.5)
+    finally:
+        fake.close()
+
+    fake = Fake(lambda m, p: {"result": {}} if m == "initialize" else {"result": {"data": [], "nextCursor": None}})
+    try:
+        with fake.client(timeout=5, session_timeout=0.5) as c:
+            time.sleep(0.6)
+            ok = raises_unavailable(lambda: c.queue_list("T"))
+        check("session limit ends later calls", ok)
+    finally:
+        fake.close()
+
+
+def test_paging_limits():
+    print("\nrepeated cursor and too many pages raise AppServerUnavailable")
+    calls = []
+
+    def same(method, params):
+        if method == "initialize":
+            return {"result": {}}
+        calls.append(method)
+        return {"result": {"data": [{"id": "a"}], "nextCursor": "c1"}}
+
+    fake = Fake(same)
+    try:
+        with fake.client() as c:
+            check("queue list with a repeated cursor", raises_unavailable(lambda: c.queue_list("T")))
+            check("turns with a repeated cursor", raises_unavailable(lambda: list(c.turns_newest_first("T"))))
+        check("each list stops at the second page", len(calls) == 4)
+    finally:
+        fake.close()
+
+    def endless(method, params):
+        if method == "initialize":
+            return {"result": {}}
+        n = int((params.get("cursor") or "c0")[1:]) + 1
+        return {"result": {"data": [], "nextCursor": f"c{n}"}}
+
+    fake = Fake(endless)
+    old = ca.MAX_PAGES
+    ca.MAX_PAGES = 3
+    try:
+        with fake.client() as c:
+            check("pages beyond MAX_PAGES", raises_unavailable(lambda: c.queue_list("T")))
+    finally:
+        ca.MAX_PAGES = old
+        fake.close()
+
+
+def test_reply_shapes():
+    print("\nreplies of the wrong shape raise AppServerUnavailable")
+    replies = {
+        "thread/queue/add": {"result": {"queuedSubmission": None}},
+        "thread/queue/delete": {"result": {}},
+        "thread/queue/list": {"result": {"data": [["not", "an", "object"]], "nextCursor": None}},
+        "thread/turns/list": {"result": {"data": "x", "nextCursor": None}},
+    }
+    fake = Fake(lambda m, p: {"result": {}} if m == "initialize" else replies[m])
+    try:
+        with fake.client() as c:
+            check("add without a submission", raises_unavailable(lambda: c.queue_add("T", "tabc-1", "x")))
+            check("delete without a deleted flag", raises_unavailable(lambda: c.queue_delete("T", "s")))
+            check("list item that is not an object", raises_unavailable(lambda: c.queue_list("T")))
+            check("turn data that is not a list", raises_unavailable(lambda: list(c.turns_newest_first("T"))))
+    finally:
+        fake.close()
+    check("submission id that is not a string", raises_unavailable(lambda: ca.queued_item({"id": 5})))
+    check("turn start that is not a number", raises_unavailable(lambda: ca.turn_view({"startedAt": "x"})))
+
+
 def main():
     test_mapping()
     test_calls()
     test_ping_and_fragments()
     test_failures()
+    test_deadline()
+    test_paging_limits()
+    test_reply_shapes()
     print(f"\n{'FAIL ' + str(len(fails)) if fails else 'PASS'} codex app-server client")
     sys.exit(1 if fails else 0)
 

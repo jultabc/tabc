@@ -609,6 +609,31 @@ def test_owner():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_owner_thread_id_checked():
+    tmp = tempfile.mkdtemp(prefix="coalesce-owner-id-")
+    owners = os.path.join(tmp, "owners")
+    os.makedirs(owners)
+    outside = os.path.join(tmp, "outside")
+    with open(outside, "w", encoding="utf-8") as f:
+        f.write("/not/an/owner\n")
+    db = cc.connect(os.path.join(tmp, "r.db"))
+    print("\nthread ids are checked before they name an owner file")
+    for label, call in (("owner_of", lambda: cc.owner_of("../outside", owners)),
+                        ("claim_owner", lambda: cc.claim_owner("../outside", tmp, owners)),
+                        ("take_orphan", lambda: cc.take_orphan("../outside", owners, tmp, confirmed=True)),
+                        ("release_owner", lambda: cc.release_owner(db, "../outside", owners, tmp)),
+                        ("resolve_unknown", lambda: cc.resolve_unknown(db, "../outside", None, tmp, owners))):
+        try:
+            call()
+            check(f"{label} refuses a path-like id", False)
+        except ValueError as e:
+            check(f"{label} refuses a path-like id", "/not/an/owner" not in str(e))
+    with open(outside, encoding="utf-8") as f:
+        check("file outside the owner folder is unchanged", f.read() == "/not/an/owner\n")
+    db.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_owner_recheck_in_intent():
     w = fresh("owner record changes between claim and intent: no intent written")
     w.mail("ada", 1, 10)

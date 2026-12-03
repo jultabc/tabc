@@ -18,10 +18,12 @@ os.environ["TABC_CODEX_OWNER_DIR"] = os.path.join(TMP, "owners")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from tabus import codex_round, doorbell, doorbell_poll  # noqa: E402
+from tabus import codex_appserver, codex_coalesce, codex_round, doorbell, doorbell_poll  # noqa: E402
 
 fails = []
 T = "01a23873-b3c9-7532-8e63-d1db7bbaf892"
+T2 = "01a23873-b3c9-7532-8e63-d1db7bbaf893"
+T3 = "01a23873-b3c9-7532-8e63-d1db7bbaf894"
 RECEIPTS = os.path.join(TMP, "receipts.db")
 
 
@@ -36,6 +38,7 @@ class Client:
 
     opened = 0
     queue = []
+    malformed_add = set()
 
     def __enter__(self):
         Client.opened += 1
@@ -48,6 +51,8 @@ class Client:
         return [{"id": i["id"], "client_id": i["cid"], "text": i["text"]} for i in Client.queue]
 
     def queue_add(self, thread, cid, text):
+        if thread in Client.malformed_add:
+            return codex_appserver.queued_item({"unexpected": True})["id"]
         Client.queue.append({"id": f"s{len(Client.queue)}", "cid": cid, "text": text})
         return Client.queue[-1]["id"]
 
@@ -161,6 +166,36 @@ def test_ring_records():
     check("ledger lives in the temp folder", doorbell_poll.LEDGER_DB.startswith(TMP))
 
 
+def test_updated_counts_as_rung():
+    print("\nan UPDATED item raises the rung mark, so a later terminal route does not ring the same mail")
+    Client.queue.clear()
+    bus([("ada", "codex-queue", T, 1, None)], [(10, "m10", "ada")])
+    run()
+    bus([("ada", "codex-queue", T, 1, None)], [(10, "m10", "ada"), (11, "m11", "ada")])
+    out = run()[1]
+    with sqlite3.connect(os.environ["DOORBELL_LEDGER"]) as led:
+        high = doorbell_poll.last_rung_high(led, "ada", "LIVE")
+    check("second letter updates the item", out == {T: "updated"})
+    check("rung mark is the updated high", high == 11)
+    check("notified outcomes come from one place",
+          set(codex_coalesce.NOTIFIED_OUTCOMES) <= set(doorbell_poll.SUPPRESSING)
+          and "QUEUED" not in open(os.path.join(ROOT, "tabus", "doorbell_poll.py"), encoding="utf-8").read())
+
+
+def test_malformed_reply_keeps_round():
+    print("\na malformed add reply on one thread: the next thread is still handled in the same round")
+    Client.queue.clear()
+    Client.malformed_add = {T2}
+    bus([("cid", "codex-queue", T2, 1, None), ("dee", "codex-queue", T3, 1, None)],
+        [(20, "m20", "cid"), (21, "m21", "dee")])
+    try:
+        out = run()[1]
+    finally:
+        Client.malformed_add = set()
+    check("first thread reports unavailable", out.get(T2, "").startswith("unavailable"))
+    check("second thread queued in the same round", out.get(T3) == "queued")
+
+
 def test_adapter_name_one_place():
     print("\nthe codex-queue adapter name is spelled in one module")
     pkg = os.path.join(ROOT, "tabus")
@@ -172,7 +207,8 @@ def test_adapter_name_one_place():
 def main():
     try:
         for name in ("test_adapter_name_one_place", "test_routes_and_add", "test_idle_opens_nothing", "test_snoozed_and_shadow",
-                     "test_ring_records", "test_routes_unreadable"):
+                     "test_ring_records", "test_updated_counts_as_rung", "test_malformed_reply_keeps_round",
+                     "test_routes_unreadable"):
             globals()[name]()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)

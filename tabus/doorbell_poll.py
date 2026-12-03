@@ -42,6 +42,7 @@ from zoneinfo import ZoneInfo
 #   import finds its sibling without touching the interpreter's search path.
 from . import paths
 from .bus import UNREAD_STATES, parse_instant
+from .codex_coalesce import NOTIFIED_OUTCOMES
 
 TABC_DB = os.environ.get("TABC_DB", paths.state("tabus.db"))
 LEDGER_DB = os.environ.get(
@@ -61,7 +62,7 @@ LEDGER_DB = os.environ.get(
 #   The legacy entry covers rings that went out through the old path. Those did
 #   ring, so they suppress. It has its own name so it can be counted; when it
 #   reaches zero, that path can be deleted.
-SUPPRESSING = ("SUCCESS", "SUCCESS_LEGACY", "SHADOW_ONLY", "TEXT_ONLY", "QUEUED")
+SUPPRESSING = ("SUCCESS", "SUCCESS_LEGACY", "SHADOW_ONLY", "TEXT_ONLY") + NOTIFIED_OUTCOMES
 UNKNOWN_RETRY_SECONDS = 30
 _unknown_attempts = {}
 

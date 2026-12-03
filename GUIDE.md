@@ -153,8 +153,10 @@ copied thread ID or another conversation's route.
 
 Each Codex thread has one owner: the tabc home (`TABC_HOME`) whose notifier
 handled the thread first, whether or not it queued anything. Another home's
-notifier skips that thread. The owner records are files under `~/.local/state/tabc/codex-thread-owners`
-(`TABC_CODEX_OWNER_DIR` changes the path).
+notifier skips that thread. The owner records are files under
+`~/.local/state/tabc/codex-thread-owners` (`TABC_CODEX_OWNER_DIR` changes the
+path). A record holds the home path as written; the same folder reached
+through a symbolic link counts as another home.
 
 | Command | What it does |
 |---|---|
@@ -167,6 +169,12 @@ notifier skips that thread. The owner records are files under `~/.local/state/ta
 A thread in `UNKNOWN` queues nothing until it is resolved. `codex-resolve`
 refuses other states. A thread in `GONE` needs no command: newer mail queues a
 new item, and it returns to idle once nothing is unread.
+
+Each thread gets at most 30 seconds of app-server time per round, and one call
+waits at most 15 seconds for its reply. A reply that does not arrive in time,
+repeats a page cursor or has an unexpected shape ends that thread's round as
+unavailable; the other threads in the round are still handled, and the thread
+is tried again next round.
 
 ### Sessions without a terminal: `tabc wait`
 
