@@ -21,6 +21,12 @@ OWNER_DIR = os.path.join("~", ".local", "state", "tabc", "codex-thread-owners")
 TAG_PREFIX = "[tabc "
 CLIENT_ID_PREFIX = "tabc-"
 REFUSAL_RETRY_S = 600
+RESUME_HELD_S = 180
+RESUME_SWITCH = "TABC_CODEX_RESUME"
+RESUME_SWITCH_OFF = "0"
+RESUME_TRY, RESUME_OK, RESUME_REFUSED, RESUME_ERROR = "RESUME_TRY", "RESUME_OK", "RESUME_REFUSED", "RESUME_ERROR"
+ACTIVE_WRITER_CODE = -32600
+ACTIVE_WRITER_TEXT = "active writer"
 DELETE_REFUSAL_KEY = "delete"
 
 NEW, IDLE, ADD_INTENT, HELD = "NEW", "IDLE", "ADD_INTENT", "HELD"
@@ -328,6 +334,12 @@ class Thread:
         self.db.execute("INSERT INTO codex_thread_events (thread_id, kind, detail, at) VALUES (?, ?, ?, ?)",
                         (self.id, kind, detail, time.time()))
 
+    def has_event(self, kind, detail):
+        """Takes an event kind and detail; returns True when this thread's event log holds that exact event."""
+        return self.db.execute(
+            "SELECT 1 FROM codex_thread_events WHERE thread_id=? AND kind=? AND detail=? LIMIT 1",
+            (self.id, kind, detail)).fetchone() is not None
+
     def note_once(self, kind, detail=""):
         """Takes an event kind and detail; logs it unless the same kind was already noted for this phase."""
         row = self.row()
@@ -354,6 +366,11 @@ def tx(db, on_end=None):
             if on_end:
                 on_end(exc_type is None)
     return _Tx()
+
+
+def _active_writer(exc):
+    """Takes an AppServerError; returns True when it is the server's refusal for a thread another client writes."""
+    return exc.code == ACTIVE_WRITER_CODE and ACTIVE_WRITER_TEXT in str(exc.message or "")
 
 
 def _item_fields(row):
@@ -400,6 +417,10 @@ class _Observed:
     def queue_delete(self, thread, sid):
         """Takes a thread and submission id; returns the client's queue_delete result."""
         return self._run("delete", self._client.queue_delete, thread, sid)
+
+    def thread_resume(self, thread):
+        """Takes a thread; returns the client's thread_resume result."""
+        return self._run("resume", self._client.thread_resume, thread)
 
     def turns_newest_first(self, thread):
         """Takes a thread; yields the client's turns, adding one call record when the reading stops."""
@@ -720,10 +741,39 @@ class Reconciler:
                 if self._held_back(th, self._refusal_key(want)):
                     return self._hold()
                 return self._update(th, want, client)
+            self._resume_once(th, client)
             return "held"
         if phase == GONE:
             return self._gone_round(th, want, client)
         return phase.lower()
+
+    def _resume_once(self, th, client):
+        """Takes a HELD thread whose item this round's list still shows and the round's client; once per item,
+        after RESUME_HELD_S of holding, logs and commits RESUME_TRY, calls thread/resume and logs the result."""
+        if os.environ.get(RESUME_SWITCH) == RESUME_SWITCH_OFF:
+            return
+        row = th.row()
+        seq, added = row["held_item_seq"], row["held_added_at"]
+        if seq is None or added is None or time.time() - added < RESUME_HELD_S:
+            return
+        detail = f"item_seq={seq}"
+        with self._tx():
+            self._owned(th)
+            if th.has_event(RESUME_TRY, detail):
+                return
+            th.event(RESUME_TRY, detail)
+        try:
+            client.thread_resume(th.id)
+            kind, err = RESUME_OK, None
+        except AppServerError as e:
+            kind, err = (RESUME_REFUSED if _active_writer(e) else RESUME_ERROR), error_fields(e)
+        except AppServerUnavailable as e:
+            kind, err = RESUME_ERROR, error_fields(e)
+        try:
+            with self._tx():
+                th.event(kind, detail if err is None else f"{detail} {error_summary(err)}")
+        except sqlite3.Error as e:
+            self.diag.failed(e)
 
     def _add(self, th, want, client):
         with self._tx():

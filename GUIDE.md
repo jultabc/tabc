@@ -141,6 +141,16 @@ Registration alone does not deliver. A queued notification also needs:
 
 From 0.2.11 the notifier no longer runs a `codex` executable.
 
+A conversation the Codex app has not loaded does not start a turn from its
+queue. When a notification stays queued for 180 seconds or more, the notifier
+calls `thread/resume` with `excludeTurns` on that conversation once for that
+notification. The call and its result are written to the thread event log
+(`RESUME_TRY`, then `RESUME_OK`, `RESUME_REFUSED` or `RESUME_ERROR`); the try is
+written before the call, so a restart does not call again for the same
+notification. A conversation another client holds refuses the call with an
+active-writer error, which changes nothing. Set `TABC_CODEX_RESUME=0` to turn
+the call off.
+
 | Command | Queue route captured | Queue route not captured |
 |---|---|---|
 | `--kind codex --auto-enter on` | Codex queue route | A terminal route verified by this command, if any. Otherwise refused (exit 2): registration is not sent and existing routes are unchanged |

@@ -349,6 +349,10 @@ class AppServerClient:
             "threadId": thread_id, "queuedSubmissionId": submission_id,
             "input": [{"type": "text", "text": text}]})
 
+    def thread_resume(self, thread_id):
+        """Takes a thread id; asks the server to load that thread without its past turns (excludeTurns)."""
+        _obj(self.call("thread/resume", {"threadId": thread_id, "excludeTurns": True}), "thread resume result")
+
     def queue_delete(self, thread_id, submission_id):
         """Takes a thread id and a submission id; returns the server's deleted flag."""
         result = _obj(self.call("thread/queue/delete", {
