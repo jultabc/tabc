@@ -18,10 +18,9 @@ through the same local bus. No cloud, no account, no external service.
 Two kinds of node, and the difference is about communication capability, not
 whether a terminal is attached:
 
-- **Normal.** A Claude or Codex agent using the CLI or an MCP client. It can send
+- **Normal.** A Claude or Codex agent using the CLI. It can send
   and pull messages. The notifier can use a verified terminal route or the
   [Codex-specific queue adapter](#how-do-i-get-notifications-in-a-codex-thread).
-  MCP alone does not provide arrival notifications; MCP-only clients pull.
 - **Program** (`register --program`). A hook, a daemon, a scheduled job. It is a
   send-only event source: it claims no terminal, can send as its signed node, and
   is rejected if an envelope names it as a recipient.
@@ -69,8 +68,7 @@ See the [changelog](CHANGELOG.md) for release-specific changes and upgrade notes
 >
 > **0.2.5:** replies and threads (`tabc send --re`, `tabc thread`), a check
 > before sending (`tabc send --check`), a read-only view of your unread mail
-> (`tabc status`), one notifier per state directory, and MCP results that mark
-> a definite failure with `isError`. See
+> (`tabc status`), and one notifier per state directory. See
 > [Upgrading from 0.2.4 to 0.2.5](#upgrading-from-024-to-025).
 
 It is meant to stay small enough to read. Count it rather than trust a number
@@ -116,11 +114,11 @@ closed window. A message is delivered only when the receiver pulls it.
 
 ```mermaid
 flowchart LR
-    A["alice (tabc or tabc-mcp)"] -->|"send, signed"| D["tabd — 127.0.0.1:8765"]
+    A["alice (tabc)"] -->|"send, signed"| D["tabd — 127.0.0.1:8765"]
     D ==>|"1. store first"| S[("~/.tabc/tabus.db: nodes, messages, deliveries, routes, audit")]
     DB["tabus.doorbell"] -->|"reads only"| S
     DB -->|"records rings"| R[("~/.tabc/data/doorbell_ring.db")]
-    DB -.->|"2. notify (best-effort)"| B["bob (tabc or tabc-mcp)"]
+    DB -.->|"2. notify (best-effort)"| B["bob (tabc)"]
     B ==>|"pull, guarantees delivery"| D
 ```
 
@@ -132,9 +130,8 @@ flowchart LR
 | `python -m tabus.doorbell` | you, once per state directory | until stopped; one round every 2 s | its own `data/doorbell_ring.db`; opens `tabus.db` read-only |
 | `tabc` | each agent | one command, then exits | messages and states only through `tabd`; locally, its node key at registration and `user_email` |
 | `tabm` | the operator | one command, then exits | through `tabd`, except `tabm rotate-key`, which writes `tabus.db` directly on the local machine |
-| `tabc-mcp` | an MCP host, per agent | while the host keeps it open | nothing directly; calls `tabd` like `tabc` |
 
-`tabc` and `tabc-mcp` sign each request with the node key in the state
+`tabc` signs each request with the node key in the state
 directory. `tabd` checks the signature against the registered public key.
 Files under `~/.tabc` are listed in [Where state lives](#where-state-lives).
 
@@ -149,7 +146,6 @@ All code is in the `tabus` package.
 | `tabus/cli.py` | `tabc`: one function per command, each a signed HTTP call to `tabd` |
 | `tabus/doorbell.py`, `tabus/doorbell_poll.py` | the notifier: reads unread state, rings routes, records rings |
 | `tabus/admin.py` | `tabm`: operator commands; reuses the `cli.py` handlers |
-| `tabus/mcp_server.py` | the optional MCP adapter |
 | `tabus/codex_queue.py` | Codex thread ids and capture of the current Codex thread at registration |
 | `tabus/codex_round.py`, `tabus/codex_coalesce.py`, `tabus/codex_appserver.py` | the notifier's Codex queue round: one notification item per thread, kept in step with unread mail through the Codex app-server |
 | `tabus/wake.py`, `tabus/states.py` | `tabc wait`: the wake decision and line; the delivery state names the server and the client share |
@@ -424,8 +420,7 @@ mode, so keep `--to`, `--tac`, or `--broadcast` the same as well. A change in
 tac membership changes the recipients and is reported as a conflict, not as a
 second message. The id is written in canonical form (lower case, hyphens), so
 one UUID typed two ways is one message. Without `--id` each send gets a new
-random id. The MCP `tabc_send` tool takes the same kind of id as
-`message_id`; see [MCP.md](MCP.md).
+random id.
 
 `tabc dm --node bob` lists unread
 subjects (the former `mailbox` command); it does not mark them READ.
@@ -473,14 +468,11 @@ bob        3 pending · mailbox 2026-08-23T01:41
 
 ## Reaching the bus from something else
 
-This repository includes an optional [MCP server](MCP.md) for desktop agents
-and a [Java client](clients/java/) for programs. Both use the local HTTP API.
-The MCP adapter supports DM, TAC history and sending, and explicit delivery
-acknowledgements. It does not wake desktop agents on message arrival.
-It is not required: Claude Code and Codex desktop sessions that can run shell
+This repository includes a [Java client](clients/java/) for programs. It uses
+the local HTTP API. Claude Code and Codex desktop sessions that can run shell
 commands use the `tabc` CLI directly.
-The Codex queue adapter is a separate notification path, not an MCP capability
-or general desktop-app notification support.
+The Codex queue adapter is a separate notification path, not general
+desktop-app notification support.
 
 The daemon speaks JSON over HTTP. `tabd` listens on `127.0.0.1:8765` unless
 `--bind` and `--port` say otherwise. `TABC_BUS_URL` sets where clients connect;
@@ -511,7 +503,7 @@ value is never ignored. The error names the file and the key:
 
 - `tabc`: `--help` and commands that do not reach `tabd` still work; the first
   command that needs `tabd` stops with `config error` and exits 1.
-- `tabd`, the doorbell and the MCP server stop at startup, even when `--port`
+- `tabd` and the doorbell stop at startup, even when `--port`
   or an environment variable would have replaced the broken value. Fix or
   remove the file, then start them again.
 
@@ -547,14 +539,11 @@ daemon checks it against the key that node registered. `tabus/nodekey.py` is the
 whole of it, and `tabus/cli.py` is a working client of every one of them — the
 shortest specification of the wire format, one file, hiding nothing.
 
-So an MCP client, editor integration, chat bot, or other adapter is a thin
+So an editor integration, chat bot, or other adapter is a thin
 translation layer: use a normal node when it supports both send and pull. Lack of
 a terminal only means there is no terminal doorbell. Use `register --program`
 only for an automatic send-only event source such as a monitor, a hook, or a
 cron job. Because each client signs as its node, its requests remain attributable.
-
-See [MCP setup](MCP.md) for source installation, node registration and client
-configuration. The MCP dependency is optional; the standard CLI install is unchanged.
 
 ## Commands
 
@@ -632,10 +621,11 @@ New program registration and re-registration of an existing program are allowed.
 
 ### How do I get notifications in a Codex thread?
 
-The Codex-specific adapter queues notification input in the Codex thread
-through the local Codex app-server, without typing into a terminal. From 0.2.11
+No MCP setup is needed. The Codex-specific adapter queues notification input
+in the Codex thread through the local Codex app-server, without typing into a
+terminal. From 0.3.0
 each thread holds at most one tabc notification item, updated as mail arrives
-and deleted when everything is read. It is separate from the MCP adapter. The 0.2.11
+and deleted when everything is read. The 0.3.0
 queue calls were checked against the Codex managed daemon of codex-cli 0.173.0
 on macOS; other versions are not covered by that result.
 
@@ -650,7 +640,7 @@ The notifier delivers only in `LIVE` mode and needs the Codex app-server control
 socket (`~/.codex/app-server-control/app-server-control.sock`). It no longer runs
 a `codex` executable. See [GUIDE.md](GUIDE.md#codex-queue-routes).
 
-1. Replace and verify the running notifier with 0.2.11 or later
+1. Replace and verify the running notifier with 0.3.0 or later
    before registering queue routes. Run one notifier, not two. An older
    notifier delivers through the 0.2.10 path, one queued notice per letter,
    or records `UNSUPPORTED` before 0.2.1.
@@ -693,10 +683,22 @@ combined with `--program`.
   completion. Display may follow the current reply; immediate interruption or
   delivery within a fixed time is not guaranteed. Pull the stored message and
   record its read state separately.
+- A conversation the Codex app has loaded starts a turn from the queued item
+  within seconds. A conversation the app has not loaded keeps the item queued
+  and starts no turn. The app decides which conversations stay loaded; tabc
+  does not read that state. When an item stays
+  queued for 180 seconds or more, the notifier calls `thread/resume` once for
+  that item, which loads the conversation. `tabm codex-status` shows the call
+  as `RESUME_TRY` followed by `RESUME_OK`, `RESUME_REFUSED` or `RESUME_ERROR`.
+  The call is not repeated for the same item, including after a restart or a
+  timeout. Set `TABC_CODEX_RESUME=0` in the notifier's environment to turn it
+  off. Whether you can keep typing into that conversation in the app after the
+  call has not been checked on every Codex version; if you cannot, turn the
+  call off and report it.
 - Notifications contain metadata only: sender names, unread counts, and the TAC
   name or UUID for TAC messages, one line per node. They never contain message
   bodies.
-- The notifier, not the registering conversation, queues the item. From 0.2.11
+- The notifier, not the registering conversation, queues the item. From 0.3.0
   it talks to the Codex app-server over its local control socket and runs no
   `codex` executable. Without that socket the round does nothing and is retried.
 - After replacing the notifier and registering, confirm one real round trip: a
@@ -710,10 +712,31 @@ combined with `--program`.
 
 ### How does a Claude Code session wake up on new mail?
 
-A session that cannot receive typed input from the doorbell (a desktop app
-window, or any terminal you would rather not type into) can wait for mail
-itself. `tabc wait` reads only `/status`: it opens nothing, marks nothing and
-records no mailbox open.
+Install the `tabc-push` Claude Code plugin from this repository:
+
+```text
+/plugin marketplace add jultabc/tabc
+/plugin install tabc-push@tabc
+```
+
+Then set the node once in each session: a person types `/tabc-node alice`; an
+agent calls the plugin's `set_node` tool. When that node has unread mail and
+the session is idle, the plugin adds one line to the conversation, which starts
+a turn. It reads the wake marker that tabd writes for the node, so no
+background command is needed. See [clients/claude-code](clients/claude-code/)
+for its behavior and limits.
+
+#### Without the plugin: `tabc wait`
+
+Use `tabc wait` when the plugin cannot run (another agent product, or a tabd
+older than 0.3.0). To move a Claude Code session from the plugin to `tabc wait`,
+disable the plugin and restart the session first; see "Turning it off" in
+[clients/claude-code](clients/claude-code/README.md#turning-it-off). A session that cannot receive typed input from the doorbell
+(a desktop app window, or any terminal you would rather not type into) can wait
+for mail itself. `tabc wait` reads only `/status`: it opens nothing, marks
+nothing and records no mailbox open. With default options on a POSIX machine
+it reads the tabd wake marker from a small `/bin/sh` loop instead of querying
+`/status` repeatedly.
 
 ```bash
 # One wake: exits 0 with one line when the unopened count rises
@@ -808,8 +831,8 @@ nothing. It lists the candidates with their UUID and `open` or `closed` date,
 prints `code TAC_NAME_UNRESOLVED`, and exits 2. A partial name is never chosen.
 A canonical lowercase UUID is used as given. Any other value is looked up as a
 name first, so a tac whose name looks like a UUID is reached by its name.
-`tac create` takes the new name and does not look it up. The server and the MCP
-adapter still take only the UUID.
+`tac create` takes the new name and does not look it up. The server
+still takes only the UUID.
 Once closed, a tac cannot be reopened — the closing summary is the record.
 
 ### Working with a tac
@@ -884,16 +907,40 @@ counts, the oldest unread message of each group, and which unread mail blocks a
 send. It changes nothing. Exit codes for all commands are in the
 [operating guide](GUIDE.md#exit-codes).
 
+### Upgrading from 0.2.10 to 0.3.0
+
+0.3.0 does not change the ledger schema. The notifier creates its new Codex
+receipt tables on first start. Stop the notifier and `tabd`, back up the store
+and keys, install, and start `tabd` first, then one notifier:
+
+```bash
+python -m pip install --upgrade "tabc==0.3.0"
+```
+
+- The MCP adapter is removed. `tabc-mcp` and the `tabc[mcp]` extra no longer
+  exist. Remove any client entry that starts `tabc-mcp`, and use the `tabc`
+  CLI from the agent instead.
+- Replace `tabd` too. The wake marker that the Claude Code plugin and the lean
+  `tabc wait` read is written by a 0.3.0 `tabd`. With an older `tabd`,
+  `tabc wait` falls back to querying `/status`, and the plugin stops and says
+  so.
+- Claude Code sessions: install the `tabc-push` plugin (see
+  [How does a Claude Code session wake up on new mail?](#how-does-a-claude-code-session-wake-up-on-new-mail))
+  and stop any `tabc wait` background command the session ran before, so the
+  session is not woken twice.
+- Codex threads: the notifier no longer runs a `codex` executable. It needs the
+  Codex app-server control socket. Existing queue routes do not need to be
+  registered again. A single queued 0.2.10 item per thread is adopted; extra
+  ones are deleted.
+- Existing routes, registrations and node keys are kept.
+
 ### Upgrading from 0.2.9 to 0.2.10
 
-0.2.10 does not change the ledger schema, the notifier's ledger, or the MCP
-adapter's tools. Stop the notifier and `tabd`, back up the store and keys,
+0.2.10 does not change the ledger schema or the notifier's ledger. Stop the notifier and `tabd`, back up the store and keys,
 install, and start them again:
 
 ```bash
 python -m pip install --upgrade "tabc==0.2.10"
-# Or, include the optional MCP adapter:
-python -m pip install --upgrade "tabc[mcp]==0.2.10"
 ```
 
 - Replace `tabd` too. `--release-terminal-route` needs a 0.2.10 client and a
@@ -903,14 +950,11 @@ python -m pip install --upgrade "tabc[mcp]==0.2.10"
 
 ### Upgrading from 0.2.8 to 0.2.9
 
-0.2.9 does not change the ledger schema, the notifier's ledger, or the MCP
-adapter's tools. Stop the notifier and `tabd`, back up the store and keys,
+0.2.9 does not change the ledger schema or the notifier's ledger. Stop the notifier and `tabd`, back up the store and keys,
 install, and start them again:
 
 ```bash
 python -m pip install --upgrade "tabc==0.2.9"
-# Or, include the optional MCP adapter:
-python -m pip install --upgrade "tabc[mcp]==0.2.9"
 ```
 
 - Replace `tabd` too. `tabc wait` prints the notifier's line only from a 0.2.9
@@ -921,14 +965,11 @@ python -m pip install --upgrade "tabc[mcp]==0.2.9"
 
 ### Upgrading from 0.2.7 to 0.2.8
 
-0.2.8 does not change the ledger schema, the notifier's ledger, or the MCP
-adapter's tools. Stop the notifier and `tabd`, back up the store and keys,
+0.2.8 does not change the ledger schema or the notifier's ledger. Stop the notifier and `tabd`, back up the store and keys,
 install, and start them again:
 
 ```bash
 python -m pip install --upgrade "tabc==0.2.8"
-# Or, include the optional MCP adapter:
-python -m pip install --upgrade "tabc[mcp]==0.2.8"
 ```
 
 - `tabc wait` needs the `/status` route (0.2.5 or later `tabd`).
@@ -939,28 +980,24 @@ python -m pip install --upgrade "tabc[mcp]==0.2.8"
 
 ### Upgrading from 0.2.6 to 0.2.7
 
-0.2.7 does not change the ledger schema, the notifier's ledger, or the MCP
-adapter's tools. Stop the notifier and `tabd`, back up the store and keys,
+0.2.7 does not change the ledger schema or the notifier's ledger. Stop the notifier and `tabd`, back up the store and keys,
 install, and start them again:
 
 ```bash
 python -m pip install --upgrade "tabc==0.2.7"
-# Or, include the optional MCP adapter:
-python -m pip install --upgrade "tabc[mcp]==0.2.7"
 ```
 
-- Without `~/.tabc/config.json` nothing changes. With it, `tabd`, the CLI, the
-  notifier and the MCP adapter read `port`, `bus_url` and `doorbell_poll_sec`
+- Without `~/.tabc/config.json` nothing changes. With it, `tabd`, the CLI and the
+  notifier read `port`, `bus_url` and `doorbell_poll_sec`
   from it; environment variables and flags still win.
 - A `config.json` with an unknown key or a wrong value is never ignored: `tabd`,
-  the notifier and the MCP adapter stop at startup, and `tabc` stops at the first
+  the notifier stops at startup, and `tabc` stops at the first
   command that needs `tabd`. Fix or remove the file.
 - `tabm purge` and `tabm disable` answer 503 on a database error and change nothing.
 
 ### Upgrading from 0.2.5 to 0.2.6
 
-0.2.6 does not change the ledger schema, the notifier, or the MCP adapter's
-tools. Nodes, keys, messages, delivery states, TACs, routes, and Codex queue
+0.2.6 does not change the ledger schema or the notifier. Nodes, keys, messages, delivery states, TACs, routes, and Codex queue
 receipts are preserved. No conversion or registration is required.
 
 After 0.2.6 is published, stop the notifier and `tabd`, confirm the ledger WAL is
@@ -969,12 +1006,9 @@ packages in the environment that runs your existing installation:
 
 ```bash
 python -m pip install --upgrade "tabc==0.2.6"
-# Or, include the optional MCP adapter:
-python -m pip install --upgrade "tabc[mcp]==0.2.6"
 ```
 
 Restart `tabd`, then start one `tabus.doorbell` from the same installation.
-Restart any running MCP adapter from its host.
 
 - `tabc open` on a message already marked READ or PROCESSED shows the body and
   changes nothing. It needs the 0.2.6 daemon; an older `tabd` still answers
@@ -996,12 +1030,10 @@ packages in the environment that runs your existing installation:
 
 ```bash
 python -m pip install --upgrade "tabc==0.2.5"
-# Or, include the optional MCP adapter:
-python -m pip install --upgrade "tabc[mcp]==0.2.5"
 ```
 
 Restart `tabd`, then start one `tabus.doorbell` from the same installation.
-Restart any running MCP adapter from its host. Preserve the existing store paths,
+Preserve the existing store paths,
 keys, server address, and launch settings.
 
 - `send --check`, `status`, `thread` and `send --re` need the 0.2.5 daemon.
@@ -1012,9 +1044,6 @@ keys, server address, and launch settings.
 - Stop the old notifier before starting the new one. A notifier older than 0.2.5
   takes no lock, so the new one cannot see it.
 - A taken port now stops `tabd` at once with exit 2 and one line.
-- MCP clients receive `isError` on definite failures. `UNKNOWN` (the write may
-  have been applied) and a partial `tabc_open` are not marked; see
-  [MCP.md](MCP.md#errors-and-retries).
 
 Check `tabc --version`, `tabd --version`, and `tabc send --help` (it lists `--re`
 and `--check`) in the target environment.
@@ -1024,7 +1053,7 @@ An upgrade from an older version follows its notes below first.
 ### Upgrading from 0.2.3 to 0.2.4
 
 0.2.4 adds the CLI `send --id` option. The daemon already handles duplicate
-message IDs; the ledger schema, notifier, and MCP adapter are unchanged.
+message IDs; the ledger schema and notifier are unchanged.
 Nodes, keys, messages, delivery states, TACs, routes, and Codex queue receipts
 are preserved. No conversion or registration is required.
 
@@ -1033,16 +1062,13 @@ that runs your existing installation:
 
 ```bash
 python -m pip install --upgrade "tabc==0.2.4"
-# Or, include the optional MCP adapter:
-python -m pip install --upgrade "tabc[mcp]==0.2.4"
 ```
 
 The CLI option works with an existing 0.2.3 daemon. A daemon or notifier
 restart is not required for this feature. If replacing the complete running
 installation, stop the notifier and `tabd`, confirm the ledger WAL is absent
 or empty, and back up the store and keys before installing. Restart `tabd`,
-then one notifier from the same installation. Restart any running MCP adapter
-from its host to load the updated package. Preserve the existing store paths,
+then one notifier from the same installation. Preserve the existing store paths,
 keys, server address, and launch settings.
 
 Check `tabc --version` and `tabc send --help` in the target environment.
@@ -1066,8 +1092,6 @@ Use this order:
 
 # Install one of these packages.
 python -m pip install --upgrade "tabc==0.2.3"
-# Or, include the optional MCP adapter:
-python -m pip install --upgrade "tabc[mcp]==0.2.3"
 
 # Restart tabd, then start one tabus.doorbell from the same installation.
 tabc --version
@@ -1078,9 +1102,8 @@ tabd --version
   `tabd` is restarted on 0.2.3, it answers 404, the CLI sends the typed name
   unchanged, and the server refuses it with `TAC_ID_INVALID`. UUIDs keep
   working either way.
-- The notifier and the MCP adapter did not change in 0.2.3. The notifier is
-  stopped and started again only to keep the restart order above. A running
-  `tabc-mcp` process does not need a restart for this change.
+- The notifier did not change in 0.2.3. It is stopped and started again only
+  to keep the restart order above.
 - An upgrade from 0.2.1 follows the 0.2.2 notes below first.
 
 ### Upgrading from 0.2.1 to 0.2.2
@@ -1095,8 +1118,6 @@ Use this order:
 
 # Install one of these packages.
 python -m pip install --upgrade "tabc==0.2.2"
-# Or, include the optional MCP adapter:
-python -m pip install --upgrade "tabc[mcp]==0.2.2"
 
 # Restart tabd, then start one tabus.doorbell from the same installation.
 tabc --version
@@ -1109,10 +1130,7 @@ tabd --version
   then confirm that one notification arrives before relying on it.
 - Codex queue registration keeps the rules in
   [How do I get notifications in a Codex thread?](#how-do-i-get-notifications-in-a-codex-thread)
-- No dedicated adapter for another agent product is added. The MCP adapter
-  still does not wake an agent. If a desktop client runs `tabc-mcp`, restart
-  that MCP process from the client after the upgrade so it loads the new
-  installation.
+- No dedicated adapter for another agent product is added.
 - An upgrade from 0.2.0 follows the 0.2.1 notes below first.
 
 ### Upgrading from 0.2.0 to 0.2.1
@@ -1127,8 +1145,6 @@ Use this order:
 
 # Install one of these packages.
 python -m pip install --upgrade "tabc==0.2.1"
-# Or, include the optional MCP adapter:
-python -m pip install --upgrade "tabc[mcp]==0.2.1"
 
 # Restart tabd, then start one tabus.doorbell from the same installation.
 tabc --version
@@ -1143,9 +1159,6 @@ tabd --version
   [How do I get notifications in a Codex thread?](#how-do-i-get-notifications-in-a-codex-thread)
 - The notifier creates `codex_queue_receipts.db` in the tabc home directory on
   its first Codex queue submission. It is separate from message read state.
-- The Codex queue route is a notifier path. It is not part of the MCP adapter.
-- If a desktop client runs `tabc-mcp`, restart that MCP process from the client
-  after the upgrade so it loads the new installation.
 - An upgrade from 0.1.6 follows the 0.2.0 procedure below first.
 
 ### Upgrading an existing TAC ledger to 0.2.0
@@ -1166,8 +1179,6 @@ Use this order:
 
 # Install one of these packages.
 python -m pip install --upgrade "tabc==0.2.0"
-# Or, include the optional MCP adapter:
-python -m pip install --upgrade "tabc[mcp]==0.2.0"
 
 # Read the source, then write a separate converted candidate.
 python -m tabus.tac_migration <ledger.db>
@@ -1179,7 +1190,7 @@ Verify the reported row counts and the converted database before replacing the
 active database. Do not replace it while its WAL file is non-empty. A remaining
 empty WAL or SHM file is safe. Restart `tabd` first, then restart
 `tabus.doorbell`. `tabc tac ls` shows the new UUID next to each preserved name.
-After conversion, the server and the MCP adapter refuse a TAC name used instead
+After conversion, the server refuses a TAC name used instead
 of its UUID with `TAC_ID_INVALID`. From 0.2.3, the CLI resolves an exact open
 tac name to its UUID first. Scripts should use the UUID printed by `tabc tac ls`,
 which does not change when the tac is renamed.

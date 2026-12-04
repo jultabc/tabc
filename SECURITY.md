@@ -189,9 +189,9 @@ not provide one-time nonce enforcement inside that window.
   or UUID for TAC messages; if no usable sender is found or the lookup fails,
   they deliver nothing.
   They never deliver a body. This includes the Codex queue adapter. It
-  submits that text as input to an agent conversation. Before 0.2.11 the
+  submits that text as input to an agent conversation. Before 0.3.0 the
   text travelled as a command-line argument that local process tools could
-  read; from 0.2.11 it goes over the local Codex app-server socket.
+  read; from 0.3.0 it goes over the local Codex app-server socket.
 
 ---
 

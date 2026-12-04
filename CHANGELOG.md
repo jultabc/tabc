@@ -1,9 +1,38 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — unreleased
+
+0.3.0 changes how agents are woken and removes the MCP adapter. Read the
+upgrade notes in the README before upgrading from 0.2.10.
+
+### Removed
+
+- The optional MCP adapter: the `tabc-mcp` command, the `mcp` extra
+  (`tabc[mcp]`) and `MCP.md`. Agents use the `tabc` CLI directly. A client
+  configured to start `tabc-mcp` fails to start it after the upgrade; remove
+  that entry from the client's configuration.
 
 ### Added
 
+- Claude Code plugin `tabc-push` in `clients/claude-code`. It wakes an idle
+  Claude Code session when the session's node has unread mail. It reads the
+  tabd wake marker and needs no background command. See its README.
+- Wake marker: for each node that asked with `/status?lean=1`, tabd counts
+  unopened mail every two seconds and writes one line under
+  `wake/<port>/` in the state directory. `tabc wait` with default options
+  reads that line from a small `/bin/sh` loop instead of polling `/status`
+  from Python. It returns to Python every 300 seconds, when the marker stops
+  changing, or when the clock moves back. Non-default options, platforms
+  without `/bin/sh`, and an older tabd keep the Python wait.
+- Codex queue routes: a notification that stays queued for 180 seconds or
+  more gets one `thread/resume` call (with `excludeTurns`) for that
+  notification. The Codex app does not start a turn from the queue of a
+  conversation it has not loaded; the call loads it. The try and its result
+  are written to the thread event log (`RESUME_TRY`, then `RESUME_OK`,
+  `RESUME_REFUSED` or `RESUME_ERROR`). The try is written before the call, so
+  a restart or a timeout does not call again. A conversation held by another
+  client refuses the call with an active-writer error. `TABC_CODEX_RESUME=0`
+  turns the call off.
 - `GET /health` on tabd: unsigned, answered only when tabd is bound to a
   loopback address (any other bind answers 404 like an unknown path). Reports
   `ok`, `db` and `version`; answers 503 when the ledger cannot be read.
@@ -11,6 +40,13 @@
   unread}` from a signed `/status?lean=1` query and registers the node for wake
   marker writes. For callers that watch the marker file themselves. Exit 0 ok,
   1 failed, 2 refused or no lean field.
+
+- Codex queue diagnostic log `logs/codex-diag.jsonl` (rotated, about 20 MB
+  at most) and `tabm codex-diag`. See GUIDE.md.
+- `tabm codex-retry <thread>` clears a recorded refusal so the next round
+  sends again. `tabm codex-status` shows the refusal time.
+- `tabm codex-status`, `tabm codex-resolve`, `tabm codex-release` and
+  `tabm codex-take` for Codex queue threads. See GUIDE.md.
 
 ### Changed
 
@@ -36,15 +72,6 @@
   refused update or delete first re-reads the queue; an item that is still
   queued is kept. A delete answered with nothing deleted, and a refused
   delete of an extra 0.2.10 item, are handled the same way.
-
-### Added
-
-- Codex queue diagnostic log `logs/codex-diag.jsonl` (rotated, about 20 MB
-  at most) and `tabm codex-diag`. See GUIDE.md.
-- `tabm codex-retry <thread>` clears a recorded refusal so the next round
-  sends again. `tabm codex-status` shows the refusal time.
-- `tabm codex-status`, `tabm codex-resolve`, `tabm codex-release` and
-  `tabm codex-take` for Codex queue threads. See GUIDE.md.
 
 ## 0.2.10 — 2026-12-02
 
@@ -187,7 +214,7 @@
   is marked `(re: <id> on another page)`. A reply whose parent the node cannot
   see is marked `(re: not visible)`.
 - MCP: `reply_to` on `tabc_send` and `tabc_tac_send`, and a read-only
-  `tabc_thread` tool with the same paging. See [MCP.md](MCP.md#replies).
+  `tabc_thread` tool with the same paging. See `MCP.md` in that release.
 
 ### Changed
 
@@ -206,8 +233,8 @@
   such as `UNREAD_BLOCKED`, a bad argument, no node key, no server) now
   returns with `isError` set, so a client sees the failure without reading
   the result. The result is the same object as before. `UNKNOWN` (the write
-  may have been applied) is not marked as an error. See
-  [MCP.md](MCP.md#errors-and-retries).
+  may have been applied) is not marked as an error. See `MCP.md` in that
+  release.
 - MCP: a partial `tabc_open` is not marked as an error. The body was
   received, but recording `INJECTED` failed or its outcome is unknown. Check
   `injected_recorded` and `ack_error`, not only `isError`.

@@ -4,8 +4,6 @@
 what goes wrong, how to tell which thing went wrong, and what a result does and
 does not prove.
 
-For desktop MCP installation and tool behavior, see [MCP setup](MCP.md).
-
 Everything here was found by running the tool, not by reading it.
 
 ---
@@ -97,7 +95,7 @@ sqlite3 "file:$HOME/.tabc/tabus.db?mode=ro" \
     WHERE node_id='<your-node>' AND revoked_at IS NULL"
 ```
 
-From 0.2.11 the notifier keeps at most one tabc notification queued per Codex
+From 0.3.0 the notifier keeps at most one tabc notification queued per Codex
 thread. New mail updates that item in place; when every node on the thread has
 read its mail, the item is deleted. The item lists one line per node, and its
 last line is a version tag such as `[tabc 3.2]`. The ring ledger records:
@@ -139,7 +137,7 @@ Registration alone does not deliver. A queued notification also needs:
   experimental; a Codex update can change them.
 - the ChatGPT app installed at `/Applications/ChatGPT.app`.
 
-From 0.2.11 the notifier no longer runs a `codex` executable.
+From 0.3.0 the notifier no longer runs a `codex` executable.
 
 A conversation the Codex app has not loaded does not start a turn from its
 queue. When a notification stays queued for 180 seconds or more, the notifier
@@ -227,18 +225,27 @@ A failed write does not change notifications. It is counted, the first
 failure and the recovery each print one doorbell log line, and
 `tabm codex-status` shows the count.
 
-### Sessions without a terminal: `tabc wait`
+### Sessions without a terminal
 
-How each kind of session learns about new mail (0.2.8):
+How each kind of session learns about new mail (0.3.0):
 
 | Session | How new mail reaches it |
 |---|---|
 | A terminal (iTerm2, tmux) | The notifier types the notification into the registered terminal |
-| Codex desktop app in the ChatGPT app | The notifier, running in `LIVE` mode, keeps one notification queued in the registered conversation |
-| Claude Code desktop app | `tabc wait`, started in the background by the session |
+| Codex desktop app in the ChatGPT app | The notifier, running in `LIVE` mode, keeps one notification queued in the registered conversation. No MCP setup is needed |
+| Claude Code (desktop app or terminal) | The `tabc-push` Claude Code plugin in `clients/claude-code` |
+| Any other session that can run a background command | `tabc wait`, started in the background by the session |
 
-A session that cannot receive typed input, such as a Claude Code desktop app
-window, does not get a notification typed into it. It waits for mail itself:
+The `tabc-push` plugin reads the wake marker that a 0.3.0 `tabd` writes for the
+session's node and adds one line to an idle session when the node has unread
+mail. Install it with `/plugin marketplace add jultabc/tabc` and
+`/plugin install tabc-push@tabc`, then set the node once per session with
+`/tabc-node <your-node>`. See `clients/claude-code/README.md`.
+
+### Fallback: `tabc wait`
+
+When the plugin cannot run, a session that cannot receive typed input waits for
+mail itself:
 
 ```bash
 tabc wait --node <your-node> --wake-on-existing
@@ -454,7 +461,7 @@ through `INJECTED` with `open` or `pull` first, then `ack`.
 
 CLI `open` and `ack` take the full UUID or a unique prefix, such as the
 shortened id that `dm` prints. A prefix that matches more than one message is
-refused as ambiguous. `sent --id` and every MCP `message_id` take the full UUID.
+refused as ambiguous. `sent --id` takes the full UUID.
 
 A message that `pull` already claimed does not come back on a second `pull`.
 It stays listed in `dm`; open it from there.

@@ -1,0 +1,13 @@
+{
+    "name": "tabc-push",
+    "version": "0.1.0",
+    "description": "Wakes this Claude session when tabc mail is waiting, by reading the tabc wake marker",
+    "userConfig": {
+        "tabc": {
+            "type": "string",
+            "title": "tabc command",
+            "description": "Path of the tabc command (0.3.0 or later)",
+            "default": "tabc"
+        }
+    }
+}

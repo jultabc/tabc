@@ -1,0 +1,11 @@
+{
+    "name": "tabc",
+    "owner": { "name": "codegg" },
+    "plugins": [
+        {
+            "name": "tabc-push",
+            "source": "./clients/claude-code",
+            "description": "Wakes a Claude Code session when its tabc node has unread mail."
+        }
+    ]
+}
