@@ -13,12 +13,12 @@ from contextlib import closing
 from . import codex_coalesce as cc
 from . import codex_diag, doorbell_poll, paths
 from .bus import UNREAD_STATES
+from .states import SETTLED_STATES
 from .codex_appserver import AppServerClient
 from .codex_queue import CODEX_QUEUE_ADAPTER, thread_id as canonical_thread
 from .ring import ring_text
 
 RECEIPT_DB_NAME = "codex_queue_receipts.db"
-READ_STATES = ("READ", "PROCESSED")
 ID_BATCH = 500
 _DIAGS = {}
 _ROUNDS = itertools.count(1)
@@ -77,7 +77,7 @@ def observe_unread(bcn, routes, diag, round_id, last=_LAST_UNREAD):
             gone.update({d: node for d in before - ids})
     states = _states(bcn, gone) if gone else {}
     for did in sorted(gone):
-        if states.get(did) in READ_STATES:
+        if states.get(did) in SETTLED_STATES:
             diag.write("read", round=round_id, thread=routes[gone[did]][0], node=gone[did], delivery_id=did,
                        state=states[did], observed_at=time.time())
     last.clear()

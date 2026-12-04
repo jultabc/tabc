@@ -100,18 +100,15 @@ def _kst():
 #   🔴 Only success suppresses a re-ring. Everything else comes back next round —
 #      counting a failure as a ring buries every message beneath it, which is
 #      exactly what happened once.
-DELIVER_SUCCESS = "SUCCESS"  # exactly one destination found, written, returned
-DELIVER_FAILED = "FAILED"  # two or more destinations: ambiguous, so inject nowhere
-DELIVER_UNKNOWN = "UNKNOWN"  # the adapter or the lookup failed: did it act? unknown
-DELIVER_TEXT_ONLY = "TEXT_ONLY"  # text written, Enter failed; do not type it again
-DELIVER_STALE = "STALE"  # no unread metadata remains; inject nothing
-DELIVER_NOT_MINE = "NOT_MINE"  # no routing row: another machine owns it; pull covers this
-DELIVER_GONE = "GONE"  # the row exists but the destination does not: the tab closed
-DELIVER_COALESCED = "COALESCED"  # codex-queue route: the reconcile round owns it; inject nothing here
-DELIVER_UNSUPPORTED = (
-    "UNSUPPORTED"  # unknown adapter. Folding this into NOT_MINE turns a typo into
-    # a silent non-delivery
-)
+DELIVER_SUCCESS = doorbell_poll.OUT_SUCCESS
+DELIVER_FAILED = doorbell_poll.OUT_FAILED
+DELIVER_UNKNOWN = doorbell_poll.OUT_UNKNOWN
+DELIVER_TEXT_ONLY = doorbell_poll.OUT_TEXT_ONLY
+DELIVER_STALE = doorbell_poll.OUT_STALE
+DELIVER_NOT_MINE = doorbell_poll.OUT_NOT_MINE
+DELIVER_GONE = doorbell_poll.OUT_GONE
+DELIVER_COALESCED = doorbell_poll.OUT_COALESCED
+DELIVER_UNSUPPORTED = doorbell_poll.OUT_UNSUPPORTED
 
 
 def route_for(node_id):
@@ -465,8 +462,8 @@ def _codex_round(mode, last):
 def main():
     global _lock_fd
     interval = doorbell_poll.poll_interval()
-    mode = os.environ.get("DOORBELL_MODE", "SHADOW").strip().upper()
-    if mode not in ("SHADOW", "LIVE"):
+    mode = os.environ.get("DOORBELL_MODE", doorbell_poll.MODE_SHADOW).strip().upper()
+    if mode not in (doorbell_poll.MODE_SHADOW, doorbell_poll.MODE_LIVE):
         print(f"  {_kst()} [doorbell] unknown mode: {mode} (SHADOW or LIVE) — not started", flush=True)
         sys.exit(EXIT_BAD_MODE)
     # 🔴 The lock comes before anything is read, rung or recorded.
@@ -502,9 +499,9 @@ def main():
                 #    which rings through the mute. The flag says whether any of this
                 #    recipient's unread is one. Ordinary TAC messages respect
                 #    SHADOW mode just like direct messages.
-                if mode == "SHADOW" and not d.get("has_broadcast"):
+                if mode == doorbell_poll.MODE_SHADOW and not d.get("has_broadcast"):
                     if doorbell_poll.record_ring(
-                        rcpt, d["high_id"], d["unread"], "SHADOW", "SHADOW_ONLY"
+                        rcpt, d["high_id"], d["unread"], doorbell_poll.MODE_SHADOW, doorbell_poll.OUT_SHADOW_ONLY
                     ):
                         print(
                             f"  {_kst()} [doorbell-SHADOW] would ring {rcpt}"
@@ -522,7 +519,7 @@ def main():
                 # 🔴 Print only what was newly recorded. Non-suppressing outcomes
                 #   become candidates again every poll, so guarding the ledger while
                 #   leaving the print unguarded repeats one line at 309KB an hour.
-                tag = "SHADOW-BC" if mode == "SHADOW" else "LIVE"
+                tag = "SHADOW-BC" if mode == doorbell_poll.MODE_SHADOW else doorbell_poll.MODE_LIVE
                 if doorbell_poll.record_ring(
                     rcpt, d["high_id"], d["unread"], mode, result
                 ):

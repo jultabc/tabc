@@ -62,7 +62,21 @@ LEDGER_DB = os.environ.get(
 #   The legacy entry covers rings that went out through the old path. Those did
 #   ring, so they suppress. It has its own name so it can be counted; when it
 #   reaches zero, that path can be deleted.
-SUPPRESSING = ("SUCCESS", "SUCCESS_LEGACY", "SHADOW_ONLY", "TEXT_ONLY") + NOTIFIED_OUTCOMES
+# Every outcome name written to rings.outcome by the doorbell. doorbell.py takes its DELIVER_* names from these.
+OUT_SUCCESS = "SUCCESS"  # exactly one destination found, written, returned
+OUT_SUCCESS_LEGACY = "SUCCESS_LEGACY"  # rung through the old path
+OUT_SHADOW_ONLY = "SHADOW_ONLY"  # observation mode: recorded, nothing injected
+OUT_FAILED = "FAILED"  # two or more destinations: ambiguous, so inject nowhere
+OUT_UNKNOWN = "UNKNOWN"  # the adapter or the lookup failed: did it act? unknown
+OUT_TEXT_ONLY = "TEXT_ONLY"  # text written, Enter failed; do not type it again
+OUT_STALE = "STALE"  # no unread metadata remains; inject nothing
+OUT_NOT_MINE = "NOT_MINE"  # no routing row: another machine owns it; pull covers this
+OUT_GONE = "GONE"  # the row exists but the destination does not: the tab closed
+OUT_COALESCED = "COALESCED"  # codex-queue route: the reconcile round owns it; inject nothing here
+OUT_UNSUPPORTED = "UNSUPPORTED"  # unknown adapter: nothing injected, not counted as NOT_MINE
+# Doorbell modes: SHADOW records would-be rings without injecting; LIVE injects.
+MODE_SHADOW, MODE_LIVE = "SHADOW", "LIVE"
+SUPPRESSING = (OUT_SUCCESS, OUT_SUCCESS_LEGACY, OUT_SHADOW_ONLY, OUT_TEXT_ONLY) + NOTIFIED_OUTCOMES
 UNKNOWN_RETRY_SECONDS = 30
 _unknown_attempts = {}
 
@@ -245,7 +259,7 @@ def _write_round(led, mode, status, recipients, unread, would_ring, err=None):
     )
 
 
-def decide(mode="SHADOW"):
+def decide(mode=MODE_SHADOW):
     """One round: record observations, and return only what should ring.
 
     🔴 Observations and rings are written separately.
@@ -336,7 +350,7 @@ def record_ring(recipient, high_id, unread, mode, outcome):
        the log by 309KB an hour.
        One fact, one row, one line.
     """
-    if outcome == "UNKNOWN":
+    if outcome == OUT_UNKNOWN:
         _unknown_attempts[(recipient, mode)] = time.monotonic()
     else:
         _unknown_attempts.pop((recipient, mode), None)
@@ -372,9 +386,9 @@ def main():
     print(f"[doorbell] ledger={os.path.abspath(LEDGER_DB)} interval={interval}s", flush=True)
     while True:
         try:
-            for d in decide("SHADOW"):
+            for d in decide(MODE_SHADOW):
                 record_ring(
-                    d["recipient"], d["high_id"], d["unread"], "SHADOW", "SHADOW_ONLY"
+                    d["recipient"], d["high_id"], d["unread"], MODE_SHADOW, OUT_SHADOW_ONLY
                 )
                 print(
                     f"  [doorbell] SHADOW would-ring {d['recipient']}"

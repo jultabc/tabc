@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from . import nodekey, paths
 from .reply_link import THREAD_PAGE_MAX
+from .states import INJECTED, OPENED_STATES, READ, SETTLED_STATES
 
 NODE = os.environ.get("TABC_NODE", "").strip()
 BASE = paths.bus_url().rstrip("/")  # TABC_BUS_URL, config.json, default; a broken config.json stops startup
@@ -172,14 +173,14 @@ def tabc_open(message_id: str) -> dict[str, Any]:
     if opened.get("ok") is not True or opened.get("quarantined"):
         return opened
     before = opened.get("state")
-    if before in ("INJECTED", "READ", "PROCESSED"):
+    if before in OPENED_STATES:
         return opened  # Never downgrade an existing state.
     ack = _request("POST", "/ack", {"node": NODE, "message_id": opened["id"],
-                                    "state": "INJECTED"})
+                                    "state": INJECTED})
     opened["state_before"] = before
     opened["injected_recorded"] = ack.get("ok") is True
     if opened["injected_recorded"]:
-        opened["state"] = "INJECTED"
+        opened["state"] = INJECTED
     else:
         opened["ok"] = False
         opened["ack_error"] = ack
@@ -187,10 +188,10 @@ def tabc_open(message_id: str) -> dict[str, Any]:
     return opened
 
 
-def tabc_ack(message_id: str, state: str = "READ") -> dict[str, Any]:
+def tabc_ack(message_id: str, state: str = READ) -> dict[str, Any]:
     """Record READ, or PROCESSED after READ. PROCESSED does not prove correctness."""
     state = state.strip().upper()
-    if state not in ("READ", "PROCESSED"):
+    if state not in SETTLED_STATES:
         raise ValueError("state must be READ or PROCESSED")
     return _request("POST", "/ack", {"node": NODE, "message_id": _id(message_id),
                                     "state": state})

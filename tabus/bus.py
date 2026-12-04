@@ -880,16 +880,23 @@ def migrate(con):
 #   fold INJECTED into fetching and unread mail pours out on every call
 # So they stay separate: listing, taking what is new, and reopening one on purpose.
 
-from .states import UNOPENED_STATES, UNREAD_STATES  # noqa: E402
+from .states import (  # noqa: E402
+    INJECTED,
+    PROCESSED,
+    READ,
+    SETTLED_STATES,
+    UNOPENED_STATES,
+    UNREAD_STATES,
+)
 
 # 🔴 One source for the transition table, shared by the CLI and the HTTP paths.
 # INJECTED comes only from CLAIMED, READ only from INJECTED, PROCESSED only from
 # READ. DEAD is reachable only through the poison rule in claim_new, never by an
 # acknowledgement.
 ALLOWED_DELIVERY_TRANSITIONS = {
-    "INJECTED": ("CLAIMED",),
-    "READ": ("INJECTED",),
-    "PROCESSED": ("READ",),
+    INJECTED: ("CLAIMED",),
+    READ: (INJECTED,),
+    PROCESSED: (READ,),
 }
 
 
@@ -1070,9 +1077,6 @@ def claim_new(con, node, limit=10, priority=None, lease_sec=None, claimed_by=Non
     return out, quarantined, lost_claim
 
 
-SETTLED_STATES = ("READ", "PROCESSED")
-
-
 def open_settled(con, node, message_id):
     """Show a message this node already marked READ or PROCESSED. Changes nothing.
 
@@ -1172,7 +1176,7 @@ def reopen_unread(
             r = dict(r)
             r["state"] = "CLAIMED"
         rr = dict(r)
-        rr["reopened"] = rr["state"] == "INJECTED"
+        rr["reopened"] = rr["state"] == INJECTED
         out.append(rr)
         if len(out) >= limit:
             break
@@ -2504,7 +2508,7 @@ def bus_ack(con, node_id, message_id, state):
         return True, "idempotent — already in that state"
     if cur_state not in allowed[state]:
         return False, f"cannot move from {cur_state} to {state}"
-    col = {"INJECTED": "injected_at", "READ": "read_at", "PROCESSED": "processed_at"}[
+    col = {INJECTED: "injected_at", READ: "read_at", PROCESSED: "processed_at"}[
         state
     ]
     con.execute(

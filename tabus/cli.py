@@ -36,6 +36,7 @@ import os
 import stat
 
 from . import paths, reply_link, route_capture, wake, wake_marker
+from .states import INJECTED, OPENED_STATES, READ, SETTLED_STATES
 import sys
 import threading
 import time
@@ -665,7 +666,7 @@ def _status_lines(r):
     bs = r.get("by_state") or {}
     bk = r.get("by_kind") or {}
     unopened = wake.unopened(bs)
-    opened = bs.get("INJECTED", 0)
+    opened = bs.get(INJECTED, 0)
     lines = [
         f"inbox {r.get('node')} as of {r.get('checked_at')}",
         f"  unread {r.get('unread', 0)}: not opened {unopened} · opened, not marked READ {opened}",
@@ -1041,7 +1042,7 @@ def _print_titles(msgs):
         return 0
     print(f"[{len(msgs)}] (ids shortened — a prefix is enough for --id)")
     for i, m in enumerate(msgs, 1):
-        tag = "↺" if m.get("state") == "INJECTED" else "●"
+        tag = "↺" if m.get("state") == INJECTED else "●"
         print(
             f"  {i}. [{m['priority']}] {m['subject']} "
             f"(from {m['from']}, {tag}) id={m['id'][:ID_PREFIX_LEN]}"
@@ -1076,7 +1077,7 @@ def fn_pull(a):
             c_i, r_i = call(
                 "POST",
                 "/ack",
-                {"node": a.node, "message_id": m["id"], "state": "INJECTED"},
+                {"node": a.node, "message_id": m["id"], "state": INJECTED},
                 node=a.node,
             )
             if c_i != 200 or not r_i.get("ok"):
@@ -1164,9 +1165,9 @@ def fn_open(a):
     print("-" * 60)
     print(r.get("body") or "(no body)")
     print("=" * 60)
-    if r.get("state") == "INJECTED":
+    if r.get("state") == INJECTED:
         print("(reopened — not marked read)")
-    if r.get("state") in ("READ", "PROCESSED"):
+    if r.get("state") in SETTLED_STATES:
         # Already read: shown again, state unchanged. Nothing to acknowledge.
         print(f"(already {r['state'].lower()} — state unchanged)")
         return
@@ -1179,7 +1180,7 @@ def fn_open(a):
     call(
         "POST",
         "/ack",
-        {"node": a.node, "message_id": opened_id, "state": "INJECTED"},
+        {"node": a.node, "message_id": opened_id, "state": INJECTED},
         node=a.node,
     )
 
@@ -1241,7 +1242,7 @@ def fn_read(a):
             # A quarantined message answers 409 with its reason; it is not opened.
             print(f"  ⚠ {mid[:18]}… could not open ({orr.get('error') or orr})")
             continue
-        if orr.get("state") in ("READ", "PROCESSED"):
+        if orr.get("state") in SETTLED_STATES:
             # Marked read elsewhere after the listing above. Already read: skip it.
             print(f"  {mid[:18]}… already marked read elsewhere — skipped")
             continue
@@ -1265,13 +1266,13 @@ def fn_read(a):
             call(
                 "POST",
                 MAPPING["ack"],
-                {"node": a.node, "message_id": opened_id, "state": "INJECTED"},
+                {"node": a.node, "message_id": opened_id, "state": INJECTED},
                 node=a.node,
             )
         ac, ar = call(
             "POST",
             MAPPING["ack"],
-            {"node": a.node, "message_id": opened_id, "state": "READ"},
+            {"node": a.node, "message_id": opened_id, "state": READ},
             node=a.node,
         )
         if ac == 200 and ar.get("ok"):
@@ -1892,7 +1893,7 @@ COMMANDS = {
             (("--id",), dict(required=True)),
             (
                 ("--state",),
-                dict(required=True, choices=["INJECTED", "READ", "PROCESSED"]),
+                dict(required=True, choices=list(OPENED_STATES)),
             ),
         ],
     ),
