@@ -28,7 +28,6 @@ OUTCOME_OWNER = "doorbell_poll.py"
 # file -> (texts, reason): the same text naming something other than a doorbell ledger outcome.
 OTHER_MEANINGS = {
     "codex_coalesce.py": ({"GONE", "UNKNOWN"}, "Codex queue item and call outcomes, owned there"),
-    "mcp_server.py": ({"UNKNOWN"}, "MCP error code for a request whose result is not known"),
 }
 
 fails = []

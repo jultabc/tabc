@@ -33,8 +33,7 @@ venv/
 .idea/
 .vscode/
 
-# Editable installs leave this behind. Contributors use the core install first,
-# then `pip install -e '.[mcp]'` for the optional adapter test.
+# Editable installs leave this behind.
 *.egg-info/
 
 # Build output. `python -m build` writes both, and committing a wheel would leave

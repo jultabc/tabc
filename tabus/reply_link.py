@@ -21,8 +21,8 @@ candidate, and never a line in its thread view.
    log and never returns.
 
 🔴 The target is checked for shape before any lookup: 8 to 36 characters of
-   0-9, a-f and "-", the characters a message id has (the CLI and the MCP adapter
-   store canonical lowercase UUIDs). Upper-case hex is folded to lower case
+   0-9, a-f and "-", the characters a message id has (the CLI
+   stores canonical lowercase UUIDs). Upper-case hex is folded to lower case
    first, and prefix matching is case-sensitive, so there is one rule. Anything
    else is REPLY_TARGET_INVALID and the target is not repeated back, so a refusal
    or a log line never carries text the caller chose beyond an id's characters.
