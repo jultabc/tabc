@@ -910,22 +910,23 @@ the path:
 command -v tabc
 ```
 
-For the virtual environment in the next question, the path is the output of
-`echo "$HOME/tabc-venv/bin/tabc"`.
+For the virtual environment in the next question, run `command -v tabc` after
+adding its `bin` folder to `PATH`.
 
 ### How do I install tabc without Homebrew?
 
-pipx is one way. A virtual environment works with any Python 3.9 or later:
+pipx is one way. A virtual environment works with any Python 3.9 or later.
+Create it in a folder that will stay, here `tabc-venv` in the current folder:
 
 ```bash
-python3 -m venv ~/tabc-venv
-~/tabc-venv/bin/pip install tabc
-~/tabc-venv/bin/tabc --version
+python3 -m venv tabc-venv
+tabc-venv/bin/pip install tabc
+tabc-venv/bin/tabc --version
 ```
 
-Add `~/tabc-venv/bin` to `PATH`, or call tabc by its full path. If the Claude
-Code plugin cannot find tabc, put the output of `echo "$HOME/tabc-venv/bin/tabc"`
-in its `tabc command` setting (see the question above).
+Add the full path of `tabc-venv/bin` to `PATH`, or call tabc by its full path.
+If the Claude Code plugin cannot find tabc, put the full path of
+`tabc-venv/bin/tabc` in its `tabc command` setting (see the question above).
 
 ### A command ends with "HTTP 401"
 
