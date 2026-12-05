@@ -36,6 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import paths, reply_link
 from . import nodekey  # base58 signature decoding, for verifying /send
+from . import health, wake, wake_marker
 from .send_refusal import declared_length, request_length_refusal
 from . import bus as tabus  # the store; kept under its old name so call sites read the same
 from .ring import ring_text
@@ -64,7 +65,7 @@ BODY_READ_SEC = 30
 #    reads this line as the proof that the process it spawned holds the port: the same
 #    sentence written out in two places would drift the first time one of them changed.
 READY_LINE = ("[tabd] http://{bind}:{port} listening. "
-              "Every request is authenticated by node-key signature.")
+              "Every request except GET /health is authenticated by node-key signature.")
 
 
 def stamp_mailbox_open(con, node: str) -> None:
@@ -76,6 +77,29 @@ def stamp_mailbox_open(con, node: str) -> None:
         (node,),
     )
     con.commit()
+
+
+def status_answer(con, node):
+    """Takes a connection and a node; returns the /status answer: unread counts, the wake line and the check time."""
+    st = tabus.bus_inbox_status(con, node)
+    senders = tabus.bus_unread_senders(con, node, include_tac=True)
+    st["ring"] = ring_text(senders) if senders else None
+    st["checked_at"] = tabus.now_iso()
+    return st
+
+
+def lean_sample(node):
+    """Takes a node; returns (unopened count, wake line, /status answer) from one read-only look at the ledger."""
+    con = tabus.open_readonly(tabus.DB_PATH)
+    try:
+        con.row_factory = sqlite3.Row
+        answer = status_answer(con, node)
+    finally:
+        con.close()
+    unread = wake.unopened_count(answer)
+    if unread is None:
+        raise ValueError("malformed status answer")
+    return unread, wake.wake_line(unread, answer), answer
 
 
 def wire_message(m: dict) -> dict:
@@ -348,6 +372,9 @@ class BusHandler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
 
+        if path == health.HEALTH_PATH and getattr(self.server, "health_enabled", False):
+            return self._json(*health.health_answer())
+
         if path == "/who":
             if not self._authorized():
                 return self._json(401, {"error": "token"})
@@ -455,12 +482,19 @@ class BusHandler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "node is required"})
             if node != self._acting():
                 return self._json(403, {"error": "a node may read only its own mailbox"})
+            markers = getattr(self.server, "lean_markers", None)
+            if q.get("lean") == "1" and markers is not None and health.is_loopback_address(self.client_address[0]):
+                try:
+                    lean, st = markers.answer_status(node)
+                except Exception as e:
+                    print(f"[tabd] wake marker sample failed: {type(e).__name__}", flush=True)
+                else:
+                    if lean is not None:
+                        st["lean"] = lean
+                    return self._json(200, st)
             con = self._connect()
-            st = tabus.bus_inbox_status(con, node)
-            senders = tabus.bus_unread_senders(con, node, include_tac=True)
+            st = status_answer(con, node)
             con.close()
-            st["ring"] = ring_text(senders) if senders else None
-            st["checked_at"] = tabus.now_iso()
             return self._json(200, st)
 
         if path == "/mailbox":
@@ -1152,7 +1186,7 @@ def main():
     ap.add_argument(
         "--bind",
         default=paths.DEFAULT_BUS_HOST,
-        help="LAN address, to accept remote clients. Every request is signed regardless.",
+        help="Address to bind; a LAN address accepts remote clients. Every request is signed except GET /health, which is answered only on a loopback bind.",
     )
     a = ap.parse_args()
     # 🔴 The socket is taken here, and the line below is printed after that. Printed
@@ -1168,6 +1202,7 @@ def main():
             raise
         print(f"[tabd] {a.bind}:{a.port} is already in use — not started", flush=True)
         sys.exit(EXIT_PORT_IN_USE)
+    server.health_enabled = health.is_loopback_address(server.server_address[0])
     # 🔴 The ledger is prepared only once the port is held: a second tabd refused for
     #    a taken port must leave the store as it was. If preparing it
     #    fails, the socket is closed before the error goes out.
@@ -1176,6 +1211,8 @@ def main():
     except BaseException:
         server.server_close()
         raise
+    server.lean_markers = wake_marker.LeanMarkers(paths.home(), server.server_address[1], lean_sample)
+    server.lean_markers.start()
     print(READY_LINE.format(bind=a.bind, port=server.server_address[1]), flush=True)
     server.serve_forever()
 

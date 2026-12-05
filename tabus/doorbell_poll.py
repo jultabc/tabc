@@ -40,8 +40,9 @@ from zoneinfo import ZoneInfo
 #   in two places, which is the recurring shape.
 #   The sys.path insert this used to need is gone: inside the package a relative
 #   import finds its sibling without touching the interpreter's search path.
-from . import paths
+from . import bus, paths
 from .bus import UNREAD_STATES, parse_instant
+from .codex_coalesce import NOTIFIED_OUTCOMES
 
 TABC_DB = os.environ.get("TABC_DB", paths.state("tabus.db"))
 LEDGER_DB = os.environ.get(
@@ -61,7 +62,21 @@ LEDGER_DB = os.environ.get(
 #   The legacy entry covers rings that went out through the old path. Those did
 #   ring, so they suppress. It has its own name so it can be counted; when it
 #   reaches zero, that path can be deleted.
-SUPPRESSING = ("SUCCESS", "SUCCESS_LEGACY", "SHADOW_ONLY", "TEXT_ONLY", "QUEUED")
+# Every outcome name written to rings.outcome by the doorbell. doorbell.py takes its DELIVER_* names from these.
+OUT_SUCCESS = "SUCCESS"  # exactly one destination found, written, returned
+OUT_SUCCESS_LEGACY = "SUCCESS_LEGACY"  # rung through the old path
+OUT_SHADOW_ONLY = "SHADOW_ONLY"  # observation mode: recorded, nothing injected
+OUT_FAILED = "FAILED"  # two or more destinations: ambiguous, so inject nowhere
+OUT_UNKNOWN = "UNKNOWN"  # the adapter or the lookup failed: did it act? unknown
+OUT_TEXT_ONLY = "TEXT_ONLY"  # text written, Enter failed; do not type it again
+OUT_STALE = "STALE"  # no unread metadata remains; inject nothing
+OUT_NOT_MINE = "NOT_MINE"  # no routing row: another machine owns it; pull covers this
+OUT_GONE = "GONE"  # the row exists but the destination does not: the tab closed
+OUT_COALESCED = "COALESCED"  # codex-queue route: the reconcile round owns it; inject nothing here
+OUT_UNSUPPORTED = "UNSUPPORTED"  # unknown adapter: nothing injected, not counted as NOT_MINE
+# Doorbell modes: SHADOW records would-be rings without injecting; LIVE injects.
+MODE_SHADOW, MODE_LIVE = "SHADOW", "LIVE"
+SUPPRESSING = (OUT_SUCCESS, OUT_SUCCESS_LEGACY, OUT_SHADOW_ONLY, OUT_TEXT_ONLY) + NOTIFIED_OUTCOMES
 UNKNOWN_RETRY_SECONDS = 30
 _unknown_attempts = {}
 
@@ -118,13 +133,44 @@ def ledger():
     return con
 
 
-def _tabus_ro():
+def tabus_ro():
     """🔴 Open read-only. Enforced through the connection URI so that even a
     mistake cannot write to the message store."""
-    path = os.path.abspath(TABC_DB)
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+    con = bus.open_readonly(TABC_DB)
     con.row_factory = sqlite3.Row
     return con
+
+
+def route_enter_select(bcn):
+    """Takes a read-only bus connection; returns the SQL column expression for a route's auto_enter (0 before the column exists)."""
+    columns = {row[1] for row in bcn.execute("PRAGMA table_info(tab_routes)")}
+    return "auto_enter" if "auto_enter" in columns else "0"
+
+
+def removed_nodes(bcn):
+    """Takes a read-only bus connection; returns the set of removed node ids (empty before the table exists)."""
+    if bcn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='removed_nodes'"
+    ).fetchone() is None:
+        return set()
+    return {r[0] for r in bcn.execute("SELECT node_id FROM removed_nodes")}
+
+
+def snoozed_nodes(bcn):
+    """Takes a read-only bus connection; returns the node ids whose snooze has not expired (empty before the column exists)."""
+    if not any(r[1] == "snooze_until" for r in bcn.execute("PRAGMA table_info(nodes)")):
+        return set()
+    now_utc = datetime.now(timezone.utc)
+    out = set()
+    for node_id, until in bcn.execute(
+        "SELECT node_id, snooze_until FROM nodes WHERE snooze_until IS NOT NULL"
+    ):
+        try:
+            if parse_instant(until) > now_utc:
+                out.add(node_id)
+        except ValueError:
+            pass
+    return out
 
 
 def scan_unread(bcn):
@@ -134,25 +180,10 @@ def scan_unread(bcn):
 
     has_broadcast is whether any of that recipient's unread is an announcement,
     which is what lets a broadcast ring through an otherwise silent mode.
+    Removed and snoozed nodes are left out.
     """
     q = ",".join("?" * len(UNREAD_STATES))
-    # 🔴 Removed nodes drop out of the candidate set here too. Removal promises the
-    #    doorbell stops, and without this filter old unread deliveries keep the node
-    #    cycling through failed ring attempts forever.
-    #    Code and schema deploy separately, so this checks whether the table exists.
-    #    On a database that does not have it yet, only the filter is inactive and
-    #    the doorbell keeps running.
-    has_removed = (
-        bcn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='removed_nodes'"
-        ).fetchone()
-        is not None
-    )
-    removed_filter = (
-        "AND d.recipient_id NOT IN (SELECT node_id FROM removed_nodes)"
-        if has_removed
-        else ""
-    )
+    removed = removed_nodes(bcn)
     # Both direct and TAC deliveries are notification candidates.
     # 🔴 The broadcast column may not exist yet: the migration and this process
     #    restart independently, and there is a window between them. Missing, it
@@ -162,35 +193,19 @@ def scan_unread(bcn):
         r["name"] == "broadcast" for r in bcn.execute("PRAGMA table_info(messages)")
     )
     bc_sel = "m.broadcast" if has_bc else "0"
-    # 🔴 Quiet is one concept: a node whose snooze has not expired drops out of the
-    #    candidate set entirely, and not even a broadcast gets through.
-    #    It returns on its own, because the comparison is re-evaluated every poll.
-    #    Compared through parse_instant — never as strings.
-    #    Missing column yields an empty set rather than an exception.
-    has_snz = any(
-        r["name"] == "snooze_until" for r in bcn.execute("PRAGMA table_info(nodes)")
-    )
-    snoozed = set()
-    if has_snz:
-        _now_utc = datetime.now(timezone.utc)
-        for r in bcn.execute(
-            "SELECT node_id, snooze_until FROM nodes WHERE snooze_until IS NOT NULL"
-        ):
-            try:
-                if parse_instant(r["snooze_until"]) > _now_utc:
-                    snoozed.add(r["node_id"])
-            except ValueError:
-                pass
+    snoozed = snoozed_nodes(bcn)
     rows = bcn.execute(
         f"SELECT d.recipient_id AS recipient_id, d.message_id AS message_id, d.id AS id, "
         f"{bc_sel} AS broadcast "
         f"FROM deliveries d JOIN messages m ON m.id = d.message_id "
-        f"WHERE d.state IN ({q}) {removed_filter} "
+        f"WHERE d.state IN ({q}) "
         f"ORDER BY d.recipient_id, d.id",
         UNREAD_STATES,
     ).fetchall()
     grouped = {}
     for r in rows:
+        if r["recipient_id"] in removed:
+            continue
         g = grouped.setdefault(r["recipient_id"], {"ids": [], "high": 0, "bc": 0})
         g["ids"].append(r["message_id"])
         g["high"] = max(g["high"], r["id"])
@@ -207,7 +222,7 @@ def scan_unread(bcn):
     ]
 
 
-def _last_rung_high(led, recipient, mode):
+def last_rung_high(led, recipient, mode):
     """The high-water mark of what has actually rung. Only suppressing outcomes count.
 
     What this number means, exactly: everything up to here definitely reached
@@ -244,7 +259,7 @@ def _write_round(led, mode, status, recipients, unread, would_ring, err=None):
     )
 
 
-def decide(mode="SHADOW"):
+def decide(mode=MODE_SHADOW):
     """One round: record observations, and return only what should ring.
 
     🔴 Observations and rings are written separately.
@@ -276,7 +291,7 @@ def decide(mode="SHADOW"):
         # A sqlite3 connection used as a context manager commits or rolls back but
         # does not close. At a two-second poll that would leak a connection per
         # round, so closing is applied explicitly.
-        with closing(_tabus_ro()) as bcn, closing(ledger()) as led:
+        with closing(tabus_ro()) as bcn, closing(ledger()) as led:
             for recipient, unread, high, mids, has_broadcast in scan_unread(bcn):
                 recipients += 1
                 total_unread += unread
@@ -288,7 +303,7 @@ def decide(mode="SHADOW"):
                 )
                 attempted = _unknown_attempts.get((recipient, mode))
                 cooling = attempted is not None and time.monotonic() - attempted < UNKNOWN_RETRY_SECONDS
-                if high > _last_rung_high(led, recipient, mode) and not cooling:
+                if high > last_rung_high(led, recipient, mode) and not cooling:
                     out.append(
                         {
                             "recipient": recipient,
@@ -335,7 +350,7 @@ def record_ring(recipient, high_id, unread, mode, outcome):
        the log by 309KB an hour.
        One fact, one row, one line.
     """
-    if outcome == "UNKNOWN":
+    if outcome == OUT_UNKNOWN:
         _unknown_attempts[(recipient, mode)] = time.monotonic()
     else:
         _unknown_attempts.pop((recipient, mode), None)
@@ -371,9 +386,9 @@ def main():
     print(f"[doorbell] ledger={os.path.abspath(LEDGER_DB)} interval={interval}s", flush=True)
     while True:
         try:
-            for d in decide("SHADOW"):
+            for d in decide(MODE_SHADOW):
                 record_ring(
-                    d["recipient"], d["high_id"], d["unread"], "SHADOW", "SHADOW_ONLY"
+                    d["recipient"], d["high_id"], d["unread"], MODE_SHADOW, OUT_SHADOW_ONLY
                 )
                 print(
                     f"  [doorbell] SHADOW would-ring {d['recipient']}"

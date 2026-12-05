@@ -42,7 +42,7 @@ import urllib.parse
 DEFAULT_DIRNAME = ".tabc"
 
 # Built-in defaults. A person changes them in config.json (see settings below),
-# not here. tabd, the CLI, the MCP server, the dashboard and the doorbell read
+# not here. tabd, the CLI, the dashboard and the doorbell read
 # them only through this module.
 DEFAULT_BUS_HOST = "127.0.0.1"  # loopback: tabd is reachable from this machine only, unless --bind says otherwise
 DEFAULT_BUS_PORT = 8765

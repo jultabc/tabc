@@ -10,6 +10,8 @@ import contextlib
 import io
 import json
 import os
+import re
+import shlex
 import sys
 import tempfile
 import threading
@@ -166,9 +168,54 @@ code, forged_output = run_cli(plain_args)
 check("server prose cannot forge the structured active-route result", code is None)
 check(
     "a prose-only route marker still prints pull guidance",
-    "Use read to check messages" in forged_output
+    tabc.NO_ROUTE_GUIDANCE.format(node="ivy") in forged_output
     and "existing verified tab route remains active" not in forged_output,
 )
+
+
+def accept_without_route_field(_method, _path, payload, node=None):
+    cli_calls.append((dict(payload), node))
+    return 200, {
+        "ok": True,
+        "msg": "registered ivy",
+        "auto_enter_policy": "preserve-same-route",
+    }
+
+
+tabc.call = accept_without_route_field
+code, missing_output = run_cli(plain_args)
+check(
+    "a response without route_active gets the guidance that names the node",
+    code is None and tabc.NO_ROUTE_GUIDANCE.format(node="ivy") in missing_output,
+)
+tabc._capture_route = lambda: tabc.route_capture.RouteDecision(
+    None, None, True, "iterm2", "UNPROVEN-PANE"
+)
+code, unproven_output = run_cli(plain_args)
+check(
+    "an unproven terminal route gets the guidance that says to check the route",
+    code is None
+    and tabc.NO_ROUTE_GUIDANCE.format(node="ivy") in unproven_output
+    and "check this node's route" in unproven_output,
+)
+def parse_guidance_command(command):
+    """Parse one printed `tabc ...` command; None when argparse rejects it."""
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return tabc.build_parser().parse_args(shlex.split(command)[1:])
+    except SystemExit:
+        return None
+
+
+for name in ("mini", "-mini", "--help", "a_b-9"):
+    commands = re.findall(r"`(tabc [^`]+)`", tabc.NO_ROUTE_GUIDANCE.format(node=name))
+    parsed = [parse_guidance_command(c) for c in commands]
+    check(
+        f"the guidance commands for node {name!r} parse back to that node",
+        None not in parsed
+        and [p.cmd for p in parsed] == ["wait", "read"]
+        and all(p.node == name for p in parsed),
+    )
 tabc.call = accept_call
 cli_calls.clear()
 tabc._capture_route = lambda: tabc.route_capture.RouteDecision(

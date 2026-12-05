@@ -43,7 +43,7 @@ def ready_line(port, bind="127.0.0.1"):
     which starts a daemon and reads the line it really printed.
     """
     return (f"[tabd] http://{bind}:{port} listening. "
-            "Every request is authenticated by node-key signature.\n")
+            "Every request except GET /health is authenticated by node-key signature.\n")
 
 
 class Ports(unittest.TestCase):

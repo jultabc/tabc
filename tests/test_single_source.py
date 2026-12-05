@@ -43,13 +43,10 @@ class SingleSource(unittest.TestCase):
 
     def test_loopback_host_is_written_once(self):
         # The default host tabd binds and clients dial, in the Python package and
-        # scripts. mcp_server's allow-list of loopback names is a different rule and
-        # is not counted. The demo shell script and the Java tests start their own
-        # servers on their own ports and are not counted either.
-        allowed = ("tabus/mcp_server.py", 'base.hostname not in ("localhost", "127.0.0.1", "::1")')
+        # scripts. The demo shell script and the Java tests start their own
+        # servers on their own ports and are not counted.
         hits = [f"{p}:{n}" for p, n, line in code_lines()
-                if p.endswith(".py") and re.search(r"(?<![\d.])127\.0\.0\.1(?![\d.])", line)
-                and not (p == allowed[0] and allowed[1] in line)]
+                if p.endswith(".py") and re.search(r"(?<![\d.])127\.0\.0\.1(?![\d.])", line)]
         self.assertEqual(hits, ["tabus/paths.py:%d" % self._line_of("tabus/paths.py", "DEFAULT_BUS_HOST =")], hits)
 
     def test_doorbell_interval_default_is_written_once(self):
@@ -68,20 +65,6 @@ class SingleSource(unittest.TestCase):
         self.assertIn("doorbell_poll.poll_interval()", inspect.getsource(doorbell.main))
         self.assertIn("_config_port()", inspect.getsource(daemon.main))
 
-
-    def test_thread_limit_text_matches_the_limit(self):
-        # The CLI help is built from reply_link; the MCP tool description is a docstring
-        # (shown to clients as written), so it is pinned here instead.
-        self.assertIn("1 to %d" % reply_link.THREAD_PAGE_MAX, self._mcp_thread_doc())
-        with open(os.path.join(ROOT, "tabus", "mcp_server.py"), encoding="utf-8") as f:
-            self.assertIn("_limit(limit, THREAD_PAGE_MAX)", f.read())
-
-    def _mcp_thread_doc(self):
-        with open(os.path.join(ROOT, "tabus", "mcp_server.py"), encoding="utf-8") as f:
-            src = f.read()
-        m = re.search(r'def tabc_thread\(.*?"""(.*?)"""', src, re.S)
-        self.assertIsNotNone(m)
-        return m.group(1)
 
     def _line_of(self, rel, needle):
         with open(os.path.join(ROOT, rel), encoding="utf-8") as f:

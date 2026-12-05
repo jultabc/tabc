@@ -56,6 +56,7 @@ from .send_refusal import (  # the limits stay importable as tabus.MAX_*_BYTES
     unread_blocked_dm,
     unread_blocked_tac,
 )
+import pathlib
 import platform
 import sqlite3
 import sys
@@ -77,7 +78,7 @@ DB_PATH = os.environ.get(
 #    drifted once already — 0.1.0.post1 shipped while this said 0.1.0. Bump
 #    both together; tests/test_version_agreement.py fails the build otherwise.
 #    Do not copy the number into documentation.
-__version__ = "0.2.10"
+__version__ = "0.3.0"
 PROTOCOL_VERSION = "tabus.v1"
 
 # TTLs. Past these, a derived status counts as old.
@@ -484,6 +485,19 @@ def fmt_age(sec):
     return f"{sec // 86400}d ago"
 
 
+READONLY_TIMEOUT_SEC = 5.0
+
+
+def readonly_uri(path) -> str:
+    """Takes a file path; returns the SQLite URI that opens it read-only, with the path percent-encoded."""
+    return pathlib.Path(path).absolute().as_uri() + "?mode=ro"
+
+
+def open_readonly(path, timeout=READONLY_TIMEOUT_SEC):
+    """Takes a ledger path; returns a read-only connection that never creates the file."""
+    return sqlite3.connect(readonly_uri(path), uri=True, timeout=timeout)
+
+
 def connect():
     con = sqlite3.connect(DB_PATH, timeout=10.0)
     con.row_factory = sqlite3.Row
@@ -866,16 +880,23 @@ def migrate(con):
 #   fold INJECTED into fetching and unread mail pours out on every call
 # So they stay separate: listing, taking what is new, and reopening one on purpose.
 
-from .states import UNOPENED_STATES, UNREAD_STATES  # noqa: E402
+from .states import (  # noqa: E402
+    INJECTED,
+    PROCESSED,
+    READ,
+    SETTLED_STATES,
+    UNOPENED_STATES,
+    UNREAD_STATES,
+)
 
 # 🔴 One source for the transition table, shared by the CLI and the HTTP paths.
 # INJECTED comes only from CLAIMED, READ only from INJECTED, PROCESSED only from
 # READ. DEAD is reachable only through the poison rule in claim_new, never by an
 # acknowledgement.
 ALLOWED_DELIVERY_TRANSITIONS = {
-    "INJECTED": ("CLAIMED",),
-    "READ": ("INJECTED",),
-    "PROCESSED": ("READ",),
+    INJECTED: ("CLAIMED",),
+    READ: (INJECTED,),
+    PROCESSED: (READ,),
 }
 
 
@@ -1056,9 +1077,6 @@ def claim_new(con, node, limit=10, priority=None, lease_sec=None, claimed_by=Non
     return out, quarantined, lost_claim
 
 
-SETTLED_STATES = ("READ", "PROCESSED")
-
-
 def open_settled(con, node, message_id):
     """Show a message this node already marked READ or PROCESSED. Changes nothing.
 
@@ -1158,7 +1176,7 @@ def reopen_unread(
             r = dict(r)
             r["state"] = "CLAIMED"
         rr = dict(r)
-        rr["reopened"] = rr["state"] == "INJECTED"
+        rr["reopened"] = rr["state"] == INJECTED
         out.append(rr)
         if len(out) >= limit:
             break
@@ -2490,7 +2508,7 @@ def bus_ack(con, node_id, message_id, state):
         return True, "idempotent — already in that state"
     if cur_state not in allowed[state]:
         return False, f"cannot move from {cur_state} to {state}"
-    col = {"INJECTED": "injected_at", "READ": "read_at", "PROCESSED": "processed_at"}[
+    col = {INJECTED: "injected_at", READ: "read_at", PROCESSED: "processed_at"}[
         state
     ]
     con.execute(

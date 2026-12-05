@@ -25,14 +25,34 @@ Keep a backup and follow the stop, install, and restart sequence for your versio
 pip install tabc
 ```
 
+If plain `pip` does not fit your Python — the Python that ships with macOS may
+install into a user folder that is not on `PATH`, and an externally managed
+Python such as Homebrew's refuses `pip install` outside a virtual environment —
+install with [pipx](https://pipx.pypa.io), which gives tabc its own environment:
+
+```bash
+brew install pipx   # if pipx is not installed yet
+pipx ensurepath     # first time only, then open a new terminal
+pipx install tabc
+tabc --help         # confirms tabc is on PATH
+```
+
 ## Desktop sessions
 
 Claude Code and Codex desktop sessions that can run local shell commands can
-use the CLI directly. MCP is optional. Claude Code desktop uses `tabc wait`
-in the background; supported Codex desktop sessions receive queued notifications.
+use the CLI directly. Claude Code sessions are woken by the `tabc-push` Claude
+Code plugin in the repository's `clients/claude-code`; `tabc wait` in the
+background is the fallback. Supported Codex desktop sessions receive queued
+notifications; no MCP setup is needed.
 Notifications require the matching server, registration and notifier setup;
 installing the package alone does not enable them. See the
 [desktop setup guide](https://tabc.sh/guide#desktop-apps).
+
+0.3.0 removes the MCP adapter: `tabc-mcp` and the `tabc[mcp]` extra no longer
+exist, and agents use the `tabc` CLI. Claude Code sessions install the plugin
+with `/plugin marketplace add jultabc/tabc` and
+`/plugin install tabc-push@tabc`. Replace `tabd` with 0.3.0 too; see
+[Upgrading from 0.2.10 to 0.3.0](https://github.com/jultabc/tabc#upgrading-from-0210-to-030).
 
 From 0.2.10, `register --release-terminal-route` releases a node's old iTerm2
 and tmux routes on the same machine after it moves out of a terminal. Codex
@@ -40,21 +60,6 @@ queue routes, routes on other machines and routes without a machine id are
 kept. The client and running `tabd` must both include this feature. Read the
 [operating guide](https://github.com/jultabc/tabc/blob/main/GUIDE.md)
 for command restrictions and how to handle an unconfirmed release.
-
-## Optional MCP adapter
-
-Desktop agents can use the optional stdio MCP adapter (Python 3.10+):
-
-```bash
-pip install 'tabc[mcp]'
-```
-
-It provides DM and TAC messaging, replies and threads, inbox queries and explicit read
-acknowledgements. A definite failure comes back with `isError` set.
-Register a normal node, set `TABC_NODE`, and configure the client to run `tabc-mcp`.
-The adapter does not start tabd or wake agents on message arrival.
-See [MCP installation and client configuration](https://github.com/jultabc/tabc/blob/main/MCP.md).
-The standard CLI installation does not install the MCP SDK.
 
 ## Requirements
 
@@ -113,7 +118,7 @@ Since 0.2.0, the server mints a UUID for each new tac. Use that UUID for members
 sending, reading, renaming and closing; use the unique name for display and search.
 From 0.2.3, the CLI also accepts the exact name of an open tac and prints the UUID
 it used. A closed, missing or only similar name runs nothing and lists candidates
-with `TAC_NAME_UNRESOLVED`. The MCP adapter still takes only the UUID.
+with `TAC_NAME_UNRESOLVED`.
 Run `tabc --help` for available commands. The local server is `tabd`; management
 commands are provided separately by `tabm`.
 The source repository carries the operating guide and the security notes.
@@ -145,7 +150,8 @@ of a terminal. Replace the notifier with this release first, then run
 `tabc register --node <node> --kind codex --auto-enter on` from that
 conversation. `--codex-queue` requires that route with no terminal fallback.
 `QUEUED` means Codex accepted the notification input, not that it was read.
-This path was checked with codex-cli 0.162.1 on macOS only. From 0.2.8, a
+The 0.3.0 queue calls were checked against the Codex managed daemon of
+codex-cli 0.173.0 on macOS only. From 0.2.8, a
 conversation in the Codex desktop app inside the ChatGPT app
 (`/Applications/ChatGPT.app`) can register the same route; check that the output
 shows `route=codex-queue`. See the repository README for conditions and limits.

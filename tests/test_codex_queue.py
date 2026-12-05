@@ -13,30 +13,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tabus.codex_queue import QueueDelivery, current_thread, thread_id, capture_current_thread
+from tabus.codex_queue import current_thread, thread_id, capture_current_thread
 
 THREAD = "01a05ed9-0b43-7e41-a3d9-0cdd8361abff"
 OTHER = "01a05ed9-0b43-7e41-a3d9-0cdd8361abfe"
 SUBMISSION = "01a13a44-2229-7ed0-9539-29b1c95faddb"
 
 
-class QueueTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.path = os.path.join(self.temp.name, "receipts.db")
-        self.run = Mock(return_value=SimpleNamespace(returncode=0, stdout=
-            f"Queued message {SUBMISSION} for thread {THREAD}.\n"))
-        self.queue = self.open()
-
-    def open(self):
-        queue = QueueDelivery(self.path, "/trusted/codex", self.run)
-        self.addCleanup(queue.close)
-        return queue
-
-    def send(self, **kwargs):
-        return self.queue.deliver(THREAD, "ivy:mail-42", "[tabc] unread", **kwargs)
-
+class ThreadIdTests(unittest.TestCase):
     def test_uuid_only(self):
         for bad in (None, "ivy", "--last", THREAD.upper(), THREAD + "\n"):
             with self.subTest(value=bad), self.assertRaises(ValueError):
@@ -47,80 +31,6 @@ class QueueTests(unittest.TestCase):
             "CODEX_SESSION_ID": OTHER, "ITERM_SESSION_ID": "stale"}), THREAD)
         with self.assertRaises(ValueError):
             current_thread({"CODEX_SESSION_ID": THREAD})
-
-    def test_submission_requires_literal_opt_in(self):
-        for opt in (False, None, "on", 1):
-            self.assertEqual(self.send(auto_enter=opt), ("DISABLED", None))
-        self.run.assert_not_called()
-
-    def test_acceptance_is_queued_not_read(self):
-        self.assertEqual(self.send(auto_enter=True), ("QUEUED", SUBMISSION))
-        args, kwargs = self.run.call_args
-        self.assertEqual(args[0], ["/trusted/codex", "queue", "--remote=unix://",
-                                  f"--thread={THREAD}", "--message=[tabc] unread"])
-        self.assertNotIn("shell", kwargs)
-
-    def test_leading_dash_message_is_one_option_value(self):
-        for index, message in enumerate(("-x probe", "--help", "--thread=other", "-")):
-            self.assertEqual(self.queue.deliver(THREAD, f"dash-{index}", message, auto_enter=True),
-                             ("QUEUED", SUBMISSION))
-            self.assertEqual(self.run.call_args.args[0][-1], f"--message={message}")
-            self.assertEqual(len(self.run.call_args.args[0]), 5)
-
-    def test_extra_stdout_keeps_uncertain_receipt_and_does_not_retry(self):
-        self.run.return_value.stdout = "warning\n" + self.run.return_value.stdout
-        self.assertEqual(self.send(auto_enter=True), ("UNKNOWN", None))
-        self.assertEqual(self.send(auto_enter=True), ("UNKNOWN", None))
-        self.assertEqual(self.run.call_count, 1)
-
-    def test_receipt_write_failure_retains_intent_and_does_not_retry(self):
-        self.queue.db.execute("""CREATE TRIGGER reject_receipt BEFORE UPDATE ON codex_queue_receipts
-            BEGIN SELECT RAISE(ABORT, 'receipt write failure'); END""")
-        self.queue.db.commit()
-        with self.assertRaises(sqlite3.Error):
-            self.send(auto_enter=True)
-        self.queue.db.rollback()
-        self.queue = self.open()
-        self.assertEqual(self.send(auto_enter=True), ("UNKNOWN", None))
-        self.assertEqual(self.run.call_count, 1)
-
-    def test_same_notification_not_repeated_after_reopen(self):
-        self.send(auto_enter=True)
-        self.queue = self.open()
-        self.assertEqual(self.send(auto_enter=True), ("QUEUED", SUBMISSION))
-        self.assertEqual(self.run.call_count, 1)
-
-    def test_timeout_not_retried_after_reopen(self):
-        self.run.side_effect = subprocess.TimeoutExpired("codex", 15)
-        self.assertEqual(self.send(auto_enter=True), ("UNKNOWN", None))
-        self.queue = self.open()
-        self.assertEqual(self.send(auto_enter=True), ("UNKNOWN", None))
-        self.assertEqual(self.run.call_count, 1)
-
-    def test_crash_between_intent_and_receipt_does_not_retry(self):
-        self.queue.db.execute("INSERT INTO codex_queue_receipts VALUES (?, ?, 'PENDING', NULL)",
-                              (THREAD, "ivy:mail-42"))
-        self.queue.db.commit()
-        self.assertEqual(self.send(auto_enter=True), ("UNKNOWN", None))
-        self.run.assert_not_called()
-
-    def test_wrong_thread_or_bad_receipt_is_unknown(self):
-        for index, stdout in enumerate(("ok", f"Queued message {SUBMISSION} for thread {OTHER}.",
-                                       f"Queued message {'-' * 36} for thread {THREAD}.")):
-            self.run.return_value.stdout = stdout
-            self.assertEqual(self.queue.deliver(THREAD, str(index), "notice", auto_enter=True),
-                             ("UNKNOWN", None))
-
-    def test_nonzero_even_with_receipt_is_unknown(self):
-        self.run.return_value.returncode = 1
-        self.assertEqual(self.send(auto_enter=True), ("UNKNOWN", None))
-
-    def test_receipt_is_scoped_to_thread(self):
-        self.send(auto_enter=True)
-        self.run.return_value.stdout = f"Queued message {SUBMISSION} for thread {OTHER}."
-        self.assertEqual(self.queue.deliver(OTHER, "ivy:mail-42", "notice", auto_enter=True),
-                         ("QUEUED", SUBMISSION))
-        self.assertEqual(self.run.call_count, 2)
 
 
 class CaptureTests(unittest.TestCase):
@@ -159,17 +69,16 @@ class CaptureTests(unittest.TestCase):
 
 
 class DoorbellTests(unittest.TestCase):
-    def test_codex_route_dispatch_has_stable_identity_and_no_terminal_write(self):
+    def test_codex_route_is_left_to_the_reconcile_round(self):
         from tabus import doorbell
         with patch.object(doorbell, "unread_senders", return_value=[{"sender":"kai", "count":1}]), \
              patch.object(doorbell, "route_for", return_value=("codex-queue", THREAD, True)), \
-             patch("tabus.codex_queue.deliver_notification", return_value=("QUEUED", 1)) as send, \
-             patch.object(doorbell, "send_to_iterm_session") as iterm:
+             patch.object(doorbell, "send_to_iterm_session") as iterm, \
+             patch.object(doorbell, "send_to_tmux_pane") as tmux:
             self.assertEqual(doorbell.deliver_doorbell("ivy", 1, "ivy:42"),
-                             ("QUEUED", "codex-queue", 1))
-            self.assertEqual(send.call_args.args[0:2], (THREAD, "ivy:42"))
-            self.assertIs(send.call_args.args[3], True)
+                             ("COALESCED", "codex-queue", 0))
             iterm.assert_not_called()
+            tmux.assert_not_called()
 
     def test_queue_acceptance_suppresses_but_unknown_does_not(self):
         from tabus.doorbell_poll import SUPPRESSING

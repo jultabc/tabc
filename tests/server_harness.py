@@ -43,7 +43,7 @@ FORBIDDEN_PORTS = (8765, 8766)
 #    it actually prints: `test_server_harness.py` does that, and a mismatch there says the
 #    wording changed rather than that the daemon failed.
 READY = re.compile(r"\[tabd\] http://[^:\s]+:(\d+) listening\. "
-                   r"Every request is authenticated by node-key signature\.")
+                   r"Every request except GET /health is authenticated by node-key signature\.")
 
 
 class ServerStartFailed(RuntimeError):

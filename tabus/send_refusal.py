@@ -130,7 +130,7 @@ def check_send_payload(subject, body, other_text=None):
             {"field": "body"},
             "never",
         )
-    # 🔴 Blank means str.isspace: the same set the MCP adapter's strip() removes.
+    # 🔴 Blank means str.isspace: the same set str.strip() removes.
     #    Zero-width and direction marks are not blank. The body is only judged here,
     #    never trimmed.
     if body == "" or body.isspace():

@@ -27,16 +27,16 @@ doorbell_poll.record_ring("bob", 42, 2, "SHADOW", "SHADOW_ONLY")
 with closing(doorbell_poll.ledger()) as led:
     check(
         "SHADOW watermark is visible in SHADOW",
-        doorbell_poll._last_rung_high(led, "bob", "SHADOW") == 42,
+        doorbell_poll.last_rung_high(led, "bob", "SHADOW") == 42,
     )
     check(
         "SHADOW watermark is not visible in LIVE",
-        doorbell_poll._last_rung_high(led, "bob", "LIVE") == 0,
+        doorbell_poll.last_rung_high(led, "bob", "LIVE") == 0,
     )
 
-original_ro = doorbell_poll._tabus_ro
+original_ro = doorbell_poll.tabus_ro
 original_scan = doorbell_poll.scan_unread
-doorbell_poll._tabus_ro = lambda: sqlite3.connect(":memory:")
+doorbell_poll.tabus_ro = lambda: sqlite3.connect(":memory:")
 # scan_unread returns (recipient, unread, high, ids, has_broadcast); use False because this test is unrelated to broadcasts.
 doorbell_poll.scan_unread = lambda _con: [("bob", 2, 42, ["message-42"], False)]
 try:
@@ -51,7 +51,7 @@ try:
         doorbell_poll.decide("SHADOW") == [],
     )
 finally:
-    doorbell_poll._tabus_ro = original_ro
+    doorbell_poll.tabus_ro = original_ro
     doorbell_poll.scan_unread = original_scan
 
 print(f"\n{'FAIL' if fails else 'ALL PASS'} — {len(fails)} failed")

@@ -137,10 +137,10 @@ def doorbell_cleanup_test():
     con.close()
 
     closed = []
-    original_ro = doorbell_poll._tabus_ro
+    original_ro = doorbell_poll.tabus_ro
     original_ledger = doorbell_poll.ledger
     original_scan = doorbell_poll.scan_unread
-    doorbell_poll._tabus_ro = lambda: TrackedConnection(
+    doorbell_poll.tabus_ro = lambda: TrackedConnection(
         original_ro(), "tabus", closed
     )
     doorbell_poll.ledger = lambda: TrackedConnection(
@@ -166,7 +166,7 @@ def doorbell_cleanup_test():
         check("failed iteration also closes the tabus read connection", closed.count("tabus") == 2)
         check("failed iteration closes both its ledger and the error ledger connection", closed.count("ledger") == 5)
     finally:
-        doorbell_poll._tabus_ro = original_ro
+        doorbell_poll.tabus_ro = original_ro
         doorbell_poll.ledger = original_ledger
         doorbell_poll.scan_unread = original_scan
 

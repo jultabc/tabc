@@ -4,8 +4,6 @@
 what goes wrong, how to tell which thing went wrong, and what a result does and
 does not prove.
 
-For desktop MCP installation and tool behavior, see [MCP setup](MCP.md).
-
 Everything here was found by running the tool, not by reading it.
 
 ---
@@ -97,12 +95,17 @@ sqlite3 "file:$HOME/.tabc/tabus.db?mode=ro" \
     WHERE node_id='<your-node>' AND revoked_at IS NULL"
 ```
 
+From 0.3.0 the notifier keeps at most one tabc notification queued per Codex
+thread. New mail updates that item in place; when every node on the thread has
+read its mail, the item is deleted. The item lists one line per node, and its
+last line is a version tag such as `[tabc 3.2]`. The ring ledger records:
+
 | Outcome | What it means |
 |---|---|
-| `QUEUED` | Codex accepted the notification input for that thread. It is not `READ`, and the text can appear after the current reply ends |
-| `UNKNOWN` | The submission result is uncertain. The same notification is not submitted again automatically. Check the inbox with `dm`. If every notification ends here, check that `codex` on the notifier's own `PATH` resolves to the standalone install (`~/.codex/packages/standalone/releases/<version>/bin/codex`) and that its Codex environment reaches the same local daemon. The ChatGPT app's bundled `codex` is not accepted |
-| `DISABLED` | Automatic submission is off for the route, so nothing was submitted. Register again with `--auto-enter on` |
-| `UNSUPPORTED` | The running notifier predates the queue adapter. Replace it with the matching release, then register again |
+| `QUEUED` | Codex accepted a new notification item for that thread. It is not `READ`, and the text can appear after the current reply ends |
+| `UPDATED` | The queued item was replaced with the current unread summary |
+| `DELETED` | The queued item was removed because nothing is unread any more |
+| `UNKNOWN` | One of two thread states, shown by `tabm codex-status`. `GONE`: the item left the queue without a matching turn; newer mail queues a new item, and the thread returns to idle once nothing is unread. `UNKNOWN`: an add could not be confirmed; nothing is queued until `tabm codex-resolve` runs. In both, mail already in the item is not queued again automatically |
 
 If the target is another conversation's UUID, register again from your own
 conversation. Do not copy a UUID into the route.
@@ -125,13 +128,26 @@ register again from each conversation.
 
 Registration alone does not deliver. A queued notification also needs:
 
-- the notifier running with `DOORBELL_MODE=LIVE`. The default, `SHADOW`, only
-  records what it would have submitted.
-- a standalone Codex CLI that the notifier finds as `codex` on its own `PATH`,
-  installed under `~/.codex/packages/standalone/releases/<version>/bin/codex`.
-  The ChatGPT app's bundled `codex` is not accepted; with only that binary,
-  each notification ends as `UNKNOWN`.
+- the notifier running with `DOORBELL_MODE=LIVE`. In the default, `SHADOW`,
+  an item lists only nodes that have an unread announcement.
+- the Codex app-server control socket at
+  `~/.codex/app-server-control/app-server-control.sock`, which the Codex
+  managed daemon opens. Set `CODEX_APP_SERVER_SOCKET` to use another path. The
+  notifier calls the app-server queue methods, which Codex marks as
+  experimental; a Codex update can change them.
 - the ChatGPT app installed at `/Applications/ChatGPT.app`.
+
+From 0.3.0 the notifier no longer runs a `codex` executable.
+
+A conversation the Codex app has not loaded does not start a turn from its
+queue. When a notification stays queued for 180 seconds or more, the notifier
+calls `thread/resume` with `excludeTurns` on that conversation once for that
+notification. The call and its result are written to the thread event log
+(`RESUME_TRY`, then `RESUME_OK`, `RESUME_REFUSED` or `RESUME_ERROR`); the try is
+written before the call, so a restart does not call again for the same
+notification. A conversation another client holds refuses the call with an
+active-writer error, which changes nothing. Set `TABC_CODEX_RESUME=0` to turn
+the call off.
 
 | Command | Queue route captured | Queue route not captured |
 |---|---|---|
@@ -141,21 +157,104 @@ Registration alone does not deliver. A queued notification also needs:
 When registration is refused, read the error. Do not work around it with a
 copied thread ID or another conversation's route.
 
-### Sessions without a terminal: `tabc wait`
+### Operating Codex queue threads
 
-How each kind of session learns about new mail (0.2.8):
+Each Codex thread has one owner: the tabc home (`TABC_HOME`) whose notifier
+handled the thread first, whether or not it queued anything. Another home's
+notifier skips that thread. The owner records are files under
+`~/.local/state/tabc/codex-thread-owners` (`TABC_CODEX_OWNER_DIR` changes the
+path). A record holds the home path as written; the same folder reached
+through a symbolic link counts as another home.
 
-| Session | How new mail reaches it |
+| Command | What it does |
 |---|---|
-| A terminal (iTerm2, tmux) | The notifier types the notification into the registered terminal |
-| Codex desktop app in the ChatGPT app | The notifier, running in `LIVE` mode with a standalone Codex CLI, queues the notification into the registered conversation |
-| Claude Code desktop app | `tabc wait`, started in the background by the session |
+| `tabm codex-diag [--thread T] [--since TIME] [--limit N]` | Prints the diagnostic log, oldest first (last 50 records by default, `--limit 0` for all). `TIME` is a UTC date or date-time such as `2026-12-03T01:00` or `2026-12-03T01:00:05.250Z`; missing parts count as zero and anything else is refused |
+| `tabm codex-status [--events N]` | Lists the diagnostic log health (`failures=`, `?` when the stored count could not be read), then the threads this home tracks: state, held item, owner, the last status note, the time of the last refusal (`refused=`) and the latest events (5 by default), such as an item edited outside tabc (`EDITED_OUTSIDE`) |
+| `tabm codex-resolve <thread>` | For a thread in `UNKNOWN`: reads the queue again and keeps the item if the unconfirmed add is there. Without the item it changes nothing |
+| `tabm codex-resolve <thread> --confirm-idle` | As above, but returns the thread to idle when the item is not found. The same mail may then be notified twice |
+| `tabm codex-retry <thread>` | Forgets the last refusal of a thread this home owns, so the next round sends again. Refused when no refusal is recorded |
+| `tabm codex-release <thread>` | Removes this home's ownership of an idle thread so another home can take it |
+| `tabm codex-take <thread> --yes` | Takes a thread whose owner home no longer exists. Items that home queued cannot be seen from here |
 
-A session that cannot receive typed input, such as a Claude Code desktop app
-window, does not get a notification typed into it. It waits for mail itself:
+A thread in `UNKNOWN` queues nothing until it is resolved. `codex-resolve`
+refuses other states. A thread in `GONE` needs no command: newer mail queues a
+new item, and it returns to idle once nothing is unread.
+
+Each thread gets at most 30 seconds of app-server time per round, and one call
+waits at most 15 seconds for its reply. A reply that does not arrive in time,
+repeats a page cursor, runs past 50 pages or has an unexpected shape ends
+that thread's round as unavailable; the other threads in the round are still
+handled, and the thread is tried again next round.
+
+When the app-server refuses an add, update or delete, the notifier reads the
+queue again. If the item is gone, the thread follows the same path as an item
+that left the queue. Otherwise the item stays as it was, the refusal is
+recorded once as an event (`ADD_REFUSED`, `UPDATE_REFUSED`, `DELETE_REFUSED`),
+and the same call is not repeated for 10 minutes. New mail is tried at once,
+even when the text is the same. An accepted call clears the refusal; `tabm codex-retry`
+clears it by hand.
+
+#### Diagnostic log
+
+The notifier writes a separate log, `logs/codex-diag.jsonl` in the tabc home
+(`~/.tabc` by default), one JSON object per line. It is apart from the
+doorbell log. At 5 MB the file moves to `.1`; `.1` to `.3` are kept, so the
+log uses about 20 MB at most.
+
+| Event | When |
+|---|---|
+| `call` | Each app-server call: `call` (`connect`, `list`, `add`, `update`, `delete`, `turns`), `result`, `ms`, the item (`item_seq`, `version`, `client_msg_id`, `submission_id`) and, on failure, `reason_class` and `error_code` |
+| `phase` | Each committed thread state change: `phase_before`, `phase_after`, item fields |
+| `round` | The end of a thread's round: `outcome`, `phase_before`, `phase_after` |
+| `refusal` | A refused call: `kind`, `relist` (`present` or `absent` when the queue was read again), `retry_at` |
+| `suppressed`, `suppressed_end` | The first round tabc held a notification back (`reason`: `refusal_hold`, `already_notified`, `not_owner`, `snoozed`, `shadow`, `no_mail`, `held_waiting`, `unknown_wait`, `paused`, `unavailable_<reason_class>`) and the end of that run with its `count` |
+| `turn_started` | A turn whose input carries our item's `client_msg_id`: `server_started_at` (the server's value) and `first_seen_at` (when tabc saw it) |
+| `unread_snapshot_changed` | A node's unread deliveries changed between rounds: counts and highest ids before and after |
+| `read` | A delivery that left the unread set and was found `READ` or `PROCESSED`. `observed_at` is when tabc saw the state, not when it was read |
+| `operator` | A `tabm codex-*` command that changed a thread |
+
+`reason_class` is one of `refused`, `timeout`, `connect_failed`,
+`bad_shape`, `page_limit`, `deleted_false`, `unknown`. The server's error
+message is not written. Letter text, item text, sender names, keys and tokens
+are not written.
+
+A queued item is not a run. A run is recorded only as `turn_started`, and a
+read only as `read`; neither is inferred from a queue or unread count.
+
+A failed write does not change notifications. It is counted, the first
+failure and the recovery each print one doorbell log line, and
+`tabm codex-status` shows the count.
+
+### Sessions without a terminal
+
+How each kind of session learns about new mail (0.3.0):
+
+| Session | How new mail reaches it | Condition |
+|---|---|---|
+| A terminal (iTerm2, tmux) | The notifier types the notification into the registered terminal | `register` captured the terminal route, on the machine that runs `tabd` |
+| Codex desktop app in the ChatGPT app | The notifier, running in `LIVE` mode, keeps one notification queued in the registered conversation. No MCP setup is needed | `register --kind codex --auto-enter on` captured a Codex queue route (`--codex-queue` only removes the terminal fallback); the notifier runs in `LIVE` mode on the machine that runs `tabd`, and the Codex app is on that machine too |
+| Claude Code (desktop app or terminal) | The `tabc-push` Claude Code plugin in `clients/claude-code` | None; it also works when `tabd` runs on another machine, where it asks `tabd` every 10 seconds |
+| Any other session that can run a background command | `tabc wait`, started in the background by the session | None; it also works when `tabd` runs on another machine |
+
+Each of these only says that mail is waiting. The session then reads it with
+`tabc read --node=<your-node>` (or `pull` and `open`), and that read is what
+proves the mail was received.
+
+The `tabc-push` plugin reads the wake marker that a 0.3.0 `tabd` writes for the
+session's node and adds one line to an idle session when the node has unread
+mail. On a machine without that marker file (`tabd` runs elsewhere) it asks
+`tabd` with `tabc status --lean` every 10 seconds instead. Install it with
+`/plugin marketplace add jultabc/tabc` and `/plugin install tabc-push@tabc`,
+then set the node once per session: a person types `/tabc-node <your-node>`;
+an agent calls the plugin's `set_node` tool. See `clients/claude-code/README.md`.
+
+### Fallback: `tabc wait`
+
+When the plugin cannot run, a session that cannot receive typed input waits for
+mail itself:
 
 ```bash
-tabc wait --node <your-node> --wake-on-existing
+tabc wait --node=<your-node> --wake-on-existing
 ```
 
 Start it as a background command from the session that should wake. It reads
@@ -368,7 +467,7 @@ through `INJECTED` with `open` or `pull` first, then `ack`.
 
 CLI `open` and `ack` take the full UUID or a unique prefix, such as the
 shortened id that `dm` prints. A prefix that matches more than one message is
-refused as ambiguous. `sent --id` and every MCP `message_id` take the full UUID.
+refused as ambiguous. `sent --id` takes the full UUID.
 
 A message that `pull` already claimed does not come back on a second `pull`.
 It stays listed in `dm`; open it from there.
@@ -471,15 +570,16 @@ The same visible text can therefore use different byte counts in NFC and NFD.
   terminal, not a convenience. A Codex queue route does not type into a
   terminal; it submits input to the conversation.
 - Message delivery is at-least-once, not exactly-once. A recipient absorbs
-  duplicates. Codex queue notifications are separate: the local receipt
-  database allows one submission attempt per thread UUID and notification ID,
-  and an `UNKNOWN` result is not submitted again automatically.
+  duplicates. Codex queue notifications are separate: each thread holds at
+  most one tabc notification item, and mail that was already in an item is
+  not queued again automatically, including after an `UNKNOWN` result.
 - An alarm depends on a route. A node without one receives by `pull`, and no
   amount of sending will make it ring.
-- A Codex queue route submits notification input to a Codex thread. It was
-  checked with codex-cli 0.162.1 on macOS only. The notification text is a
-  command-line argument that local process tools can see. It carries sender
-  names, unread counts and TAC names or UUIDs, never a body.
+- A Codex queue route submits notification input to a Codex thread through
+  the local Codex app-server socket. It was checked against the Codex managed
+  daemon of codex-cli 0.173.0 on macOS only, and the queue methods it uses are
+  marked experimental by Codex. The notification text carries node names,
+  sender names, unread counts and TAC names or UUIDs, never a body.
 
 `SECURITY.md` states the five clauses and how far each is currently kept.
 

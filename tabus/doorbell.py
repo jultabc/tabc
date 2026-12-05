@@ -72,10 +72,12 @@ from zoneinfo import ZoneInfo
 
 # Siblings inside the package; the sys.path insert this used to need is gone.
 from . import bus  # one source for what unread means and who sent it
+from . import codex_round
 from . import doorbell_poll  # the ledger layer
 from . import lang as tabuslang  # message catalogue; t() never raises
 from .ring import ring_text
 from . import paths
+from .codex_queue import CODEX_QUEUE_ADAPTER
 from .route_capture import ITERM2_ADAPTER, TMUX_ADAPTER
 
 # 🔴 Read-only. The message store has exactly one writer, and this daemon is not it.
@@ -98,17 +100,15 @@ def _kst():
 #   🔴 Only success suppresses a re-ring. Everything else comes back next round —
 #      counting a failure as a ring buries every message beneath it, which is
 #      exactly what happened once.
-DELIVER_SUCCESS = "SUCCESS"  # exactly one destination found, written, returned
-DELIVER_FAILED = "FAILED"  # two or more destinations: ambiguous, so inject nowhere
-DELIVER_UNKNOWN = "UNKNOWN"  # the adapter or the lookup failed: did it act? unknown
-DELIVER_TEXT_ONLY = "TEXT_ONLY"  # text written, Enter failed; do not type it again
-DELIVER_STALE = "STALE"  # no unread metadata remains; inject nothing
-DELIVER_NOT_MINE = "NOT_MINE"  # no routing row: another machine owns it; pull covers this
-DELIVER_GONE = "GONE"  # the row exists but the destination does not: the tab closed
-DELIVER_UNSUPPORTED = (
-    "UNSUPPORTED"  # unknown adapter. Folding this into NOT_MINE turns a typo into
-    # a silent non-delivery
-)
+DELIVER_SUCCESS = doorbell_poll.OUT_SUCCESS
+DELIVER_FAILED = doorbell_poll.OUT_FAILED
+DELIVER_UNKNOWN = doorbell_poll.OUT_UNKNOWN
+DELIVER_TEXT_ONLY = doorbell_poll.OUT_TEXT_ONLY
+DELIVER_STALE = doorbell_poll.OUT_STALE
+DELIVER_NOT_MINE = doorbell_poll.OUT_NOT_MINE
+DELIVER_GONE = doorbell_poll.OUT_GONE
+DELIVER_COALESCED = doorbell_poll.OUT_COALESCED
+DELIVER_UNSUPPORTED = doorbell_poll.OUT_UNSUPPORTED
 
 
 def route_for(node_id):
@@ -123,21 +123,13 @@ def route_for(node_id):
     non-delivery again.
     """
     try:
-        con = sqlite3.connect(f"file:{TABC_DB}?mode=ro", uri=True, timeout=5.0)
+        con = bus.open_readonly(TABC_DB)
         try:
-            columns = {row[1] for row in con.execute("PRAGMA table_info(tab_routes)")}
-            if "auto_enter" in columns:
-                row = con.execute(
-                    "SELECT adapter, target, auto_enter FROM tab_routes"
-                    " WHERE node_id=? AND revoked_at IS NULL",
-                    (node_id,),
-                ).fetchone()
-            else:
-                row = con.execute(
-                    "SELECT adapter, target, 0 FROM tab_routes"
-                    " WHERE node_id=? AND revoked_at IS NULL",
-                    (node_id,),
-                ).fetchone()
+            row = con.execute(
+                f"SELECT adapter, target, {doorbell_poll.route_enter_select(con)} FROM tab_routes"
+                " WHERE node_id=? AND revoked_at IS NULL",
+                (node_id,),
+            ).fetchone()
         finally:
             con.close()
         return (row[0], row[1], bool(row[2])) if row else None
@@ -300,7 +292,7 @@ def unread_senders(node_id):
        produce the same message.
     """
     try:
-        con = sqlite3.connect(f"file:{TABC_DB}?mode=ro", uri=True, timeout=5.0)
+        con = bus.open_readonly(TABC_DB)
         con.row_factory = sqlite3.Row
         try:
             return bus.bus_unread_senders(con, node_id, include_tac=True)
@@ -343,10 +335,8 @@ def deliver_doorbell(node_id, unread, notification_id=None):
         return DELIVER_NOT_MINE, "-", 0
     adapter, target, *settings = route
     auto_enter = bool(settings[0]) if settings else False
-    if adapter == "codex-queue":
-        from .codex_queue import deliver_notification
-        result, matched = deliver_notification(target, notification_id, msg, auto_enter)
-        return result, adapter, matched
+    if adapter == CODEX_QUEUE_ADAPTER:
+        return DELIVER_COALESCED, adapter, 0
     # 🔴 The adapter dispatch stays an if-chain. It was briefly a name-to-function
     #   table and was reverted: the table freezes function references at import
     #   time, which stopped tests from substituting them — three of sixteen failed
@@ -446,11 +436,34 @@ def _record_start(mode):
         print(f"  {_kst()} 🔴 [doorbell] startup audit failed, continuing: {e}", flush=True)
 
 
+def _codex_round(mode, last):
+    """Takes the mode and the last outcome per thread; runs one reconcile round and returns the codex-queue nodes.
+
+    Prints a thread's outcome only when it changed. A failed round prints once per new error text.
+    """
+    def log(line):
+        print(f"  {_kst()} [doorbell-codex] {line}", flush=True)
+    try:
+        nodes, outcomes = codex_round.run_round(mode, unread_senders, log=log)
+    except Exception as e:
+        text = f"round failed: {type(e).__name__}: {e}"
+        if last.get(None) != text:
+            last[None] = text
+            log(f"🔴 {text}")
+        return set()
+    last.pop(None, None)
+    for thread, outcome in outcomes.items():
+        if last.get(thread) != outcome:
+            last[thread] = outcome
+            log(f"{thread} -> {outcome}")
+    return nodes
+
+
 def main():
     global _lock_fd
     interval = doorbell_poll.poll_interval()
-    mode = os.environ.get("DOORBELL_MODE", "SHADOW").strip().upper()
-    if mode not in ("SHADOW", "LIVE"):
+    mode = os.environ.get("DOORBELL_MODE", doorbell_poll.MODE_SHADOW).strip().upper()
+    if mode not in (doorbell_poll.MODE_SHADOW, doorbell_poll.MODE_LIVE):
         print(f"  {_kst()} [doorbell] unknown mode: {mode} (SHADOW or LIVE) — not started", flush=True)
         sys.exit(EXIT_BAD_MODE)
     # 🔴 The lock comes before anything is read, rung or recorded.
@@ -474,17 +487,21 @@ def main():
     )
     _record_start(mode)  # 🔴 startup audit: who, why, when, which mode
     fails = 0
+    codex_last = {}
     while not _stop:
+        codex_nodes = _codex_round(mode, codex_last)
         try:
             for d in doorbell_poll.decide(mode):
                 rcpt = d["recipient"]
+                if rcpt in codex_nodes:
+                    continue
                 # 🔴 Observation mode injects nothing — except an announcement,
                 #    which rings through the mute. The flag says whether any of this
                 #    recipient's unread is one. Ordinary TAC messages respect
                 #    SHADOW mode just like direct messages.
-                if mode == "SHADOW" and not d.get("has_broadcast"):
+                if mode == doorbell_poll.MODE_SHADOW and not d.get("has_broadcast"):
                     if doorbell_poll.record_ring(
-                        rcpt, d["high_id"], d["unread"], "SHADOW", "SHADOW_ONLY"
+                        rcpt, d["high_id"], d["unread"], doorbell_poll.MODE_SHADOW, doorbell_poll.OUT_SHADOW_ONLY
                     ):
                         print(
                             f"  {_kst()} [doorbell-SHADOW] would ring {rcpt}"
@@ -494,13 +511,15 @@ def main():
                     continue
                 result, adapter, matched = deliver_doorbell(
                     rcpt, d["unread"], notification_id=f"{rcpt}:{d['high_id']}")
+                if result == DELIVER_COALESCED:
+                    continue
                 # 🔴 An announcement overriding observation mode lands here too, and
                 #    the recorded mode stays as the mode it actually ran in — that is
                 #    the axis the watermark is measured on. Only the log tag differs.
                 # 🔴 Print only what was newly recorded. Non-suppressing outcomes
                 #   become candidates again every poll, so guarding the ledger while
                 #   leaving the print unguarded repeats one line at 309KB an hour.
-                tag = "SHADOW-BC" if mode == "SHADOW" else "LIVE"
+                tag = "SHADOW-BC" if mode == doorbell_poll.MODE_SHADOW else doorbell_poll.MODE_LIVE
                 if doorbell_poll.record_ring(
                     rcpt, d["high_id"], d["unread"], mode, result
                 ):

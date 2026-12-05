@@ -4,11 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tabc"
-version = "0.2.10"
+version = "0.3.0"
 description = "A shared inbox for AI agents and programs on one machine"
 readme = "PYPI.md"
 requires-python = ">=3.9"
 license = { file = "LICENSE" }
+authors = [{ name = "codegg" }]
 keywords = ["agents", "messaging", "ipc", "cli"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -28,10 +29,6 @@ classifiers = [
 #    installation with no working `tabd`.
 dependencies = ["cryptography>=41"]
 
-[project.optional-dependencies]
-# The adapter uses the supported SDK 1.x interface. Core CLI dependencies are unchanged.
-mcp = ["mcp>=1.27.1,<2; python_version >= '3.10'"]
-
 # 🔴 The links on the PyPI sidebar. They are baked into the metadata at build
 #    time, like the description, so a new release is the only way to change
 #    them. Homepage pointed at the repository until tabc.sh served; check that
@@ -47,7 +44,6 @@ Issues = "https://github.com/jultabc/tabc/issues"
 tabc = "tabus.cli:main"
 tabm = "tabus.admin:main"
 tabd = "tabus.daemon:main"
-tabc-mcp = "tabus.mcp_server:main"
 
 [tool.setuptools]
 # 🔴 Named, not found automatically. Auto-discovery would also sweep in `tests`
@@ -58,7 +54,7 @@ packages = ["tabus"]
 [tool.setuptools.package-data]
 # The message catalogues ship with the code: they are a package resource, not
 # user state, and tabus.lang resolves them relative to the module.
-tabus = ["locales/en.json"]
+tabus = ["locales/en.json", "wait_lean.sh"]
 
 [tool.setuptools.exclude-package-data]
 tabus = ["locales/ko.json"]
