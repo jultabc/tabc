@@ -232,7 +232,7 @@ The commands below talk to `tabd`. Start it first (`tabd &`, see
 
 For node changes in `tabm`, `--node` is the signed caller and `--target` is the
 node being changed. The former `tabc rm` and `restore` commands are no longer
-accepted. The [Quick start](../README.md#quick-start) lists the `tabm` commands and the
+accepted. [Sending by hand](#sending-by-hand-ids-results-and-management-commands) lists the `tabm` commands and the
 approval each one needs.
 
 ```bash

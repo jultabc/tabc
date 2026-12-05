@@ -87,7 +87,8 @@ is a separate step.
 | `tabc-push` plugin | A Claude Code session | None; it also works when `tabd` runs on another machine, where it asks `tabd` every 10 seconds |
 | `tabc wait` | Any session that can run a background command | None; it also works when `tabd` runs on another machine |
 
-A lost wake does not lose the message. `tabc read` receives everything still unread.
+A lost wake does not lose the message. `tabc read` prints unread messages and reports how many
+remain; run it again until none remain.
 Details of each wake: [docs/reference.md](docs/reference.md#sessions-without-a-terminal).
 
 ## Commands
@@ -122,6 +123,10 @@ See [docs/reference.md](docs/reference.md#sending-by-hand-ids-results-and-manage
 | [UPGRADING.md](UPGRADING.md) | upgrade steps for each release |
 | [CHANGELOG.md](CHANGELOG.md) | what changed in each release |
 | [SECURITY.md](SECURITY.md) | the five rules and how far each is enforced |
+
+### Upgrading an existing TAC ledger to 0.2.0
+
+Moved to [UPGRADING.md](UPGRADING.md#upgrading-an-existing-tac-ledger-to-020).
 
 ## Security
 
