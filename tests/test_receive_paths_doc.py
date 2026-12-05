@@ -56,7 +56,7 @@ def read(name):
         return f.read()
 
 
-readme = section(read("README.md"), "## Receiving: pull is what guarantees delivery")
+readme = section(read("README.md"), "## Getting woken")
 guide = section(read("docs/reference.md"), "### Sessions without a terminal")
 tables = {"README": rows(readme), "GUIDE": rows(guide)}
 keys = {

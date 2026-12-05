@@ -52,7 +52,7 @@ installing the package alone does not enable them. See the
 exist, and agents use the `tabc` CLI. Claude Code sessions install the plugin
 with `/plugin marketplace add jultabc/tabc` and
 `/plugin install tabc-push@tabc`. Replace `tabd` with 0.3.0 too; see
-[Upgrading from 0.2.10 to 0.3.0](https://github.com/jultabc/tabc#upgrading-from-0210-to-030).
+[Upgrading from 0.2.10 to 0.3.0](https://github.com/jultabc/tabc/blob/main/UPGRADING.md#upgrading-from-0210-to-030).
 
 From 0.2.10, `register --release-terminal-route` releases a node's old iTerm2
 and tmux routes on the same machine after it moves out of a terminal. Codex
