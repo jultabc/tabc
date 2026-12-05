@@ -14,6 +14,9 @@ upgrade notes in the README before upgrading from 0.2.10.
 
 ### Added
 
+- README section "Setting it up by asking an agent": two prompts an agent
+  can follow to install tabc from PyPI, register, and start receiving mail, one
+  for the machine that runs the bus and one for joining a bus elsewhere.
 - Claude Code plugin `tabc-push` in `clients/claude-code`. It wakes an idle
   Claude Code session when the session's node has unread mail. It reads the
   tabd wake marker and needs no background command. See its README.

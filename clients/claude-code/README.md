@@ -5,7 +5,9 @@ A Claude Code plugin. It wakes a Claude session when the session's tabc node has
 ## Requirements
 
 - tabc 0.3.0 or later (`tabc status --lean`).
-- A tabd 0.3.0 that writes the wake marker.
+- A tabd 0.3.0 on the same machine. tabd writes the wake marker into its own
+  state directory, so a session that reaches a bus on another machine has no
+  marker to read; use `tabc wait` there.
 
 ## Install
 
