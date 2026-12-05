@@ -2,7 +2,7 @@
 
 Reads the wake table under README "## Receiving" and the session table under
 GUIDE "### Sessions without a terminal", and checks: each names the doorbell, the
-Codex queue, the Claude Code plugin and `tabc wait`; the three that act on the
+Codex queue (by the route register captured), the Claude Code plugin and `tabc wait`; the three that act on the
 local machine say so in both; `tabc wait` says it works from another machine in
 both; and both say a wake is followed by a separate read. Exits 1 on any failure.
 """
@@ -54,7 +54,7 @@ guide = section(read("GUIDE.md"), "### Sessions without a terminal")
 tables = {"README": rows(readme), "GUIDE": rows(guide)}
 keys = {
     "doorbell": ("iTerm2",),
-    "Codex queue": ("--codex-queue",),
+    "Codex queue": ("captured a Codex queue route",),
     "plugin": ("tabc-push",),
     "tabc wait": ("`tabc wait`",),
 }
@@ -66,6 +66,12 @@ for doc, table in tables.items():
         check(f"{doc}: one row for the {label}", row is not None)
         if row is None:
             continue
+        if label == "Codex queue":
+            check(
+                f"{doc}: --codex-queue is not given as the requirement",
+                "--codex-queue" not in row or "`--codex-queue` only removes the terminal fallback" in row,
+            )
+            check(f"{doc}: the Codex row names the LIVE notifier", "`LIVE` mode" in row)
         if label == "tabc wait":
             check(f"{doc}: {label} works from another machine", OTHER_MACHINE in row)
         else:

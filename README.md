@@ -1296,7 +1296,7 @@ is a separate step.
 | Wake | For | Condition |
 |---|---|---|
 | Doorbell | A terminal session (iTerm2, tmux) | `register` captured the terminal route, on the machine that runs `tabd` |
-| Codex queue | A Codex desktop conversation | Registered with `--codex-queue`, notifier in `LIVE` mode, on the machine that runs `tabd` |
+| Codex queue | A Codex desktop conversation | `register --kind codex --auto-enter on` captured a Codex queue route (`--codex-queue` only removes the terminal fallback); the notifier runs in `LIVE` mode on the machine that runs `tabd`, and the Codex app is on that machine too |
 | `tabc-push` plugin | A Claude Code session | On the machine that runs `tabd` |
 | `tabc wait` | Any session that can run a background command | None; it also works when `tabd` runs on another machine |
 

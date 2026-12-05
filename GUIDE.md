@@ -232,7 +232,7 @@ How each kind of session learns about new mail (0.3.0):
 | Session | How new mail reaches it | Condition |
 |---|---|---|
 | A terminal (iTerm2, tmux) | The notifier types the notification into the registered terminal | `register` captured the terminal route, on the machine that runs `tabd` |
-| Codex desktop app in the ChatGPT app | The notifier, running in `LIVE` mode, keeps one notification queued in the registered conversation. No MCP setup is needed | Registered with `--codex-queue`, on the machine that runs `tabd` |
+| Codex desktop app in the ChatGPT app | The notifier, running in `LIVE` mode, keeps one notification queued in the registered conversation. No MCP setup is needed | `register --kind codex --auto-enter on` captured a Codex queue route (`--codex-queue` only removes the terminal fallback); the notifier runs in `LIVE` mode on the machine that runs `tabd`, and the Codex app is on that machine too |
 | Claude Code (desktop app or terminal) | The `tabc-push` Claude Code plugin in `clients/claude-code` | On the machine that runs `tabd` |
 | Any other session that can run a background command | `tabc wait`, started in the background by the session | None; it also works when `tabd` runs on another machine |
 
