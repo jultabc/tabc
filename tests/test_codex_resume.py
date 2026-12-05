@@ -390,14 +390,14 @@ def test_request_params():
 
 
 def test_guide_states_the_limit():
-    print("\nGUIDE.md states RESUME_HELD_S, the switch and the event names")
-    with open(os.path.join(ROOT, "GUIDE.md"), encoding="utf-8") as f:
+    print("\ndocs/reference.md states RESUME_HELD_S, the switch and the event names")
+    with open(os.path.join(ROOT, "docs", "reference.md"), encoding="utf-8") as f:
         guide = f.read()
     check("guide names the hold limit", f"queued for {cc.RESUME_HELD_S} seconds or more" in guide)
     check("guide names the switch", f"`{cc.RESUME_SWITCH}={cc.RESUME_SWITCH_OFF}`" in guide)
     for kind in (cc.RESUME_TRY, cc.RESUME_OK, cc.RESUME_REFUSED, cc.RESUME_ERROR):
         check(f"guide names the event {kind}", f"`{kind}`" in guide)
-    with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+    with open(os.path.join(ROOT, "docs", "faq.md"), encoding="utf-8") as f:
         readme = " ".join(f.read().split())
     check("readme names the hold limit", f"queued for {cc.RESUME_HELD_S} seconds or more" in readme)
     check("readme names the switch", f"`{cc.RESUME_SWITCH}={cc.RESUME_SWITCH_OFF}`" in readme)

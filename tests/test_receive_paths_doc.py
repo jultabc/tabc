@@ -1,7 +1,7 @@
 """Check that README and GUIDE describe the same four ways a session is woken.
 
 Reads the wake table under README "## Receiving" and the session table under
-GUIDE "### Sessions without a terminal", and checks: each names the doorbell, the
+docs/reference.md "### Sessions without a terminal", and checks: each names the doorbell, the
 Codex queue (by the route register captured), the Claude Code plugin and `tabc wait`; the two that act on the
 local machine say so in both; the plugin and `tabc wait` say they work from another
 machine in both; the plugin's period there, as written in the docs, equals
@@ -57,7 +57,7 @@ def read(name):
 
 
 readme = section(read("README.md"), "## Receiving: pull is what guarantees delivery")
-guide = section(read("GUIDE.md"), "### Sessions without a terminal")
+guide = section(read("docs/reference.md"), "### Sessions without a terminal")
 tables = {"README": rows(readme), "GUIDE": rows(guide)}
 keys = {
     "doorbell": ("iTerm2",),
@@ -100,7 +100,7 @@ for doc, text in (
 # Each sentence about a plugin period, by what it says, and the period it must name.
 PERIOD_SENTENCES = (
     ("README.md", r"asks (?:the bus|`tabd`) every (\d+) seconds", period_ms // 1000),
-    ("GUIDE.md", r"asks\s+`tabd`[^.|]*?every (\d+) seconds", period_ms // 1000),
+    ("docs/reference.md", r"asks\s+`tabd`[^.|]*?every (\d+) seconds", period_ms // 1000),
     ("clients/claude-code/README.md", r"asks tabd with `tabc status --lean` every (\d+) seconds", period_ms // 1000),
     ("clients/claude-code/README.md", r"then every (\d+) seconds while that lasts", period_ms // 1000),
     ("clients/claude-code/README.md", r"reads the wake\s+marker every (\d+) seconds", consts.get("CHECK_MS", 0) // 1000),

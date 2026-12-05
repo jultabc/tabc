@@ -5,8 +5,9 @@ from clients/claude-code/.claude-plugin/plugin.json, the GitHub repository from
 the Source URL in pyproject.toml, and the slash command and tool names (COMMAND,
 TOOL) from clients/claude-code/hooks/register.ts. Then checks that each
 `/plugin install`, `claude plugin disable` and `/plugin marketplace add` argument
-in README.md, GUIDE.md, PYPI.md and clients/claude-code/README.md equals what
-those files give, and that each file names the install command at least once;
+in README.md, GUIDE.md, PYPI.md, docs/faq.md, docs/reference.md and
+clients/claude-code/README.md equals what
+those files give, and that each file in NAMING_DOCS names the install command at least once;
 and that every slash command and tool name the setup docs give for setting the
 node equals COMMAND and TOOL. Exits 1 on any failure.
 """
@@ -17,8 +18,9 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DOCS = ("README.md", "GUIDE.md", "PYPI.md", "clients/claude-code/README.md")
-NODE_DOCS = ("README.md", "GUIDE.md", "clients/claude-code/README.md")
+DOCS = ("README.md", "GUIDE.md", "PYPI.md", "docs/faq.md", "docs/reference.md", "clients/claude-code/README.md")
+NAMING_DOCS = ("GUIDE.md", "PYPI.md", "docs/faq.md", "docs/reference.md", "clients/claude-code/README.md")
+NODE_DOCS = ("docs/faq.md", "docs/reference.md", "clients/claude-code/README.md")
 REGISTER = "clients/claude-code/hooks/register.ts"
 SLASH_REF = re.compile(r"`/([a-z][a-z-]*) [<\w]")
 TOOL_REF = re.compile(r"plugin's `?([^\s`]+?)`? tool|tool name `([^`]+)`|`mcp__([\w-]+?)__([^`]+)`")
@@ -93,7 +95,8 @@ def main():
         text = read(doc)
         plugins = arguments(PLUGIN_REF, text)
         markets = arguments(MARKET_REF, text)
-        check(f"{doc}: names the plugin install command", ref in arguments(PLUGIN_REF, text.replace("plugin disable", "")))
+        if doc in NAMING_DOCS:
+            check(f"{doc}: names the plugin install command", ref in arguments(PLUGIN_REF, text.replace("plugin disable", "")))
         check(f"{doc}: every plugin reference is {ref} ({len(plugins)})", all(p == ref for p in plugins))
         check(f"{doc}: every marketplace add is {repo} ({len(markets)})", all(m == repo for m in markets))
     command, tool = register_names()
