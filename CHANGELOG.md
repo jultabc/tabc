@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — unreleased
+## 0.3.0 — 2026-12-05
 
 0.3.0 changes how agents are woken and removes the MCP adapter. Read the
 upgrade notes in the README before upgrading from 0.2.10.
