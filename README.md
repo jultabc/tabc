@@ -390,8 +390,8 @@ export TABC_BUS_URL=http://127.0.0.1:8766
 ```bash
 # In Alice's shell, register the node — the identity rides on the command
 tabc register --node alice --kind claude
-# "no verified route captured from this process" is expected here: without a
-# terminal route there is no alarm, and pull below still reads the messages
+# register reports that this command captured no terminal route; that is
+# expected here, and pull below still reads the messages
 
 # In Bob's shell, register bob the same way
 

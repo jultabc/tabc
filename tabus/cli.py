@@ -278,6 +278,17 @@ def fn_config(a):
         )
 
 
+# What register prints when this command captured no terminal route; {node} is the
+# registered node id, which the server accepts only as letters, digits, "-" and "_".
+# It is joined to --node with "=" so that a name starting with "-" stays a value.
+NO_ROUTE_GUIDANCE = (
+    "  this command captured no terminal route. In a desktop app that is expected:\n"
+    "  `tabc wait --node={node}` waits for new mail, `tabc read --node={node}` opens it,\n"
+    "  or use the Claude Code plugin. In iTerm or tmux, check this node's route before\n"
+    "  relying on notifications."
+)
+
+
 def fn_register(a):
     node = _require_acting_node(a.node)
     a.kind = a.kind.casefold()
@@ -419,10 +430,7 @@ def fn_register(a):
         proof = "verified" if r.get("route_provenance_verified") is True else "unverified"
         print(f"  existing {proof} tab route remains active; this process did not replace it.")
     elif not adapter:
-        print(
-            "  no verified route captured from this process.\n"
-            "  Use read to check messages; inspect existing routes before relying on notifications."
-        )
+        print(NO_ROUTE_GUIDANCE.format(node=node))
     elif "route=" not in str(msg):
         # 🔴 An adapter was sent and the response carries no route: the server
         #    refused to create one, and the reason is in the message above.
