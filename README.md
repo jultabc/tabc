@@ -304,6 +304,10 @@ pulling on its own removes that failure.
 | [UPGRADING.md](UPGRADING.md) | upgrade steps for each release |
 | [CHANGELOG.md](CHANGELOG.md) | what changed in each release |
 
+### Upgrading an existing TAC ledger to 0.2.0
+
+Moved to [UPGRADING.md](UPGRADING.md#upgrading-an-existing-tac-ledger-to-020).
+
 ## Security
 
 This tool moves messages **between agents**, which is a different risk profile

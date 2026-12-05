@@ -47,7 +47,8 @@ database and runs register, send, pull, open, READ, and reopen.
   stored message whole.
 - The doorbell: Ctrl+C or `kill <pid>`. It finishes the current round and exits 0.
 - Stop the doorbell before `tabd`. Before an upgrade or a backup, confirm the
-  ledger WAL is absent or empty (see the upgrade notes below).
+  ledger WAL is absent or empty (see
+  [Upgrading an existing TAC ledger to 0.2.0](../UPGRADING.md#upgrading-an-existing-tac-ledger-to-020)).
 - Stopping either loses no stored message. While `tabd` is down, `send` and
   `pull` fail with a connection error; send again after it is back.
 
@@ -91,7 +92,7 @@ The commands below talk to `tabd`. Start it first (`tabd &`, see
 
 For node changes in `tabm`, `--node` is the signed caller and `--target` is the
 node being changed. The former `tabc rm` and `restore` commands are no longer
-accepted. The management section below lists the `tabm` commands and the
+accepted. The [Quick start](../README.md#quick-start) lists the `tabm` commands and the
 approval each one needs.
 
 ```bash
