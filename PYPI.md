@@ -25,6 +25,18 @@ Keep a backup and follow the stop, install, and restart sequence for your versio
 pip install tabc
 ```
 
+If plain `pip` does not fit your Python — the Python that ships with macOS may
+install into a user folder that is not on `PATH`, and an externally managed
+Python such as Homebrew's refuses `pip install` outside a virtual environment —
+install with [pipx](https://pipx.pypa.io), which gives tabc its own environment:
+
+```bash
+brew install pipx   # if pipx is not installed yet
+pipx ensurepath     # first time only, then open a new terminal
+pipx install tabc
+tabc --help         # confirms tabc is on PATH
+```
+
 ## Desktop sessions
 
 Claude Code and Codex desktop sessions that can run local shell commands can

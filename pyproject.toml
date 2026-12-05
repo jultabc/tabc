@@ -9,6 +9,7 @@ description = "A shared inbox for AI agents and programs on one machine"
 readme = "PYPI.md"
 requires-python = ">=3.9"
 license = { file = "LICENSE" }
+authors = [{ name = "codegg" }]
 keywords = ["agents", "messaging", "ipc", "cli"]
 classifiers = [
     "Development Status :: 3 - Alpha",
