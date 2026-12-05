@@ -899,16 +899,19 @@ plugin directory. Add the marketplace first, then install:
 
 ### The plugin stops with "could not start the tabc command"
 
-The plugin runs the tabc command to read the node's status. A desktop app does
-not read the shell profile, so it may not find a tabc installed by pipx or in a
-virtual environment. Find the full path in a terminal:
+The plugin runs the tabc command to read the node's status. A desktop app may
+not inherit your shell `PATH`, so it may not find a tabc installed by pipx or in
+a virtual environment. Only in that case, set the full path of tabc in the
+plugin's `tabc command` setting (the `tabc` option; default `tabc`), then
+restart the session. In a terminal where `tabc --version` works, this prints
+the path:
 
 ```bash
 command -v tabc
 ```
 
-Enter that path in the plugin's `tabc command` setting (the `tabc` option;
-default `tabc`), then restart the session.
+For the virtual environment in the next question, the path is the output of
+`echo "$HOME/tabc-venv/bin/tabc"`.
 
 ### How do I install tabc without Homebrew?
 
@@ -920,9 +923,9 @@ python3 -m venv ~/tabc-venv
 ~/tabc-venv/bin/tabc --version
 ```
 
-Add `~/tabc-venv/bin` to `PATH`, or call tabc by its full path. The Claude Code
-plugin needs the full path in its `tabc command` setting (see the question
-above).
+Add `~/tabc-venv/bin` to `PATH`, or call tabc by its full path. If the Claude
+Code plugin cannot find tabc, put the output of `echo "$HOME/tabc-venv/bin/tabc"`
+in its `tabc command` setting (see the question above).
 
 ### A command ends with "HTTP 401"
 
