@@ -887,6 +887,55 @@ tabc wait --node alice --wake-on-existing
 
 Codex threads do not need this: see the Codex queue route above.
 
+### tabc-push does not appear in the plugin search
+
+The plugin is published in this repository's marketplace, not in the default
+plugin directory. Add the marketplace first, then install:
+
+```text
+/plugin marketplace add jultabc/tabc
+/plugin install tabc-push@tabc
+```
+
+### The plugin stops with "could not start the tabc command"
+
+The plugin runs the tabc command to read the node's status. A desktop app does
+not read the shell profile, so it may not find a tabc installed by pipx or in a
+virtual environment. Find the full path in a terminal:
+
+```bash
+command -v tabc
+```
+
+Enter that path in the plugin's `tabc command` setting (the `tabc` option;
+default `tabc`), then restart the session.
+
+### How do I install tabc without Homebrew?
+
+pipx is one way. A virtual environment works with any Python 3.9 or later:
+
+```bash
+python3 -m venv ~/tabc-venv
+~/tabc-venv/bin/pip install tabc
+~/tabc-venv/bin/tabc --version
+```
+
+Add `~/tabc-venv/bin` to `PATH`, or call tabc by its full path. The Claude Code
+plugin needs the full path in its `tabc command` setting (see the question
+above).
+
+### A command ends with "HTTP 401"
+
+The bus refused the request signature. The reply does not say which check
+failed; tabd's output does (`[tabd] refused ...`). The usual causes:
+
+- The node is not registered on the bus this command reaches. Check the bus
+  address first: `TABC_BUS_URL`, otherwise `bus_url` in `~/.tabc/config.json`.
+- The node key on this machine differs from the key the bus holds.
+- This machine's clock is too far from the bus machine's clock.
+
+Retrying gives the same answer. Fix the cause, then run the command again.
+
 ### Can an adapter write `tabus.db` directly?
 
 It can technically open SQLite, but it should not. `tabd` is the HTTP write
