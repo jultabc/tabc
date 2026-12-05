@@ -1,6 +1,6 @@
-"""Check the README agent setup prompts against the CLI, tabd and each other.
+"""Check the GUIDE agent setup prompts against the CLI, tabd and each other.
 
-Reads README.md, takes the two ```text blocks under "Setting it up by asking an
+Reads GUIDE.md and README.md, takes the two ```text blocks under "Setting it up by asking an
 agent", and checks: the steps both prompts share are word for word the same,
 every tabc command in them parses with the real parser, and the tabd message they
 quote is the one tabd prints. Exits 1 on any failure.
@@ -66,7 +66,9 @@ def parses(command):
 
 with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
     readme = f.read()
-block = section(readme, "Setting it up by asking an agent")
+with open(os.path.join(ROOT, "GUIDE.md"), encoding="utf-8") as f:
+    guide = f.read()
+block = section(guide, "Setting it up by asking an agent")
 prompts = re.findall(r"```text\n(.*?)```", block, re.S)
 check("the section holds two prompts", len(prompts) == 2)
 local, remote = (steps(p) for p in prompts[:2])

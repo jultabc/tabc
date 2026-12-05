@@ -92,7 +92,7 @@ upgrade notes in the README before upgrading from 0.2.10.
   flag nothing is released. The client and the running `tabd` both need this
   release; a `tabd` that does not confirm the release makes the command exit 1,
   and whether the route was released is then unknown.
-- See [Upgrading from 0.2.9 to 0.2.10](README.md#upgrading-from-029-to-0210).
+- See [Upgrading from 0.2.9 to 0.2.10](UPGRADING.md#upgrading-from-029-to-0210).
 
 ## 0.2.9 — 2026-11-29
 
@@ -266,7 +266,7 @@ upgrade notes in the README before upgrading from 0.2.10.
   than 0.2.5 takes no lock, so the new one cannot see it.
 - Restart any running MCP adapter from its host to load the new tools and the
   `isError` change.
-- See [Upgrading from 0.2.4 to 0.2.5](README.md#upgrading-from-024-to-025).
+- See [Upgrading from 0.2.4 to 0.2.5](UPGRADING.md#upgrading-from-024-to-025).
 
 ### Known limits
 
@@ -481,7 +481,7 @@ python -m pip install --upgrade "tabc[mcp]==0.2.1"
   report `exists: false`; names are not accepted where a TAC UUID designates the
   target.
 - Structured server refusal codes and retry rules are listed in
-  [GUIDE.md](GUIDE.md#refusal-codes). MCP preserves those fields without truncation.
+  [GUIDE.md](docs/reference.md#refusal-codes). MCP preserves those fields without truncation.
 
 ### Upgrade note
 
@@ -515,4 +515,4 @@ commands resolve to 0.2.0.
 
 When replacing an installed notifier, stop the old `tabus.doorbell` first, restart
 `tabd`, then start the new notifier. See the registration notes in
-[README.md](README.md#node-identity-and-signing-keys).
+[README.md](docs/reference.md#node-identity-and-signing-keys).
