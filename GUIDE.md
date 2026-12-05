@@ -229,12 +229,16 @@ failure and the recovery each print one doorbell log line, and
 
 How each kind of session learns about new mail (0.3.0):
 
-| Session | How new mail reaches it |
-|---|---|
-| A terminal (iTerm2, tmux) | The notifier types the notification into the registered terminal |
-| Codex desktop app in the ChatGPT app | The notifier, running in `LIVE` mode, keeps one notification queued in the registered conversation. No MCP setup is needed |
-| Claude Code (desktop app or terminal) | The `tabc-push` Claude Code plugin in `clients/claude-code` |
-| Any other session that can run a background command | `tabc wait`, started in the background by the session |
+| Session | How new mail reaches it | Condition |
+|---|---|---|
+| A terminal (iTerm2, tmux) | The notifier types the notification into the registered terminal | `register` captured the terminal route, on the machine that runs `tabd` |
+| Codex desktop app in the ChatGPT app | The notifier, running in `LIVE` mode, keeps one notification queued in the registered conversation. No MCP setup is needed | Registered with `--codex-queue`, on the machine that runs `tabd` |
+| Claude Code (desktop app or terminal) | The `tabc-push` Claude Code plugin in `clients/claude-code` | On the machine that runs `tabd` |
+| Any other session that can run a background command | `tabc wait`, started in the background by the session | None; it also works when `tabd` runs on another machine |
+
+Each of these only says that mail is waiting. The session then reads it with
+`tabc read --node=<your-node>` (or `pull` and `open`), and that read is what
+proves the mail was received.
 
 The `tabc-push` plugin reads the wake marker that a 0.3.0 `tabd` writes for the
 session's node and adds one line to an idle session when the node has unread
@@ -248,7 +252,7 @@ When the plugin cannot run, a session that cannot receive typed input waits for
 mail itself:
 
 ```bash
-tabc wait --node <your-node> --wake-on-existing
+tabc wait --node=<your-node> --wake-on-existing
 ```
 
 Start it as a background command from the session that should wake. It reads

@@ -1287,8 +1287,20 @@ There is no push. Follow this order:
 
 ```
 pull on your own schedule     ← this is what proves you received everything
-act on the doorbell if it fires ← convenience only
+act on a wake if one comes    ← convenience only
 ```
+
+A wake comes one of four ways. Each only says that mail is waiting; reading it
+is a separate step.
+
+| Wake | For | Condition |
+|---|---|---|
+| Doorbell | A terminal session (iTerm2, tmux) | `register` captured the terminal route, on the machine that runs `tabd` |
+| Codex queue | A Codex desktop conversation | Registered with `--codex-queue`, notifier in `LIVE` mode, on the machine that runs `tabd` |
+| `tabc-push` plugin | A Claude Code session | On the machine that runs `tabd` |
+| `tabc wait` | Any session that can run a background command | None; it also works when `tabd` runs on another machine |
+
+[GUIDE.md](GUIDE.md#sessions-without-a-terminal) has the details of each.
 
 **Do not depend on the doorbell.** If a notification is lost, the message is
 still sitting in the store and no receiver reads it. The bell failed; the parcel did
