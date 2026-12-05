@@ -233,7 +233,7 @@ How each kind of session learns about new mail (0.3.0):
 |---|---|---|
 | A terminal (iTerm2, tmux) | The notifier types the notification into the registered terminal | `register` captured the terminal route, on the machine that runs `tabd` |
 | Codex desktop app in the ChatGPT app | The notifier, running in `LIVE` mode, keeps one notification queued in the registered conversation. No MCP setup is needed | `register --kind codex --auto-enter on` captured a Codex queue route (`--codex-queue` only removes the terminal fallback); the notifier runs in `LIVE` mode on the machine that runs `tabd`, and the Codex app is on that machine too |
-| Claude Code (desktop app or terminal) | The `tabc-push` Claude Code plugin in `clients/claude-code` | On the machine that runs `tabd` |
+| Claude Code (desktop app or terminal) | The `tabc-push` Claude Code plugin in `clients/claude-code` | None; it also works when `tabd` runs on another machine, where it asks `tabd` every 10 seconds |
 | Any other session that can run a background command | `tabc wait`, started in the background by the session | None; it also works when `tabd` runs on another machine |
 
 Each of these only says that mail is waiting. The session then reads it with
@@ -242,9 +242,10 @@ proves the mail was received.
 
 The `tabc-push` plugin reads the wake marker that a 0.3.0 `tabd` writes for the
 session's node and adds one line to an idle session when the node has unread
-mail. Install it with `/plugin marketplace add jultabc/tabc` and
-`/plugin install tabc-push@tabc`, then set the node once per session with
-`/tabc-node <your-node>`. See `clients/claude-code/README.md`.
+mail. On a machine without that marker file (`tabd` runs elsewhere) it asks
+`tabd` with `tabc status --lean` every 10 seconds instead. Install it with
+`/plugin marketplace add jultabc/tabc` and `/plugin install tabc-push@tabc`,
+then set the node once per session with `/tabc-node <your-node>`. See `clients/claude-code/README.md`.
 
 ### Fallback: `tabc wait`
 

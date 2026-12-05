@@ -167,6 +167,46 @@ check(
     core.shouldAlert(t) && !t.restAlerted,
 );
 
+// no marker on this machine (tabd runs elsewhere): ask tabd every REMOTE_POLL_CHECKS ticks
+{
+    let r = started("nina", 7, 0);
+    const asked: number[] = [];
+    for (let i = 1; i <= 3 * core.REMOTE_POLL_CHECKS; i++) {
+        const step = core.applyMarker(r, "nina", r.pick, undefined);
+        r = step.state;
+        if (step.needHelper) asked.push(i);
+    }
+    check(
+        "remote: helper asked on the first miss, then every REMOTE_POLL_CHECKS",
+        JSON.stringify(asked) ===
+            JSON.stringify([1, 1 + core.REMOTE_POLL_CHECKS, 1 + 2 * core.REMOTE_POLL_CHECKS]),
+        asked,
+    );
+    const got = core.applyHelper(r, "nina", r.pick, { kind: "ok", lean: LEAN(8, 1) });
+    check(
+        "remote: a helper answer with new mail is fresh and alerts",
+        got.fresh && core.shouldAlert(got.state),
+        got,
+    );
+    check(
+        "remote: a helper answer keeps the miss count",
+        got.state.missing === r.missing,
+        got.state.missing,
+    );
+    const back = core.applyMarker(got.state, "nina", r.pick, MARK(8, 1));
+    check(
+        "a readable marker again resets the miss count",
+        back.state.missing === 0 && back.fresh,
+        back,
+    );
+    const odd = core.applyMarker(back.state, "nina", r.pick, MARK(9, 1, "b9"));
+    check(
+        "a marker of another boot counts as a miss",
+        odd.needHelper && odd.state.missing === 1,
+        odd,
+    );
+}
+
 // one in flight at a time
 t = core.startAlert(started("nina", 7, 1));
 check("one alert in flight at a time", !core.shouldAlert(t));
@@ -467,10 +507,12 @@ check(
 import json, sys
 from tabus import wake_marker as w
 from tabus import nodekey
+from tabus import wake
 given = json.loads(sys.stdin.read())
 cases = given["cases"]
 out = {"consts": {"MARKER_VERSION": w.MARKER_VERSION, "LEAN_CHECK_SEC": w.LEAN_CHECK_SEC,
-  "STALE_CHECKS": w.STALE_CHECKS, "RECHECK_SEC": w.RECHECK_SEC, "LEAN_EXIT_DEADLINE_SEC": w.LEAN_EXIT_DEADLINE_SEC},
+  "STALE_CHECKS": w.STALE_CHECKS, "RECHECK_SEC": w.RECHECK_SEC, "LEAN_EXIT_DEADLINE_SEC": w.LEAN_EXIT_DEADLINE_SEC,
+  "EVERY_DEFAULT": wake.EVERY_DEFAULT},
   "parsed": [w.parse_marker(c) for c in cases],
   "line": w.marker_line("b1", 7, 2, "[dm] 2 unread")}
 from tabus import cli
@@ -520,6 +562,11 @@ print(json.dumps(out))
         );
         check("SSOT: STALE_CHECKS", c.STALE_CHECKS === core.STALE_CHECKS, c);
         check("SSOT: RECHECK_SEC", c.RECHECK_SEC * 1000 === core.RECHECK_MS, c);
+        check(
+            "SSOT: remote poll period = tabc wait EVERY_DEFAULT",
+            c.EVERY_DEFAULT * 1000 === core.CHECK_MS * core.REMOTE_POLL_CHECKS,
+            c,
+        );
         check(
             "SSOT: helper timeout = LEAN_EXIT_DEADLINE_SEC",
             c.LEAN_EXIT_DEADLINE_SEC * 1000 === core.HELPER_TIMEOUT_MS,

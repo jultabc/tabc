@@ -55,7 +55,7 @@ function engine(id: string) {
         process: {
             run: async (argv: string[]) => {
                 const node = argv.find((a) => a.startsWith("--node="))?.slice("--node=".length);
-                const unread = node === "ann" ? 1 : 0;
+                const unread = node === "ann" || node === "cy" ? 1 : 0;
                 return {
                     exitCode: 0,
                     stdout: JSON.stringify({
@@ -91,4 +91,24 @@ const ok =
     submitted[0].startsWith("A: ") &&
     submitted[0].includes("node ann");
 console.log(ok ? "PASS two sessions do not mix" : "FAIL two sessions mixed");
-process.exit(ok ? 0 : 1);
+
+// a node whose marker file is not on this machine (tabd runs elsewhere)
+const C = engine("C");
+const runs: string[] = [];
+const run = C.process.run;
+C.process.run = async (argv: string[]) => {
+    runs.push(argv.join(" "));
+    return run(argv);
+};
+const first = timers.length;
+await hooks["session.start"](C, {}, next);
+await hooks["tool.run"](C, { node: "cy" }, next);
+const tickC = timers[first];
+for (let i = 0; i < 10; i++) await tickC();
+const remoteOk =
+    runs.length === 3 &&
+    submitted.filter((t) => t.startsWith("C: ") && t.includes("node cy")).length === 1;
+console.log(
+    `${remoteOk ? "PASS" : "FAIL"} no marker file: 10 ticks ask tabd 2 times and alert once — runs ${runs.length}`,
+);
+process.exit(ok && remoteOk ? 0 : 1);

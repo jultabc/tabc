@@ -19,7 +19,9 @@ upgrade notes in the README before upgrading from 0.2.10.
   for the machine that runs the bus and one for joining a bus elsewhere.
 - Claude Code plugin `tabc-push` in `clients/claude-code`. It wakes an idle
   Claude Code session when the session's node has unread mail. It reads the
-  tabd wake marker and needs no background command. See its README.
+  tabd wake marker and needs no background command. On a machine without
+  the marker file (tabd runs elsewhere) it asks tabd with `tabc status --lean`
+  every 10 seconds instead. See its README.
 - Wake marker: for each node that asked with `/status?lean=1`, tabd counts
   unopened mail every two seconds and writes one line under
   `wake/<port>/` in the state directory. `tabc wait` with default options

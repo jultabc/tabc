@@ -12,11 +12,13 @@ import os
 import re
 import shlex
 import sys
+import tempfile
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from tabus import cli  # noqa: E402
+from tabus import cli, paths  # noqa: E402
 
 failures = []
 
@@ -80,11 +82,50 @@ check(
     "the local prompt continues past a busy port only when tabd holds it",
     "lsof" in local.get("2", "") and "only if the listener is tabd" in local.get("2", ""),
 )
-for label, step2 in (("local", local.get("2", "")), ("remote", remote.get("2", ""))):
-    check(
-        f"{label}: step 2 pins TABC_BUS_URL for every tabc command",
-        "TABC_BUS_URL=" in step2 and "for every tabc command" in step2,
-    )
+check(
+    "local: step 2 pins TABC_BUS_URL for every tabc command",
+    "TABC_BUS_URL=" in local.get("2", "") and "for every tabc command" in local.get("2", ""),
+)
+REMOTE_CONFIG = '`{"bus_url": "<bus-url>"}`'
+check(
+    "remote: step 2 writes bus_url to config.json, which the plugin's tabc also reads",
+    REMOTE_CONFIG in remote.get("2", "")
+    and "`~/.tabc/config.json`" in remote.get("2", "")
+    and "Claude Code plugin" in remote.get("2", ""),
+)
+check(
+    "remote: step 2 says TABC_BUS_URL wins over the file",
+    "`TABC_BUS_URL`" in remote.get("2", "") and "wins over that file" in remote.get("2", ""),
+)
+with tempfile.TemporaryDirectory() as home:
+    with open(os.path.join(home, "config.json"), "w", encoding="utf-8") as f:
+        f.write(REMOTE_CONFIG.strip("`").replace("<bus-url>", "http://192.0.2.1:8765"))
+    env = {k: v for k, v in os.environ.items() if k != "TABC_BUS_URL"}
+    env["TABC_HOME"] = home
+    with mock.patch.dict(os.environ, env, clear=True):
+        from_file = paths.bus_url()
+    env["TABC_BUS_URL"] = "http://127.0.0.1:9"
+    with mock.patch.dict(os.environ, env, clear=True):
+        from_env = paths.bus_url()
+check("remote: the step 2 config.json is read as the bus URL", from_file == "http://192.0.2.1:8765")
+check("remote: TABC_BUS_URL wins over config.json", from_env == "http://127.0.0.1:9")
+LOCAL_FALLBACK = "else `http://127.0.0.1:<port>` with `port` from that file (8765 when unset)"
+check(
+    "local: without the variable the plugin's tabc falls back to config.json, then its port",
+    "may not inherit `TABC_BUS_URL`" in local.get("2", "")
+    and LOCAL_FALLBACK in local.get("2", "")
+    and "If that address is not the one tabd listens on, set `bus_url`" in local.get("2", ""),
+)
+for config, want in (("{}", "http://127.0.0.1:8765"), ('{"port": 9876}', "http://127.0.0.1:9876"),
+                     ('{"port": 9876, "bus_url": "http://127.0.0.1:9877"}', "http://127.0.0.1:9877")):
+    with tempfile.TemporaryDirectory() as home:
+        with open(os.path.join(home, "config.json"), "w", encoding="utf-8") as f:
+            f.write(config)
+        env = {k: v for k, v in os.environ.items() if k not in ("TABC_BUS_URL", "TABC_PORT")}
+        env["TABC_HOME"] = home
+        with mock.patch.dict(os.environ, env, clear=True):
+            got = paths.bus_url()
+    check(f"local: config {config} without the variable resolves to {want}", got == want)
 check(
     "local: the pinned bus URL is this machine's loopback",
     "TABC_BUS_URL=http://127.0.0.1:" in local.get("2", ""),
@@ -100,10 +141,11 @@ for label, step4 in (("local", local.get("4", "")), ("remote", remote.get("4", "
         and "tabc read --node=<node>" in step4
         and "start `tabc wait` again" in step4,
     )
-check("local: the Claude Code plugin is offered", "/plugin install tabc-push@tabc" in local.get("4", ""))
+for label, step4 in (("local", local.get("4", "")), ("remote", remote.get("4", ""))):
+    check(f"{label}: the Claude Code plugin is offered", "/plugin install tabc-push@tabc" in step4)
 check(
-    "remote: the plugin is not offered, because its marker file is local to tabd",
-    "/plugin install" not in remote.get("4", "") and "plugin does not work" in remote.get("4", ""),
+    "remote: the plugin's 10-second ask is stated",
+    "asks the bus every 10 seconds" in remote.get("4", ""),
 )
 
 commands = sorted(

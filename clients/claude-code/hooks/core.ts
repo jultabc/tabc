@@ -1,6 +1,7 @@
 export const CHECK_MS = 2_000;
 export const RECHECK_MS = 300_000;
 export const STALE_CHECKS = 5;
+export const REMOTE_POLL_CHECKS = 5;
 export const HELPER_TIMEOUT_MS = 60_000;
 export const TRIES_PER_REST = 3;
 export const MARKER_VERSION = "v4";
@@ -49,6 +50,7 @@ export type State = {
     inflightRest: number | undefined;
     busy: boolean;
     unchanged: number;
+    missing: number;
     unsupported: string | undefined;
     noticed: boolean;
     heldUnread: number | undefined;
@@ -75,6 +77,7 @@ export function initial(node: string | undefined): State {
         inflightRest: undefined,
         busy: false,
         unchanged: 0,
+        missing: 0,
         unsupported: undefined,
         noticed: false,
         heldUnread: undefined,
@@ -137,6 +140,7 @@ export function setNode(s: State, node: string): State {
         pick: s.pick + 1,
         sample: undefined,
         unchanged: 0,
+        missing: 0,
         unsupported: undefined,
         noticed: false,
         heldUnread: undefined,
@@ -268,8 +272,15 @@ export function applyMarker(
         return { state: s, needHelper: false, fresh: false };
     if (s.sample === undefined)
         return { state: s, needHelper: true, fresh: false };
-    if (found === undefined || found.boot !== s.sample.boot)
-        return { state: s, needHelper: true, fresh: false };
+    if (found === undefined || found.boot !== s.sample.boot) {
+        const missing = s.missing + 1;
+        return {
+            state: { ...s, missing },
+            needHelper: (missing - 1) % REMOTE_POLL_CHECKS === 0,
+            fresh: false,
+        };
+    }
+    if (s.missing !== 0) s = { ...s, missing: 0 };
     const order = compareSeq(s.sample, found.seq, found.unread);
     if (order === "mismatch")
         return { state: s, needHelper: true, fresh: false };

@@ -5,9 +5,13 @@ A Claude Code plugin. It wakes a Claude session when the session's tabc node has
 ## Requirements
 
 - tabc 0.3.0 or later (`tabc status --lean`).
-- A tabd 0.3.0 on the same machine. tabd writes the wake marker into its own
-  state directory, so a session that reaches a bus on another machine has no
-  marker to read; use `tabc wait` there.
+- A tabd 0.3.0. On the machine that runs tabd the plugin reads the wake
+  marker every 2 seconds. On another machine there is no marker file, and the
+  plugin asks tabd with `tabc status --lean` every 10 seconds instead.
+- The `tabc` that the plugin starts finds the bus by `TABC_BUS_URL` in the
+  app's environment, then `bus_url` in `~/.tabc/config.json`. An app started
+  from the Dock does not read the shell profile, so when the bus is on another
+  machine, put `bus_url` in `config.json`.
 
 ## Install
 
@@ -31,6 +35,7 @@ The setting `tabc` is the path of the tabc command (default `tabc`).
 - If the session is idle and there is unread mail, it injects `tabc-push: ... (node N)` into the conversation. It injects once per idle period.
 - It does not inject while the session is working. It counts again when the turn ends.
 - At start, every 5 minutes, and when the marker has not changed for 10 seconds, it re-syncs with `tabc status --node N --lean`.
+- If the marker file cannot be read, or holds another boot value, it re-syncs at once and then every 10 seconds while that lasts. This is the normal mode when tabd runs on another machine.
 - It injects only when this tick's marker read or re-sync succeeded. A sequence number lower than the known one does not count as success. The same sequence number with a different unread count does not count either.
 - If `tabc` does not know `--lean`, or tabd does not write the marker, the plugin stops. At the next idle period it injects one message that tells you to run `tabc wait`. It checks again every 5 minutes.
 - If the server refuses the request (HTTP 400, 401 or 403), it injects advice to check the node key and registration instead of advice to run `tabc wait`.
