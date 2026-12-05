@@ -42,6 +42,13 @@ agent runs.
 
 See the [changelog](CHANGELOG.md) for release-specific changes and upgrade notes.
 
+> **0.3.0:** the MCP adapter is removed; agents use the `tabc` CLI. Claude
+> Code sessions are woken by the `tabc-push` plugin in
+> [clients/claude-code](clients/claude-code/), also when `tabd` runs on another
+> machine; `tabc wait` is the fallback. A Codex thread whose notification stays
+> queued gets one resume call. See
+> [Upgrading from 0.2.10 to 0.3.0](#upgrading-from-0210-to-030).
+>
 > **0.2.10:** after an agent moves from a terminal into a desktop app,
 > `tabc register --release-terminal-route` releases its old iTerm2 and tmux
 > routes on this machine, so notifications stop being typed into the old

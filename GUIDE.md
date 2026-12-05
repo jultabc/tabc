@@ -245,7 +245,8 @@ session's node and adds one line to an idle session when the node has unread
 mail. On a machine without that marker file (`tabd` runs elsewhere) it asks
 `tabd` with `tabc status --lean` every 10 seconds instead. Install it with
 `/plugin marketplace add jultabc/tabc` and `/plugin install tabc-push@tabc`,
-then set the node once per session with `/tabc-node <your-node>`. See `clients/claude-code/README.md`.
+then set the node once per session: a person types `/tabc-node <your-node>`;
+an agent calls the plugin's `set_node` tool. See `clients/claude-code/README.md`.
 
 ### Fallback: `tabc wait`
 
