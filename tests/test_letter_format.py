@@ -74,6 +74,7 @@ BROKEN_FIELDS = {
     "relative path": lambda d: attachment(d).update(path="captures/a.png"),
     "dotdot path": lambda d: attachment(d).update(path="/tmp/../a.png"),
     "empty segment path": lambda d: attachment(d).update(path="/tmp//a.png"),
+    "trailing slash path": lambda d: attachment(d).update(path="/tmp/a.png/"),
     "NUL in path": lambda d: attachment(d).update(path="/tmp/a\x00b.png"),
     "U+0085 in path": lambda d: attachment(d).update(path="/tmp/a\u0085b.png"),
     "name with slash": lambda d: attachment(d).update(name="../a.png"),
@@ -180,7 +181,7 @@ CLASSIFY_CASES = [
 
 class Rules(unittest.TestCase):
     def test_each_broken_field_is_caught_by_check(self):
-        self.assertEqual(len(BROKEN_FIELDS), 29)
+        self.assertEqual(len(BROKEN_FIELDS), 30)
         for label, change in BROKEN_FIELDS.items():
             d = copy.deepcopy(example("image-with-origin.json"))
             change(d)
@@ -346,7 +347,7 @@ class RandomBodies(unittest.TestCase):
 def _structured_changes(rnd, count):
     pool = [
         None, True, False, 0, 1, -1, 1.0, 1.5, 2**53, "", "a", "x" * 300, "x" * 256, "\n", "a\nb",
-        "/a//b", "/a/../b", "/ok/file.png", "image/png", "Image/png", "image/png\n", "A" * 64,
+        "/a//b", "/a/../b", "/ok/file.png", "/ok/dir/", "image/png", "Image/png", "image/png\n", "A" * 64,
         "9f2c1e0b7a6d5c4b3a291807f6e5d4c3b2a1908f7e6d5c4b3a2918070f6e5d4c",
         "2026-01-01T00:00:00Z", "2026-02-31T00:00:00Z", "2026-01-01T00:00:00.1234567890Z",
         "2026-01-01T00:00:00+23:59", "2026-01-01T00:00:00+24:00", "2026-01-01 00:00:00Z",

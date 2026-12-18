@@ -153,10 +153,13 @@
                             },
                             {
                                 "pattern": "//"
+                            },
+                            {
+                                "pattern": "/$"
                             }
                         ]
                     },
-                    "description": "Absolute path, no control characters, no . or .. segments, no empty segments."
+                    "description": "Absolute path, no control characters, no . or .. segments, no empty segments, no trailing slash."
                 },
                 "width": {
                     "type": "integer",

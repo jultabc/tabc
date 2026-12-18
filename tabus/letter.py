@@ -294,6 +294,7 @@ def _attachment_error(path, att):
         or CONTROL_RE.search(file_path)
         or _PATH_DOT_RE.search(file_path)
         or "//" in file_path
+        or file_path.endswith("/")
     ):
         return (
             f"{path}.path: must be absolute, with no control character, "

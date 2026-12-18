@@ -413,6 +413,35 @@ class TacLetters(Fresh):
             os.remove(os.path.join(home, "config.json"))
 
 
+class FileGetLeavesTheLetterUnread(Fresh):
+    def test_file_get_on_an_unread_letter_claims_it_like_open_and_read_still_shows_it(self):
+        attached = self.write("still-unread.txt", b"y")
+        code, out = send("alice", ["bob"], body="unread until read", file=[attached])
+        letter_id = self.sent_id(out)
+        os.makedirs(HOME_DIR, exist_ok=True)
+        config = os.path.join(HOME_DIR, "config.json")
+        with open(config, "w", encoding="utf-8") as f:
+            json.dump({"attach_dirs": [self.dir]}, f)
+        outdir = os.path.join(self.dir, "got")
+        os.makedirs(outdir)
+        try:
+            code, out = run(cli.fn_file, action="get", id=letter_id, number=1, out=outdir, node="bob", tac=None)
+            self.assertEqual(code, 0, out)
+        finally:
+            os.remove(config)
+        con = sqlite3.connect(DB_PATH)
+        try:
+            state = con.execute(
+                "SELECT d.state FROM deliveries d WHERE d.message_id=? AND d.recipient_id='bob'", (letter_id,)
+            ).fetchone()[0]
+        finally:
+            con.close()
+        self.assertEqual(state, "CLAIMED")
+        code, out = run(cli.fn_read, node="bob", limit=50)
+        self.assertEqual(code, 0, out)
+        self.assertIn("unread until read", out)
+
+
 class FetchedOnThisMachine(Fresh):
     def test_f6_the_same_path_missing_here_is_not_fetched_and_f6b_present_is(self):
         folder = os.path.join(self.dir, "shared")

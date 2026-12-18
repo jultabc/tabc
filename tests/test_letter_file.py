@@ -282,6 +282,14 @@ class Refusals(Folders):
         self.write(path)
         self.assertRefused("outside the allowed", att=attachment(path))
 
+    def test_a_path_that_names_a_folder_or_ends_in_a_slash_is_refused(self):
+        for label, path in {
+            "the allowed folder with a slash": self.allowed + "/",
+            "a file with a slash": self.path + "/",
+        }.items():
+            with self.subTest(label):
+                self.assertRefused("does not name a file", att=dict(attachment(self.path), path=path))
+
     def test_a_folder_name_that_only_starts_like_an_allowed_folder(self):
         sibling = self.allowed + "-more"
         os.makedirs(sibling)
@@ -461,6 +469,14 @@ class Command(Folders):
         self.set_dirs([self.allowed])
         cli.call = FakeBus(self.letter_body(attachment(self.path)))
         self.assertEqual(self.run_get(out=STATE)[0], 2)
+
+    def test_a_path_with_a_trailing_slash_is_a_format_error_exit_1(self):
+        self.set_dirs([self.allowed])
+        cli.call = FakeBus(self.letter_body(dict(attachment(self.path), path=self.path + "/")))
+        code, out = self.run_get()
+        self.assertEqual((code, out.count("\n")), (1, 1), out)
+        self.assertIn("format-error", out)
+        self.assertEqual(self.left_in_out(), [])
 
     def test_a_letter_with_a_line_break_in_an_error_is_exit_1_with_one_line(self):
         self.set_dirs([self.allowed])

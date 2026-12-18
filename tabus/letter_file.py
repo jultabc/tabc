@@ -280,6 +280,8 @@ def fetch(att, allowed_dirs, out_dir, forbidden=None, before_open=None, before_p
         if after_check:
             after_check()
         rel = _components(att["path"][len(root.rstrip("/")) :])
+        if not rel or att["path"].endswith("/"):
+            raise FetchRefused("path does not name a file")
         data = _read_source(att, held[root], rel, before_open)
         _publish(out_fd, att["name"], data, before_publish, link)
     finally:
