@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 — unreleased
+## 0.3.1 — 2026-12-18
 
 0.3.1 adds the letter format v1: a message body that is one JSON object with
 a text, optional labelled fields and optional file attachments. The ledger,
