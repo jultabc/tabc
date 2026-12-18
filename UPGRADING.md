@@ -42,7 +42,8 @@ lists what changed.
 ### Upgrading from 0.3.0 to 0.3.1
 
 0.3.1 does not change the ledger schema, the wire protocol or `tabd`. Install it
-on every machine that runs `tabc`; `tabd` can stay on 0.3.0:
+on every machine that runs `tabc`; `tabd` can stay on 0.3.0 until
+`attach_dirs` is added (see below):
 
 ```bash
 python -m pip install --upgrade "tabc==0.3.1"
@@ -57,6 +58,10 @@ python -m pip install --upgrade "tabc==0.3.1"
   link-free folders you accept attachments from to `~/.tabc/config.json`, for
   example `{"attach_dirs": ["/path/to/folder"]}`. A wrong value stops every
   command with the file and key named, like the other settings.
+- Versions before 0.3.1 refuse `attach_dirs` as an unknown key, and every
+  command and `tabd` of theirs then stops. Before adding the key, upgrade every
+  `tabc` and `tabd` that reads the same state folder to 0.3.1. Before going back
+  to an older version, remove the key.
 
 ### Upgrading from 0.2.10 to 0.3.0
 

@@ -991,7 +991,10 @@ otherwise it prints `not fetched (<reason>)` and exits 1:
    letter.
 2. `attach_dirs` in `config.json` lists a folder that contains the path. There
    is no default: `{"attach_dirs": ["/path/to/folder"]}`. Entries are absolute
-   and written plainly (no `.`, `..`, doubled or trailing slash).
+   and written plainly (no `.`, `..`, doubled or trailing slash). Versions
+   before 0.3.1 refuse this key and stop, so upgrade every `tabc` and `tabd`
+   that reads the same state folder before adding it, and remove it before
+   going back.
 3. No folder on the way to an allowed folder, to the output folder, or to the
    file is a link, and neither folder is, holds or lies inside tabc's state
    folder or a folder with a ledger file. Use real paths: on macOS `/tmp` and
