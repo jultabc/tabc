@@ -1688,7 +1688,7 @@ def _letter_body_for_file(a, node):
             print("not fetched (no such tac)")
             sys.exit(1)
         if code != 200:
-            print(f"not fetched ({r.get('error') or f'the server answered {code}'})")
+            print(f"not fetched ({letter_view.line(r.get('error') or f'the server answered {code}')})")
             sys.exit(1)
         wanted = a.id.lower()
         found = [m for m in r.get("messages", []) if str(m.get("id", "")).startswith(wanted)]
@@ -1698,7 +1698,7 @@ def _letter_body_for_file(a, node):
         return found[0].get("body") or ""
     code, r = call("POST", MAPPING["open"], {"node": node, "message_id": a.id}, node=node)
     if code != 200:
-        print(f"not fetched ({r.get('error') or r})")
+        print(f"not fetched ({letter_view.line(r.get('error') or r)})")
         sys.exit(1)
     return r.get("body") or ""
 
@@ -1712,7 +1712,7 @@ def fn_file(a):
     try:
         allowed = paths.attach_dirs()
     except paths.ConfigError as e:
-        print(f"config error: {e}")
+        print(f"config error: {letter_view.line(e)}")
         sys.exit(2)
     if not allowed:
         print(
@@ -1736,12 +1736,14 @@ def fn_file(a):
     try:
         copy = letter_file.fetch(attachments[a.number - 1], allowed, a.out)
     except letter_file.FetchSetup as e:
-        print(f"config error: {e}")
+        print(f"config error: {letter_view.line(e)}")
         sys.exit(2)
     except letter_file.FetchRefused as e:
-        print(f"not fetched ({e})")
+        print(f"not fetched ({letter_view.line(e)})")
         sys.exit(1)
-    print(f"fetched {copy}")
+    print(f"fetched {letter_view.line(copy.path)}")
+    if copy.left:
+        print(f"warning: {letter_view.line(copy.left)}")
     print("local copy (sender device not verified)")
 
 

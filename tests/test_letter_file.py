@@ -116,8 +116,9 @@ class Folders(unittest.TestCase):
 
 class Copying(Folders):
     def test_a_file_in_an_allowed_folder_is_copied_byte_for_byte(self):
-        copy = self.fetch()
+        copy, left = self.fetch()
         self.assertEqual(copy, os.path.join(self.out, "picture.bin"))
+        self.assertIsNone(left)
         with open(copy, "rb") as f:
             self.assertEqual(f.read(), DATA)
         self.assertEqual(self.left_in_out(), ["picture.bin"])
@@ -193,7 +194,7 @@ class Settings(Folders):
         a_file = os.path.join(self.root, "a-file")
         self.write(a_file)
         under_a_file = os.path.join(a_file, "state")
-        self.assertTrue(self.fetch(forbidden=[missing, under_a_file]).endswith("picture.bin"))
+        self.assertTrue(self.fetch(forbidden=[missing, under_a_file]).path.endswith("picture.bin"))
 
     def test_an_allowed_folder_with_a_link_in_its_path_is_refused(self):
         link = os.path.join(self.root, "via-link")
@@ -251,7 +252,7 @@ class Settings(Folders):
             os.rename(self.allowed, moved)
             os.symlink(elsewhere, self.allowed)
 
-        copy = self.fetch(after_check=swap)
+        copy = self.fetch(after_check=swap).path
         with open(copy, "rb") as f:
             self.assertEqual(f.read(), DATA)
 
@@ -485,6 +486,44 @@ class Command(Folders):
         self.assertEqual(code, 0, out)
         self.assertIn(f"fetched {os.path.join(self.out, 'picture.bin')}", out)
         self.assertIn("local copy (sender device not verified)", out)
+
+    def test_a_copy_whose_temporary_file_stays_is_exit_0_with_a_warning_naming_it(self):
+        self.set_dirs([self.allowed])
+        cli.call = FakeBus(self.letter_body(attachment(self.path)))
+        real_unlink = os.unlink
+
+        def failing_unlink(path, *args, **kwargs):
+            if os.path.basename(str(path)).startswith(letter_file.TEMP_PREFIX):
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real_unlink(path, *args, **kwargs)
+
+        os.unlink = failing_unlink
+        try:
+            code, out = self.run_get()
+        finally:
+            os.unlink = real_unlink
+        left = [n for n in self.left_in_out() if n.startswith(letter_file.TEMP_PREFIX)]
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"fetched {os.path.join(self.out, 'picture.bin')}", out)
+        self.assertEqual(len(left), 1)
+        self.assertIn(f"warning: could not remove the temporary file {left[0]}", out)
+        self.assertIn("picture.bin", self.left_in_out())
+        for name in self.left_in_out():
+            os.remove(os.path.join(self.out, name))
+
+    def test_an_attachment_name_with_a_direction_mark_is_shown_escaped_and_saved_as_it_is(self):
+        self.set_dirs([self.allowed])
+        name = "gnp\u202eexe.bin"
+        cli.call = FakeBus(self.letter_body(attachment(self.path, name=name)))
+        code, out = self.run_get()
+        self.assertEqual(code, 0, out)
+        self.assertIn("gnp\\u{202E}exe.bin", out)
+        self.assertNotIn("\u202e", out)
+        self.assertIn(name, self.left_in_out())
+        code, out = self.run_get()
+        self.assertEqual(code, 1)
+        self.assertIn("gnp\\u{202E}exe.bin already exists", out)
+        self.assertNotIn("\u202e", out)
 
     def test_no_setting_is_exit_2_and_names_the_file_to_edit(self):
         cli.call = FakeBus(self.letter_body(attachment(self.path)))

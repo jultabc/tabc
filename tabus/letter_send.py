@@ -71,6 +71,8 @@ def _attachment(path: str) -> dict:
     Raises SendBodyError when the file cannot be read, is not a regular file, or is over
     letter.MAX_ATTACHMENT_BYTES.
     """
+    if path.endswith("/"):
+        raise SendBodyError(f"{path}: not a regular file")
     absolute = os.path.realpath(path)
     try:
         fd = os.open(absolute, os.O_RDONLY | os.O_NONBLOCK)

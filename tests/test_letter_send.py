@@ -279,6 +279,11 @@ class FileOption(Fresh):
         sent = json.loads(letter_send.build_letter("t", [os.path.join(linked, "note.txt")]))
         self.assertEqual(sent["attachments"][0]["path"], os.path.join(os.path.realpath(real), "note.txt"))
 
+    def test_a_file_path_ending_in_a_slash_is_refused(self):
+        path = self.write("plain.txt", b"x")
+        with self.assertRaises(letter_send.SendBodyError):
+            letter_send.build_letter("t", [path + "/"])
+
     def test_an_image_has_the_image_type(self):
         path = self.write("pic.png", b"\x89PNG not really")
         sent = json.loads(letter_send.build_letter("t", [path]))

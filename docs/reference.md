@@ -949,7 +949,8 @@ an integer at most 2^53 - 1 in size; `NaN`, `Infinity`, a lone surrogate and a
 key that appears twice anywhere in the letter are refused.
 
 Control characters and text direction marks (U+061C, U+200E, U+200F,
-U+202A to U+202E, U+2066 to U+2069) in a letter are shown as `\u{XXXX}`; only
+U+202A to U+202E, U+2066 to U+2069) in a letter, and in what `file get`
+prints, are shown as `\u{XXXX}`; only
 newline and tab in `text`, in field values and in the raw text under a
 format-error or unknown-version header stay. Names, attachment data and error lines are
 shown on one line. `read` and `open` never open, list or stat an attachment
@@ -999,6 +1000,9 @@ otherwise it prints `not fetched (<reason>)` and exits 1:
    `sha256` the letter states. It is at most 32 MiB.
 5. The copy is written to a temporary file in the output folder and published
    with a hard link, so a file that already has the name is never replaced.
+   When the copy is made but the temporary file cannot be removed, it exits 0
+   and adds `warning: could not remove the temporary file <name> (<reason>)`;
+   the copy is kept.
 
 Exit 0 copied, 1 not copied, 2 no allowed folder is set, a folder cannot be
 used, or the attachment number is below 1. On success it prints the path and `local copy (sender device not

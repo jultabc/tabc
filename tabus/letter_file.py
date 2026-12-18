@@ -20,6 +20,7 @@ import hashlib
 import os
 import secrets
 import stat
+from typing import NamedTuple, Optional
 
 from . import letter
 
@@ -37,6 +38,13 @@ class FetchRefused(Exception):
 _MISSING_ERRNOS = (errno.ENOENT, errno.ENOTDIR)
 # link errors that mean the file system has no hard links
 _NO_LINK_ERRNOS = (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV)
+
+
+class Fetched(NamedTuple):
+    """A copy that was made: its path, and why a temporary file is left beside it (None when none is)."""
+
+    path: str
+    left: Optional[str]
 
 
 class FetchSetup(Exception):
@@ -204,7 +212,10 @@ def _read_source(att, directory, rel, before_open):
 
 def _publish(out_fd, name, data, before_publish, link):
     """Writes `data` to a temporary file in the open folder `out_fd` and hard-links it
-    to `name`. Raises FetchRefused; the temporary file is removed on every path."""
+    to `name`, then removes the temporary file. Returns None, or the reason the temporary
+    file is still there when only its removal failed after `name` was made. Raises
+    FetchRefused when `name` was not made; the reason a temporary file could not be removed
+    is then added to that reason."""
     temp = TEMP_PREFIX + secrets.token_hex(TEMP_NAME_RANDOM_BYTES)
     try:
         fd = os.open(
@@ -216,6 +227,7 @@ def _publish(out_fd, name, data, before_publish, link):
     except OSError as e:
         raise FetchRefused(f"cannot write in the output folder ({_why(e)})") from None
     first = None
+    published = False
     try:
         try:
             view = memoryview(data)
@@ -238,6 +250,7 @@ def _publish(out_fd, name, data, before_publish, link):
             raise FetchRefused(
                 f"this file system cannot publish a copy without replacing ({_why(e)})"
             ) from None
+        published = True
     except FetchRefused as e:
         first = e
         raise
@@ -251,12 +264,15 @@ def _publish(out_fd, name, data, before_publish, link):
             pass
         except OSError as e:
             left = f"could not remove the temporary file {temp} ({_why(e)})"
-            raise FetchRefused(f"{first}; {left}" if first else left) from None
+            if not published:
+                raise FetchRefused(f"{first}; {left}" if first else left) from None
+            return left
+    return None
 
 
 def fetch(att, allowed_dirs, out_dir, forbidden=None, before_open=None, before_publish=None,
           link=os.link, after_check=None):
-    """Copies the file `att` (a checked v1 attachment) into `out_dir`; returns the copy's path.
+    """Copies the file `att` (a checked v1 attachment) into `out_dir`; returns a Fetched.
 
     allowed_dirs: absolute folder paths from the settings; out_dir: the output folder.
     forbidden: folders to refuse (default `forbidden_dirs()`), compared by file identity.
@@ -293,8 +309,8 @@ def fetch(att, allowed_dirs, out_dir, forbidden=None, before_open=None, before_p
         if not rel or att["path"].endswith("/"):
             raise FetchRefused("path does not name a file")
         data = _read_source(att, held[root], rel, before_open)
-        _publish(out_fd, att["name"], data, before_publish, link)
+        left = _publish(out_fd, att["name"], data, before_publish, link)
     finally:
         for fd in list(held.values()) + ([out_fd] if out_fd is not None else []):
             os.close(fd)
-    return os.path.join(out_dir, att["name"])
+    return Fetched(os.path.join(out_dir, att["name"]), left)
