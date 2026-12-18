@@ -48,6 +48,13 @@ Notifications require the matching server, registration and notifier setup;
 installing the package alone does not enable them. See the
 [desktop setup guide](https://tabc.sh/guide#desktop-apps).
 
+0.3.1 adds JSON letters: a message body can hold a text, labelled fields and
+file attachments (`tabc send --file`, `tabc file get`). Attachments are copied
+only from folders listed in the new `attach_dirs` setting. Versions before
+0.3.1 refuse that setting and stop, so upgrade every `tabc` and `tabd` that
+reads the same state folder before adding it; see
+[Upgrading from 0.3.0 to 0.3.1](https://github.com/jultabc/tabc/blob/main/UPGRADING.md#upgrading-from-030-to-031).
+
 0.3.0 removes the MCP adapter: `tabc-mcp` and the `tabc[mcp]` extra no longer
 exist, and agents use the `tabc` CLI. Claude Code sessions install the plugin
 with `/plugin marketplace add jultabc/tabc` and
