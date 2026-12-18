@@ -33,6 +33,10 @@ class FetchRefused(Exception):
     """This attachment is not fetched; the message is the reason."""
 
 
+# stat errors that mean "this path does not exist"; any other error means it could not be checked.
+_MISSING_ERRNOS = (errno.ENOENT, errno.ENOTDIR)
+
+
 class FetchSetup(Exception):
     """An allowed folder or the output folder cannot be used; the message says which."""
 
@@ -76,7 +80,8 @@ def _open_dir(path: str):
 
 def _identity_chain(real: str):
     """([(st_dev, st_ino) of "/" and of each existing component of `real`], whether the
-    whole path exists)."""
+    whole path exists). A component that does not exist ends the chain; any other stat
+    error is raised as OSError."""
     chain, current = [], "/"
     try:
         info = os.stat(current)
@@ -85,7 +90,9 @@ def _identity_chain(real: str):
             current = os.path.join(current, name)
             info = os.stat(current)
             chain.append((info.st_dev, info.st_ino))
-    except OSError:
+    except OSError as e:
+        if e.errno not in _MISSING_ERRNOS:
+            raise
         return chain, False
     return chain, True
 
@@ -109,7 +116,8 @@ def forbidden_dirs():
 def _open_checked(path: str, forbidden, label: str, must_exist=True):
     """Opens `path` once and returns (descriptor, chain), or None when it is missing and
     must_exist is false. Raises FetchSetup when it has a link on the way, cannot be
-    opened, or by file identity is, contains or lies inside a forbidden folder.
+    opened, by file identity is, contains or lies inside a forbidden folder, or a
+    forbidden folder cannot be checked for a reason other than not existing.
 
     The caller keeps using the returned descriptor; the folder is never opened by name again.
     """
@@ -122,7 +130,11 @@ def _open_checked(path: str, forbidden, label: str, must_exist=True):
         hint = f" (real path: {real})" if real != path else ""
         raise FetchSetup(f"{label} {path}: {_why(e)}{hint}") from None
     for bad in forbidden:
-        bad_chain, exists = _identity_chain(bad)
+        try:
+            bad_chain, exists = _identity_chain(bad)
+        except OSError as e:
+            os.close(fd)
+            raise FetchSetup(f"{label} {path}: cannot check tabc state folder {bad}: {_why(e)}") from None
         if (exists and bad_chain[-1] in chain) or chain[-1] in bad_chain:
             os.close(fd)
             raise FetchSetup(f"{label} {path}: it holds or lies inside tabc state ({bad})")

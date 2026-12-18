@@ -170,6 +170,7 @@ class LetterFile(Fresh):
             "not a letter": b'{"a":1}',
             "not UTF-8": b'{"format":"tabc.letter.v1","text":"\xff"}',
             "duplicate key": b'{"format":"tabc.letter.v1","text":"a","text":"b"}',
+            "ext key with line breaks": b'{"format":"tabc.letter.v1","text":"x","ext":{"a\\nb\\u2028c\\rd":1}}',
         }
         before = len(stored_bodies())
         for label, data in cases.items():

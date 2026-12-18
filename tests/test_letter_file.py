@@ -166,6 +166,35 @@ class Settings(Folders):
             with self.subTest(label):
                 self.assertSetup(allowed=[folder], att=attachment(os.path.join(folder, "x.bin")))
 
+    def test_a_forbidden_folder_that_cannot_be_checked_is_refused(self):
+        real_stat = os.stat
+        for label, folder in {"as the allowed folder": "allowed", "as the output folder": "out"}.items():
+            target = getattr(self, folder)
+
+            def failing_stat(path, *args, **kwargs):
+                if path == target:
+                    raise OSError(errno.EIO, "I/O error", path)
+                return real_stat(path, *args, **kwargs)
+
+            with self.subTest(label):
+                fds = sorted(os.listdir("/dev/fd"))
+                os.stat = failing_stat
+                try:
+                    with self.assertRaises(letter_file.FetchSetup) as caught:
+                        self.fetch(forbidden=[target])
+                finally:
+                    os.stat = real_stat
+                self.assertIn("cannot check tabc state folder", str(caught.exception))
+                self.assertEqual(self.left_in_out(), [])
+                self.assertEqual(sorted(os.listdir("/dev/fd")), fds)
+
+    def test_a_forbidden_folder_that_does_not_exist_does_not_block(self):
+        missing = os.path.join(self.root, "no-such-folder", "state")
+        a_file = os.path.join(self.root, "a-file")
+        self.write(a_file)
+        under_a_file = os.path.join(a_file, "state")
+        self.assertTrue(self.fetch(forbidden=[missing, under_a_file]).endswith("picture.bin"))
+
     def test_an_allowed_folder_with_a_link_in_its_path_is_refused(self):
         link = os.path.join(self.root, "via-link")
         os.symlink(STATE, link)
@@ -432,6 +461,15 @@ class Command(Folders):
         self.set_dirs([self.allowed])
         cli.call = FakeBus(self.letter_body(attachment(self.path)))
         self.assertEqual(self.run_get(out=STATE)[0], 2)
+
+    def test_a_letter_with_a_line_break_in_an_error_is_exit_1_with_one_line(self):
+        self.set_dirs([self.allowed])
+        body = json.loads(self.letter_body(attachment(self.path)))
+        body["ext"] = {"a\nb\u2028c\rd": 1}
+        cli.call = FakeBus(json.dumps(body))
+        code, out = self.run_get()
+        self.assertEqual((code, out.count("\n")), (1, 1), out)
+        self.assertIn("format-error", out)
 
     def test_a_refusal_is_exit_1_with_one_line(self):
         self.set_dirs([self.allowed])

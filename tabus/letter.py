@@ -364,7 +364,7 @@ def _shape_error(obj):
             return "ext: must be an object"
         for key, value in ext.items():
             if not isinstance(value, dict):
-                return f"ext.{key}: must be an object"
+                return f"ext[{_quote(key)}]: must be an object"
     return None
 
 

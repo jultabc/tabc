@@ -550,7 +550,7 @@ def fn_send(a):
             getattr(a, "plain", False),
         )
     except letter_send.SendBodyError as e:
-        print(f"failed: {e}")
+        print(f"failed: {letter_view.line(e)}")
         sys.exit(1)
     if getattr(a, "check", False):
         return _send_check(a, mid, body)
@@ -1718,7 +1718,8 @@ def fn_file(a):
     body = _letter_body_for_file(a, node)
     verdict = letter.judge(letter.body_bytes(body))
     if verdict.kind != letter.KIND_V1:
-        print(f"not fetched (the letter is {verdict.kind}{': ' + verdict.error if verdict.error else ''})")
+        why = f": {letter_view.line(verdict.error)}" if verdict.error else ""
+        print(f"not fetched (the letter is {verdict.kind}{why})")
         sys.exit(1)
     attachments = verdict.obj.get("attachments", [])
     if a.number > len(attachments):
