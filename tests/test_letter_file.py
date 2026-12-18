@@ -388,6 +388,41 @@ class Publishing(Folders):
             with self.subTest(error=repr(error)):
                 self.assertRefused("cannot publish", link=broken_link)
 
+    def test_a_link_error_that_is_not_about_links_keeps_its_own_reason(self):
+        for error in (OSError(errno.EACCES, "Permission denied"), OSError(errno.ENOSPC, "No space left on device")):
+            def broken_link(*args, **kwargs):
+                raise error
+
+            with self.subTest(error=repr(error)):
+                with self.assertRaises(letter_file.FetchRefused) as caught:
+                    self.fetch(link=broken_link)
+                self.assertIn("cannot write the copy", str(caught.exception))
+                self.assertNotIn("cannot publish", str(caught.exception))
+                self.assertEqual(self.left_in_out(), [])
+
+    def test_a_temporary_file_that_cannot_be_removed_keeps_the_first_reason(self):
+        def taken(*args, **kwargs):
+            raise FileExistsError(errno.EEXIST, "File exists")
+
+        real_unlink = os.unlink
+
+        def failing_unlink(path, *args, **kwargs):
+            if os.path.basename(str(path)).startswith(letter_file.TEMP_PREFIX):
+                raise OSError(errno.EBUSY, "Resource busy")
+            return real_unlink(path, *args, **kwargs)
+
+        os.unlink = failing_unlink
+        try:
+            with self.assertRaises(letter_file.FetchRefused) as caught:
+                self.fetch(link=taken)
+        finally:
+            os.unlink = real_unlink
+        message = str(caught.exception)
+        self.assertIn("already exists", message)
+        self.assertIn("could not remove the temporary file", message)
+        for name in self.left_in_out():
+            os.remove(os.path.join(self.out, name))
+
     def test_a_write_error_leaves_nothing_behind(self):
         real_write = os.write
 
@@ -532,6 +567,14 @@ class Command(Folders):
         self.assertEqual(code, 1)
         self.assertIn("only a tac it belongs to", out)
 
+    def test_a_tac_read_that_fails_without_a_reason_is_not_called_a_missing_tac(self):
+        self.set_dirs([self.allowed])
+        cli.call = FakeBus(None, code=500)
+        code, out = self.run_get(tac="11111111-aaaa-4aaa-8aaa-111111111111")
+        self.assertEqual(code, 1)
+        self.assertIn("the server answered 500", out)
+        self.assertNotIn("no such tac", out)
+
 
 class ConfigKey(unittest.TestCase):
     def setUp(self):
@@ -558,7 +601,7 @@ class ConfigKey(unittest.TestCase):
         self.assertEqual(paths.attach_dirs(), [])
 
     def test_a_wrong_value_stops_with_the_file_and_key_named(self):
-        for value in ("/a", ["a/b"], ["/a/../b"], ["/a/"], ["/a//b"], ["/a/./b"], [5], [None], ["/a\x00b"], ["/a\nb"], None):
+        for value in ("/a", ["a/b"], ["/a/../b"], ["/a/"], ["/a//b"], ["//a"], ["/a/./b"], [5], [None], ["/a\x00b"], ["/a\nb"], None):
             self.write({"attach_dirs": value})
             with self.subTest(value=value):
                 with self.assertRaises(paths.ConfigError) as caught:

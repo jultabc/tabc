@@ -26,6 +26,7 @@ Exit codes (each command follows this table):
   2   refused to start: missing or invalid input or node identity, a usage error (argparse),
       a daemon older than the command needs, or HTTP 400 / 401 / 403; repeating gives the same
   3   send --check: the send would be refused
+  send: a refused --letter-file, --file or --plain letter, or a clash of those options, exits 1
   file get: 0 copied, 1 not copied (reason on one line), 2 no usable folder setting or output folder
   130  wait: interrupted (Ctrl-C) while waiting
 """
@@ -1188,7 +1189,7 @@ def _print_close(kind, out=None):
 
 def _write_raw_body(body):
     """Writes the body's UTF-8 bytes to standard output exactly, with nothing added."""
-    data = (body or "").encode("utf-8", errors="surrogatepass")
+    data = letter.body_bytes(body or "")
     buffer = getattr(sys.stdout, "buffer", None)
     if buffer is None:
         sys.stdout.write(body or "")
@@ -1673,15 +1674,21 @@ def fn_tac(a):
 
 
 def _letter_body_for_file(a, node):
-    """The body of the letter `file get` names, fetched the way `open` fetches it
-    (or, with --tac, the way `tac show` does). Exits 1 when it cannot be read."""
+    """The body of the letter `file get` names. Without --tac it is fetched the way
+    `open` fetches it: an unread letter moves to CLAIMED and stays unread, and no
+    arrival is recorded. With --tac it is found among the tac's latest
+    FILE_GET_TAC_LETTERS letters, the way `tac show` reads them, and no state changes.
+    Exits 1 when it cannot be read."""
     if a.tac:
         tac = _designate_tac(a.tac, node)
         code, r = call(
             "GET", f"{MAPPING['tac_messages']}?tac={tac}&limit={FILE_GET_TAC_LETTERS}", node=node
         )
-        if code != 200 or r.get("exists") is False:
-            print(f"not fetched ({r.get('error') or 'no such tac'})")
+        if code == 200 and r.get("exists") is False:
+            print("not fetched (no such tac)")
+            sys.exit(1)
+        if code != 200:
+            print(f"not fetched ({r.get('error') or f'the server answered {code}'})")
             sys.exit(1)
         wanted = a.id.lower()
         found = [m for m in r.get("messages", []) if str(m.get("id", "")).startswith(wanted)]
@@ -1699,7 +1706,8 @@ def _letter_body_for_file(a, node):
 def fn_file(a):
     """file get <letter id> <number> --out <folder>: copies one attachment of a v1 letter
     this node can open into the folder, after letter_file.fetch's checks.
-    Exit 0 copied, 1 not copied, 2 no allowed folder setting or an unusable folder."""
+    Exit 0 copied, 1 not copied, 2 no allowed folder setting, an unusable folder or an
+    attachment number below 1."""
     node = _require_acting_node(a.node)
     try:
         allowed = paths.attach_dirs()
@@ -2051,7 +2059,7 @@ COMMANDS = {
             (("number",), dict(type=int, help="attachment number, from 1, as read and open list them")),
             (("--out",), dict(required=True, help="existing folder to write the copy into; never replaces a file")),
             (("--node",), dict(default=None, help="acting node; falls back to TABC_NODE")),
-            (("--tac",), dict(default=None, help="read the letter from this tac (members only) instead of your own mail")),
+            (("--tac",), dict(default=None, help=f"read the letter from the latest {FILE_GET_TAC_LETTERS} letters of this tac (members only) instead of your own mail; no state changes")),
         ],
     ),
     "ack": (

@@ -25,7 +25,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from tabus import letter, send_refusal  # noqa: E402
+from tabus import cli, letter, send_refusal  # noqa: E402
 
 FIXTURES = os.path.join(ROOT, "tests", "letter_fixtures")
 EXAMPLES = ("image-with-origin.json", "fields.json", "text-only.json")
@@ -92,6 +92,7 @@ BROKEN_FIELDS = {
     "no such date": lambda d: d["origin"].update(made_at="2026-02-31T00:00:00Z"),
     "offset minute 65": lambda d: d["origin"].update(made_at="2026-01-01T00:00:00+01:65"),
     "hour 24": lambda d: d["origin"].update(made_at="2026-01-01T24:00:00Z"),
+    "ten fraction digits": lambda d: d["origin"].update(made_at="2026-01-01T00:00:00.1234567890Z"),
     "origin null": lambda d: d.update(origin=None),
     "origin list": lambda d: d.update(origin=[]),
     "origin string": lambda d: d.update(origin="x"),
@@ -181,7 +182,7 @@ CLASSIFY_CASES = [
 
 class Rules(unittest.TestCase):
     def test_each_broken_field_is_caught_by_check(self):
-        self.assertEqual(len(BROKEN_FIELDS), 30)
+        self.assertEqual(len(BROKEN_FIELDS), 31)
         for label, change in BROKEN_FIELDS.items():
             d = copy.deepcopy(example("image-with-origin.json"))
             change(d)
@@ -279,6 +280,7 @@ class LimitsAreWrittenOnce(unittest.TestCase):
             f"| `attachments` | no | at most {letter.MAX_ATTACHMENTS}:",
             f"any file larger than {mib} MiB",
             f"It is at most {mib} MiB.",
+            f"latest {cli.FILE_GET_TAC_LETTERS} letters of a tac",
         ]
         for phrase in stated:
             self.assertTrue(phrase in text, f"docs/reference.md does not say: {phrase}")
@@ -393,6 +395,33 @@ def _structured_changes(rnd, count):
 
 
 class AgreesWithTheSchema(unittest.TestCase):
+    def test_the_schema_states_the_length_limits_the_code_uses(self):
+        with open(os.path.join(FIXTURES, "schema.json"), encoding="utf-8") as f:
+            schema = json.load(f)
+        defs, origin = schema["$defs"], schema["properties"]["origin"]["properties"]
+        attachment = defs["attachment"]["properties"]
+        self.assertEqual(attachment["name"]["maxLength"], letter.MAX_NAME_CHARS)
+        self.assertEqual(attachment["mime"]["maxLength"], letter.MAX_MIME_CHARS)
+        self.assertEqual(attachment["path"]["maxLength"], letter.MAX_PATH_CHARS)
+        self.assertEqual(origin["made_at"]["maxLength"], letter.MAX_MADE_AT_CHARS)
+        for key in letter.ORIGIN_FIELDS:
+            if key != "made_at":
+                self.assertEqual(origin[key]["maxLength"], letter.MAX_ORIGIN_CHARS, key)
+
+    def test_the_schema_alone_refuses_more_than_nine_fraction_digits(self):
+        try:
+            from jsonschema import Draft202012Validator
+        except ImportError:
+            self.skipTest("jsonschema is not installed")
+        with open(os.path.join(FIXTURES, "schema.json"), encoding="utf-8") as f:
+            validator = Draft202012Validator(json.load(f))
+        with open(os.path.join(FIXTURES, "image-with-origin.json"), encoding="utf-8") as f:
+            letter_obj = json.load(f)
+        for digits, valid in ((9, True), (10, False)):
+            letter_obj["origin"]["made_at"] = "2026-01-01T00:00:00." + "1" * digits + "Z"
+            self.assertEqual(validator.is_valid(letter_obj), valid, digits)
+            self.assertEqual(letter.check(letter_obj) is None, valid, digits)
+
     def test_check_agrees_with_the_schema_on_structured_changes(self):
         try:
             from jsonschema import Draft202012Validator

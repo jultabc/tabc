@@ -35,6 +35,8 @@ class FetchRefused(Exception):
 
 # stat errors that mean "this path does not exist"; any other error means it could not be checked.
 _MISSING_ERRNOS = (errno.ENOENT, errno.ENOTDIR)
+# link errors that mean the file system has no hard links
+_NO_LINK_ERRNOS = (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV)
 
 
 class FetchSetup(Exception):
@@ -213,6 +215,7 @@ def _publish(out_fd, name, data, before_publish, link):
         )
     except OSError as e:
         raise FetchRefused(f"cannot write in the output folder ({_why(e)})") from None
+    first = None
     try:
         try:
             view = memoryview(data)
@@ -227,21 +230,28 @@ def _publish(out_fd, name, data, before_publish, link):
             link(temp, name, src_dir_fd=out_fd, dst_dir_fd=out_fd, follow_symlinks=False)
         except FileExistsError:
             raise FetchRefused(f"{name} already exists in the output folder") from None
-        except (OSError, NotImplementedError) as e:
+        except NotImplementedError as e:
+            raise FetchRefused(f"this file system cannot publish a copy without replacing ({e})") from None
+        except OSError as e:
+            if e.errno not in _NO_LINK_ERRNOS:
+                raise
             raise FetchRefused(
-                f"this file system cannot publish a copy without replacing ({getattr(e, 'strerror', None) or e})"
+                f"this file system cannot publish a copy without replacing ({_why(e)})"
             ) from None
+    except FetchRefused as e:
+        first = e
+        raise
     except OSError as e:
-        raise FetchRefused(f"cannot write the copy ({_why(e)})") from None
+        first = FetchRefused(f"cannot write the copy ({_why(e)})")
+        raise first from None
     finally:
         try:
             os.unlink(temp, dir_fd=out_fd)
         except FileNotFoundError:
             pass
         except OSError as e:
-            raise FetchRefused(
-                f"could not remove the temporary file {temp} ({_why(e)})"
-            ) from None
+            left = f"could not remove the temporary file {temp} ({_why(e)})"
+            raise FetchRefused(f"{first}; {left}" if first else left) from None
 
 
 def fetch(att, allowed_dirs, out_dir, forbidden=None, before_open=None, before_publish=None,

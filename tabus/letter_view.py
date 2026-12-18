@@ -3,8 +3,8 @@
 `render` turns a body string into the text to print. A plain body is returned
 unchanged. A v1 letter is shown as text, fields, an attachment list and one origin
 line. A body that reads as a letter but fails the rules, or whose version is not
-known, is shown under a one-line header with its raw text. Control characters are
-replaced by \\u{XXXX} in everything except plain bodies.
+known, is shown under a one-line header with its raw text. Control characters and
+text direction marks are replaced by \\u{XXXX} in everything except plain bodies.
 
 Nothing here touches the file system: attachment paths are never read, listed or
 stat-ed; only the metadata written in the letter is shown.
@@ -21,11 +21,11 @@ _KEEP_IN_TEXT = ("\n", "\t")
 
 
 def _escape(s: str, keep=()) -> str:
-    """`s` with every control character (letter.CONTROL_RE) except those in `keep`
-    written as \\u{XXXX}."""
+    """`s` with every control character and text direction mark (letter.DISPLAY_ESCAPE_RE)
+    except those in `keep` written as \\u{XXXX}."""
     out = []
     for ch in s:
-        if ch not in keep and letter.CONTROL_RE.match(ch):
+        if ch not in keep and letter.DISPLAY_ESCAPE_RE.match(ch):
             out.append("\\u{%04X}" % ord(ch))
         else:
             out.append(ch)

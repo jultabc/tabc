@@ -155,6 +155,7 @@ def _check_dirs(value, where):
             or not os.path.isabs(item)
             or any(ord(c) < 32 or ord(c) == 127 for c in item)
             or os.path.normpath(item) != item
+            or "//" in item
         ):
             raise ConfigError(
                 f"{where} must hold absolute folder paths with no . or .. part, "

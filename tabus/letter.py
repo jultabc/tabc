@@ -39,18 +39,17 @@ MAX_PATH_CHARS = 1024
 MAX_MADE_AT_CHARS = 35  # characters of origin.made_at
 SHA256_HEX_CHARS = 64
 
-_CONTROL_CHARS = "\u0000-\u001f\u007f-\u009f  "
+_CONTROL_CHARS = "\u0000-\u001f\u007f-\u009f\u2028\u2029"
 CONTROL_RE = re.compile(f"[{_CONTROL_CHARS}]")
+_BIDI_CHARS = "\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"  # direction marks and overrides
+DISPLAY_ESCAPE_RE = re.compile(f"[{_CONTROL_CHARS}{_BIDI_CHARS}]")
 _NAME_BAD_RE = re.compile(f"[/{_CONTROL_CHARS}]")
 MIME_RE = re.compile(r"[a-z]+/[a-z0-9.+-]+")
 READ_CHUNK_BYTES = 1024 * 1024  # bytes read from a file per call
 _SHA256_RE = re.compile(r"[0-9a-f]+")
 _PATH_DOT_RE = re.compile(r"(^|/)\.\.?(/|$)")
-_SCHEMA_TIME_RE = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})"
-)
 _TIME_RE = re.compile(
-    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))"
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{1,9})?(Z|[+-]([0-9]{2}):([0-9]{2}))"
 )
 
 TOP_FIELDS = ("format", "text", "fields", "attachments", "origin", "ext")
@@ -319,7 +318,7 @@ def _origin_error(origin):
         if problem:
             return problem
     made_at = origin.get("made_at")
-    if made_at is not None and not _SCHEMA_TIME_RE.fullmatch(made_at):
+    if made_at is not None and not _TIME_RE.fullmatch(made_at):
         return "origin.made_at: not an RFC 3339 date-time"
     return None
 

@@ -65,12 +65,13 @@ def _mime_of(name: str) -> str:
 
 
 def _attachment(path: str) -> dict:
-    """The attachment record of one file: type, mime, name, sha256, bytes and absolute path.
+    """The attachment record of one file: type, mime, name, sha256, bytes and real path
+    (absolute, with every link on the way resolved).
 
     Raises SendBodyError when the file cannot be read, is not a regular file, or is over
     letter.MAX_ATTACHMENT_BYTES.
     """
-    absolute = os.path.abspath(path)
+    absolute = os.path.realpath(path)
     try:
         fd = os.open(absolute, os.O_RDONLY | os.O_NONBLOCK)
     except OSError as e:

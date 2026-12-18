@@ -24,6 +24,9 @@ jobs:
       - name: Install Python package
         run: python3 -m pip install -e .
 
+      - name: Install the letter schema checker used by the letter format tests
+        run: python3 -m pip install "jsonschema==4.26.0"
+
       - name: Run core Python tests
         run: >-
           for test_file in tests/test_*.py; do

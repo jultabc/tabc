@@ -218,17 +218,20 @@
       "args": [
         {"flag": "--node", "required": true},
         {"flag": "--id", "required": true},
-        {"flag": "--raw", "purpose": "from 0.3.1: write the body bytes unchanged to standard output; the header and the closing sentence go to standard error"}
+        {"flag": "--raw", "purpose": "from 0.3.1: write the body bytes unchanged to standard output; the header, notes and the closing sentence go to standard error"}
       ]
     },
     {
       "cmd": "file",
-      "purpose": "from 0.3.1: file get <letter id> <number> --out <folder> copies one attachment of a tabc letter from a folder listed as attach_dirs, after checking its size and sha256. Exit 0 copied, 1 not copied, 2 no folder setting or an unusable folder",
-      "server": "/reopen",
+      "purpose": "from 0.3.1: file get <letter id> <number> --out <folder> copies one attachment of a tabc letter from a folder listed as attach_dirs, after checking its size and sha256. Exit 0 copied, 1 not copied, 2 no folder setting, an unusable folder or an attachment number below 1",
+      "server": "/reopen, or /tac_messages with --tac",
       "args": [
+        {"flag": "action", "required": true, "choices": ["get"]},
+        {"flag": "id", "required": true, "purpose": "the letter id or a unique leading part of it"},
+        {"flag": "number", "required": true, "purpose": "the attachment number, from 1"},
         {"flag": "--out", "required": true},
         {"flag": "--node"},
-        {"flag": "--tac", "purpose": "read the letter from this tac (members only) instead of your own mail"}
+        {"flag": "--tac", "purpose": "read the letter from the latest 200 letters of this tac (members only) instead of your own mail; no state changes"}
       ]
     },
     {

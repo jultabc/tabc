@@ -172,6 +172,17 @@ class V1View(unittest.TestCase):
         self.assertEqual(kind, "v1")
         self.assertEqual(text, "a\nb\tc\\u{001B}d\\u{000D}e\\u{2028}f\\u{0085}g\\u{007F}h")
 
+    def test_text_direction_marks_are_escaped_in_names_and_text(self):
+        body = json.dumps(
+            {"format": "tabc.letter.v1", "text": "a\u202eb\u2066c",
+             "fields": [{"name": "n\u200fm", "value": "v"}]}
+        )
+        text, kind = render(body)
+        self.assertEqual(kind, "v1")
+        self.assertIn("a\\u{202E}b\\u{2066}c", text)
+        self.assertIn("n\\u{200F}m: v", text)
+        self.assertNotIn("\u202e", text)
+
     def test_field_names_are_one_line_and_values_keep_newlines(self):
         body = json.dumps(
             {"format": "tabc.letter.v1", "text": "t", "fields": [{"name": "a\nb\x1b", "value": "x\ny\x1b"}]}

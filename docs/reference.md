@@ -948,8 +948,10 @@ objects and arrays nest at most 16 deep; a number is at most 32 characters and
 an integer at most 2^53 - 1 in size; `NaN`, `Infinity`, a lone surrogate and a
 key that appears twice anywhere in the letter are refused.
 
-Control characters in a letter are shown as `\u{XXXX}`; only newline and tab
-in `text` and in field values stay. Names, attachment data and error lines are
+Control characters and text direction marks (U+061C, U+200E, U+200F,
+U+202A to U+202E, U+2066 to U+2069) in a letter are shown as `\u{XXXX}`; only
+newline and tab in `text`, in field values and in the raw text under a
+format-error or unknown-version header stay. Names, attachment data and error lines are
 shown on one line. `read` and `open` never open, list or stat an attachment
 path.
 
@@ -957,7 +959,7 @@ path.
 
 | Command | What it sends |
 |---|---|
-| `tabc send ... --body T --file P [--file P ...]` | a letter with text `T` and one attachment per file: name, size, sha256, type and absolute path. The bytes of the files are not sent |
+| `tabc send ... --body T --file P [--file P ...]` | a letter with text `T` and one attachment per file: name, size, sha256, type and real path (absolute, with links resolved). The bytes of the files are not sent |
 | `tabc send ... --letter-file F` | the bytes of `F` unchanged, once they pass the letter rules; otherwise nothing is sent (exit 1, one line) |
 | `tabc send ... --body T --plain` | a letter whose `text` is `T`, even if `T` looks like a letter |
 | `tabc send ... --body T` or `--body-file F` | `T` as before; refused (exit 1) when it reads as a letter, with a pointer to `--letter-file` and `--plain` |
@@ -979,11 +981,13 @@ tabc file get <letter id> <number> --out <folder> [--node N] [--tac TAC]
 
 This copies a file that is **already on this machine**. A letter's path is
 written by the sender, so it is never opened by `read` or `open`, and
-`file get` opens it only if all of these hold; otherwise it prints
-`not fetched (<reason>)` and exits 1:
+`file get` opens it only if all of these hold. When a folder setting or a
+folder fails (2 and 3 below), it prints `config error: <reason>` and exits 2;
+otherwise it prints `not fetched (<reason>)` and exits 1:
 
-1. This node can open the letter (its own mail, or with `--tac` a tac it
-   belongs to), and the letter is a valid v1 letter.
+1. This node can open the letter (its own mail, or with `--tac` one of the
+   latest 200 letters of a tac it belongs to), and the letter is a valid v1
+   letter.
 2. `attach_dirs` in `config.json` lists a folder that contains the path. There
    is no default: `{"attach_dirs": ["/path/to/folder"]}`. Entries are absolute
    and written plainly (no `.`, `..`, doubled or trailing slash).
@@ -996,11 +1000,13 @@ written by the sender, so it is never opened by `read` or `open`, and
 5. The copy is written to a temporary file in the output folder and published
    with a hard link, so a file that already has the name is never replaced.
 
-Exit 0 copied, 1 not copied, 2 no allowed folder is set or a folder cannot be
-used. On success it prints the path and `local copy (sender device not
+Exit 0 copied, 1 not copied, 2 no allowed folder is set, a folder cannot be
+used, or the attachment number is below 1. On success it prints the path and `local copy (sender device not
 verified)`: the letter cannot prove the file came from the sender's machine, only that
 this machine has a file with that path and content. `file get` opens the letter
 the way `open` does, so an unread letter moves to CLAIMED but is not marked read.
+With `--tac` it reads the tac's letters the way `tac show` does and changes no
+state.
 
 ---
 

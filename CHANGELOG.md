@@ -22,7 +22,7 @@ returns a letter body unchanged.
   checking it. `tabc send --plain`: sends the `--body` or `--body-file` text as
   the text of a letter.
 - `tabc open --raw`: writes the body bytes unchanged to standard output; the
-  header and the closing sentence go to standard error.
+  header, notes and the closing sentence go to standard error.
 - `tabc file get <letter id> <number> --out <folder>`: copies one attachment
   that is already on this machine into a folder, after checking that its path
   lies under a folder listed in `attach_dirs` in `config.json`, that no link is

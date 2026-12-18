@@ -268,6 +268,17 @@ class FileOption(Fresh):
         self.assertEqual(len(att["sha256"]), 64)
         self.assertNotIn("hello attachment", last_stored()[1])
 
+    def test_a_file_reached_through_a_link_is_recorded_by_its_real_path(self):
+        real = os.path.join(self.dir, "real")
+        os.makedirs(real, exist_ok=True)
+        linked = os.path.join(self.dir, "linked")
+        if not os.path.islink(linked):
+            os.symlink(real, linked)
+        with open(os.path.join(real, "note.txt"), "wb") as f:
+            f.write(b"through a link")
+        sent = json.loads(letter_send.build_letter("t", [os.path.join(linked, "note.txt")]))
+        self.assertEqual(sent["attachments"][0]["path"], os.path.join(os.path.realpath(real), "note.txt"))
+
     def test_an_image_has_the_image_type(self):
         path = self.write("pic.png", b"\x89PNG not really")
         sent = json.loads(letter_send.build_letter("t", [path]))
