@@ -50,7 +50,7 @@ DEFAULT_BUS_URL = f"http://{DEFAULT_BUS_HOST}:{DEFAULT_BUS_PORT}"
 DEFAULT_DOORBELL_POLL_SEC = 2.0
 MAX_DOORBELL_POLL_SEC = 86400.0  # one day; time.sleep overflows far above this
 CONFIG_NAME = "config.json"
-CONFIG_KEYS = ("port", "bus_url", "doorbell_poll_sec")
+CONFIG_KEYS = ("port", "bus_url", "doorbell_poll_sec", "attach_dirs")
 
 
 def home() -> str:
@@ -143,6 +143,27 @@ def _check_interval(sec, where):
     return float(sec)
 
 
+def _check_dirs(value, where):
+    """A list of absolute folder paths, each written in its plain form: no `.` or `..`
+    part, no doubled or trailing slash (except "/" itself), no control character.
+    Returns the list. An empty list is allowed and means no folder."""
+    if not isinstance(value, list):
+        raise ConfigError(f"{where} must be a list of absolute folder paths")
+    for item in value:
+        if (
+            not isinstance(item, str)
+            or not os.path.isabs(item)
+            or any(ord(c) < 32 or ord(c) == 127 for c in item)
+            or os.path.normpath(item) != item
+            or "//" in item
+        ):
+            raise ConfigError(
+                f"{where} must hold absolute folder paths with no . or .. part, "
+                "no doubled or trailing slash and no control character"
+            )
+    return value
+
+
 def _no_duplicate_keys(pairs):
     seen = {}
     for k, v in pairs:
@@ -192,6 +213,8 @@ def config() -> dict:
         _check_url(data["bus_url"], f"{path}: bus_url")
     if "doorbell_poll_sec" in data:
         data["doorbell_poll_sec"] = _check_interval(data["doorbell_poll_sec"], f"{path}: doorbell_poll_sec")
+    if "attach_dirs" in data:
+        _check_dirs(data["attach_dirs"], f"{path}: attach_dirs")
     return data
 
 
@@ -215,6 +238,12 @@ def bus_url() -> str:
     if "bus_url" in cfg:
         return cfg["bus_url"].rstrip("/")
     return f"http://{DEFAULT_BUS_HOST}:{cfg.get('port', DEFAULT_BUS_PORT)}"
+
+
+def attach_dirs() -> list:
+    """The folders `tabc file get` may copy attachments from: config.json attach_dirs, else none.
+    There is no default and no environment variable."""
+    return list(config().get("attach_dirs", []))
 
 
 def doorbell_poll_sec() -> float:

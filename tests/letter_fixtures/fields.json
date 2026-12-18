@@ -1,0 +1,15 @@
+{
+    "format": "tabc.letter.v1",
+    "text": "The shortcut stays as it is.",
+    "fields": [
+        { "name": "Kind", "value": "Decision change" },
+        { "name": "Subject", "value": "Capture shortcut" },
+        { "name": "Status", "value": "Kept" },
+        { "name": "Conclusion", "value": "The overlap is known; keep it." },
+        { "name": "Reference", "value": "table.md line 22" },
+        { "name": "Next action", "value": "None" },
+        { "name": "Action needed from receiver", "value": "None" },
+        { "name": "Decision needed from user", "value": "None" }
+    ],
+    "origin": { "tool": "tabc" }
+}

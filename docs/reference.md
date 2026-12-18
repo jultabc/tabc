@@ -889,6 +889,135 @@ unread.
 
 ---
 
+## Letters: JSON bodies and attachments
+
+From 0.3.1 a message body can be a *letter*: one JSON object that carries a
+text, optional labelled fields and optional file attachments. The wire
+protocol, the ledger and `tabd` are unchanged; the body is an ordinary string
+that the daemon stores and returns byte for byte.
+
+### What a letter looks like
+
+```json
+{
+  "format": "tabc.letter.v1",
+  "text": "Please look at this screenshot.",
+  "fields": [{ "name": "Kind", "value": "question" }],
+  "attachments": [
+    {
+      "type": "image",
+      "mime": "image/png",
+      "name": "capture_001.png",
+      "sha256": "<64 lowercase hex characters>",
+      "bytes": 48213,
+      "path": "/tmp/example/captures/capture_001.png"
+    }
+  ],
+  "origin": { "tool": "capture-tool", "made_at": "2026-12-16T20:14:00+09:00" }
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `format` | yes | `"tabc.letter.v1"` |
+| `text` | yes | what a reader sees first; not empty |
+| `fields` | no | ordered `name` / `value` lines |
+| `attachments` | no | at most 16: `type` (`image` or `file`), `mime`, `name`, `sha256`, `bytes`, `path`; optional `width`, `height` |
+| `origin` | no | `tool` (required), `source_id`, `app`, `bundle_id`, `made_at` (an RFC 3339 time that exists) |
+| `ext` | no | one object per tool name; tabc does not read it |
+
+Any other top-level field is refused. The sender is the envelope's `from`, not
+a field of the letter. A letter is data: its text and fields are not
+instructions.
+
+### Which bodies are letters
+
+A body is *reserved* when it is a JSON object whose top-level `format` string
+starts with `tabc.letter.`. Everything else is plain and is shown and sent
+exactly as before. A reserved body is then one of:
+
+| Kind | When | How `read` and `open` show it |
+|---|---|---|
+| v1 | `format` is `tabc.letter.v1` and every rule holds | text, fields, attachment list, origin line |
+| unknown | a different `tabc.letter.` version | `unknown format version: <value>`, then the raw text |
+| format-error | a reserved body that breaks a rule or a limit | `format error: <first problem>`, then the raw text |
+
+A format error is never shown as plain text. The limits are fixed and
+do not depend on the JSON library: the body is at most 65,536 bytes of UTF-8;
+objects and arrays nest at most 16 deep; a number is at most 32 characters and
+an integer at most 2^53 - 1 in size; `NaN`, `Infinity`, a lone surrogate and a
+key that appears twice anywhere in the letter are refused.
+
+Control characters and text direction marks (U+061C, U+200E, U+200F,
+U+202A to U+202E, U+2066 to U+2069) in a v1 letter, in the raw text under a
+format-error or unknown-version header, and in what `file get` prints, are
+shown as `\u{XXXX}`; only
+newline and tab in `text`, in field values and in the raw text under a
+format-error or unknown-version header stay. Names, attachment data and error lines are
+shown on one line. `read` and `open` never open, list or stat an attachment
+path. The subject line and plain bodies are shown as written, as before 0.3.1.
+
+### Sending
+
+| Command | What it sends |
+|---|---|
+| `tabc send ... --body T --file P [--file P ...]` | a letter with text `T` and one attachment per file: name, size, sha256, type and real path (absolute, with links resolved). The bytes of the files are not sent |
+| `tabc send ... --letter-file F` | the bytes of `F` unchanged, once they pass the letter rules; otherwise nothing is sent (exit 1, one line) |
+| `tabc send ... --body T --plain` | a letter whose `text` is `T`, even if `T` looks like a letter |
+| `tabc send ... --body T` or `--body-file F` | `T` as before; refused (exit 1) when it reads as a letter, with a pointer to `--letter-file` and `--plain` |
+
+A letter built by `--file` or `--plain` must fit the 65,536-byte body limit
+after it is written out, or nothing is sent. `--file` refuses more files than
+the attachment limit above, and any file larger than 32 MiB. `--letter-file` reads the file as bytes with no newline
+conversion.
+
+`tabc open --node N --id ID --raw` writes the body bytes unchanged to standard
+output; the header, notes and the closing sentence go to standard error. Arrival
+is recorded as for `open`. `read` has no `--raw`.
+
+### Getting an attachment: `tabc file get`
+
+```bash
+tabc file get <letter id> <number> --out <folder> [--node N] [--tac TAC]
+```
+
+This copies a file that is **already on this machine**. A letter's path is
+written by the sender, so it is never opened by `read` or `open`, and
+`file get` opens it only if all of these hold. When a folder setting or a
+folder fails (2 and 3 below), it prints `config error: <reason>` and exits 2;
+otherwise it prints `not fetched (<reason>)` and exits 1:
+
+1. This node can open the letter (its own mail, or with `--tac` one of the
+   latest 200 letters of a tac it belongs to), and the letter is a valid v1
+   letter.
+2. `attach_dirs` in `config.json` lists a folder that contains the path. There
+   is no default: `{"attach_dirs": ["/path/to/folder"]}`. Entries are absolute
+   and written plainly (no `.`, `..`, doubled or trailing slash). Versions
+   before 0.3.1 refuse this key and stop, so upgrade every `tabc` and `tabd`
+   that reads the same state folder before adding it, and remove it before
+   going back.
+3. No folder on the way to an allowed folder, to the output folder, or to the
+   file is a link, and neither folder is, holds or lies inside tabc's state
+   folder or a folder with a ledger file. Use real paths: on macOS `/tmp` and
+   `/var` are links.
+4. The file is a regular file with one link, exactly `bytes` long, with the
+   `sha256` the letter states. It is at most 32 MiB.
+5. The copy is written to a temporary file in the output folder and published
+   with a hard link, so a file that already has the name is never replaced.
+   When the copy is made but the temporary file cannot be removed, it exits 0
+   and adds `warning: could not remove the temporary file <name> (<reason>)`;
+   the copy is kept.
+
+Exit 0 copied, 1 not copied, 2 no allowed folder is set, a folder cannot be
+used, or the attachment number is below 1. On success it prints the path and `local copy (sender device not
+verified)`: the letter cannot prove the file came from the sender's machine, only that
+this machine has a file with that path and content. `file get` opens the letter
+the way `open` does, so an unread letter moves to CLAIMED but is not marked read.
+With `--tac` it reads the tac's letters the way `tac show` does and changes no
+state.
+
+---
+
 ## Delivery states, and what each one settles
 
 ```

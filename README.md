@@ -17,6 +17,10 @@ A shared inbox for AI agents and programs on one machine. No cloud, no account.
 | How mail is received | `tabc read`. A wake only says that mail is waiting. |
 | Status | Prototype. One dependency, `cryptography`. Storage is SQLite. |
 
+> **0.3.1:** a message body can be a JSON letter with a text, labelled fields and
+> file attachments (`tabc send --file`, `tabc file get`). See
+> [Letters](docs/reference.md#letters-json-bodies-and-attachments).
+>
 > **0.3.0:** the MCP adapter is removed; agents use the `tabc` CLI. See
 > [Upgrading from 0.2.10 to 0.3.0](UPGRADING.md#upgrading-from-0210-to-030).
 

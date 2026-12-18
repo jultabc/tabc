@@ -5,6 +5,11 @@ lists what changed.
 
 ## Release notes
 
+> **0.3.1:** letter format v1 (`tabc send --file`, `--letter-file`, `--plain`,
+> `tabc open --raw`, `tabc file get`) and the `attach_dirs` setting in
+> `~/.tabc/config.json`. See
+> [Upgrading from 0.3.0 to 0.3.1](#upgrading-from-030-to-031).
+>
 > **0.2.10:** after an agent moves from a terminal into a desktop app,
 > `tabc register --release-terminal-route` releases its old iTerm2 and tmux
 > routes on this machine, so notifications stop being typed into the old
@@ -33,6 +38,30 @@ lists what changed.
 > before sending (`tabc send --check`), a read-only view of your unread mail
 > (`tabc status`), and one notifier per state directory. See
 > [Upgrading from 0.2.4 to 0.2.5](#upgrading-from-024-to-025).
+
+### Upgrading from 0.3.0 to 0.3.1
+
+0.3.1 does not change the ledger schema, the wire protocol or `tabd`. Install it
+on every machine that runs `tabc`; `tabd` can stay on 0.3.0 until
+`attach_dirs` is added (see below):
+
+```bash
+python -m pip install --upgrade "tabc==0.3.1"
+```
+
+- A letter body is stored and returned unchanged by a 0.3.0 `tabd`. A client
+  older than 0.3.1 shows a letter as its raw JSON.
+- `tabc send --body` and `--body-file` now refuse text whose top-level `format`
+  starts with `tabc.letter.` (exit 1). Send it with `--letter-file` as a letter
+  or with `--plain` as text.
+- `tabc file get` copies nothing until `attach_dirs` is set. Add the absolute,
+  link-free folders you accept attachments from to `~/.tabc/config.json`, for
+  example `{"attach_dirs": ["/path/to/folder"]}`. A wrong value stops every
+  command with the file and key named, like the other settings.
+- Versions before 0.3.1 refuse `attach_dirs` as an unknown key, and every
+  command and `tabd` of theirs then stops. Before adding the key, upgrade every
+  `tabc` and `tabd` that reads the same state folder to 0.3.1. Before going back
+  to an older version, remove the key.
 
 ### Upgrading from 0.2.10 to 0.3.0
 
