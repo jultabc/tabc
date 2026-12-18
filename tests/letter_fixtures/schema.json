@@ -1,0 +1,173 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "tabc.letter.v1",
+    "title": "tabc letter v1 (body JSON)",
+    "description": "The JSON object carried as the whole body of a tabc letter. Envelope fields (from, to, subject, message_id, reply_to, tac, time) stay in the tabc letter itself and are not repeated here.",
+    "type": "object",
+    "required": ["format", "text"],
+    "additionalProperties": false,
+    "properties": {
+        "format": {
+            "const": "tabc.letter.v1"
+        },
+        "text": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What a reader sees first. Plain text."
+        },
+        "fields": {
+            "type": "array",
+            "description": "Ordered labelled lines, e.g. the eight TAC lines.",
+            "items": {
+                "type": "object",
+                "required": ["name", "value"],
+                "additionalProperties": false,
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "value": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "attachments": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/attachment"
+            },
+            "maxItems": 16
+        },
+        "origin": {
+            "type": "object",
+            "description": "Where the letter was made.",
+            "required": ["tool"],
+            "additionalProperties": false,
+            "properties": {
+                "tool": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "not": {
+                        "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+                    }
+                },
+                "source_id": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "not": {
+                        "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+                    }
+                },
+                "app": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "not": {
+                        "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+                    }
+                },
+                "bundle_id": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "not": {
+                        "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+                    }
+                },
+                "made_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                    "maxLength": 35,
+                    "not": {
+                        "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+                    }
+                }
+            }
+        },
+        "ext": {
+            "type": "object",
+            "description": "Tool-specific data, one key per tool name. tabc does not read it.",
+            "additionalProperties": {
+                "type": "object"
+            }
+        }
+    },
+    "$defs": {
+        "attachment": {
+            "type": "object",
+            "required": ["type", "mime", "name", "sha256", "bytes", "path"],
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "enum": ["image", "file"]
+                },
+                "mime": {
+                    "type": "string",
+                    "pattern": "^[a-z]+/[a-z0-9.+-]+$",
+                    "maxLength": 127,
+                    "not": {
+                        "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+                    }
+                },
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "not": {
+                        "anyOf": [
+                            {
+                                "pattern": "[/\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+                            },
+                            {
+                                "enum": [".", ".."]
+                            }
+                        ]
+                    },
+                    "description": "A file name: no slash, no control characters, not . or .."
+                },
+                "sha256": {
+                    "type": "string",
+                    "minLength": 64,
+                    "maxLength": 64,
+                    "pattern": "^[0-9a-f]+$",
+                    "description": "Exactly 64 lowercase hex characters."
+                },
+                "bytes": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "path": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 1024,
+                    "pattern": "^/",
+                    "not": {
+                        "anyOf": [
+                            {
+                                "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+                            },
+                            {
+                                "pattern": "(^|/)\\.\\.?(/|$)"
+                            },
+                            {
+                                "pattern": "//"
+                            }
+                        ]
+                    },
+                    "description": "Absolute path, no control characters, no . or .. segments, no empty segments."
+                },
+                "width": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "height": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            }
+        }
+    },
+    "$comment": "Control characters = U+0000-001F, U+007F-009F, U+2028, U+2029 (same set the display escapes). A real calendar date for origin.made_at, no NaN/Infinity and no lone surrogates are checked by the parser, not by this schema."
+}
