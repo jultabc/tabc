@@ -949,12 +949,13 @@ an integer at most 2^53 - 1 in size; `NaN`, `Infinity`, a lone surrogate and a
 key that appears twice anywhere in the letter are refused.
 
 Control characters and text direction marks (U+061C, U+200E, U+200F,
-U+202A to U+202E, U+2066 to U+2069) in a letter, and in what `file get`
-prints, are shown as `\u{XXXX}`; only
+U+202A to U+202E, U+2066 to U+2069) in a v1 letter, in the raw text under a
+format-error or unknown-version header, and in what `file get` prints, are
+shown as `\u{XXXX}`; only
 newline and tab in `text`, in field values and in the raw text under a
 format-error or unknown-version header stay. Names, attachment data and error lines are
 shown on one line. `read` and `open` never open, list or stat an attachment
-path.
+path. The subject line and plain bodies are shown as written, as before 0.3.1.
 
 ### Sending
 
