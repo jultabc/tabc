@@ -539,6 +539,23 @@ class Command(Folders):
         self.assertNotIn("\u202e", out)
         self.assertEqual(out.count("\n"), 1)
 
+    def test_a_settings_error_naming_a_path_with_a_direction_mark_is_shown_escaped(self):
+        odd = os.path.join(TMP, "bad\u202eX\nY")
+        os.makedirs(odd, exist_ok=True)
+        with open(os.path.join(odd, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"attach_dirs": "not a list"}, f)
+        saved = os.environ["TABC_HOME"]
+        os.environ["TABC_HOME"] = odd
+        try:
+            cli.call = FakeBus(self.letter_body(attachment(self.path)))
+            code, out = self.run_get()
+        finally:
+            os.environ["TABC_HOME"] = saved
+        self.assertEqual(code, 2)
+        self.assertIn("config error:", out)
+        self.assertIn("bad\\u{202E}X\\u{000A}Y", out)
+        self.assertNotIn("\u202e", out)
+
     def test_no_setting_is_exit_2_and_names_the_file_to_edit(self):
         cli.call = FakeBus(self.letter_body(attachment(self.path)))
         code, out = self.run_get()

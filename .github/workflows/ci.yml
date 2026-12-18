@@ -48,3 +48,11 @@ jobs:
         run: >-
           TABC_TEST_PYTHON="$(command -v python3)"
           ./clients/java/gradlew -p clients/java integrationTest
+
+      - name: Set up the newest Python for the compile check
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Compile the package with syntax warnings as errors
+        run: python3 -W error::SyntaxWarning -m compileall -q -f tabus
