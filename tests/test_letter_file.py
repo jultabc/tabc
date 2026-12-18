@@ -525,6 +525,20 @@ class Command(Folders):
         self.assertIn("gnp\\u{202E}exe.bin already exists", out)
         self.assertNotIn("\u202e", out)
 
+    def test_a_settings_path_with_a_direction_mark_or_line_break_is_shown_escaped(self):
+        odd = os.path.join(TMP, "cfg\u202eX\nY")
+        saved = os.environ["TABC_HOME"]
+        os.environ["TABC_HOME"] = odd
+        try:
+            cli.call = FakeBus(self.letter_body(attachment(self.path)))
+            code, out = self.run_get()
+        finally:
+            os.environ["TABC_HOME"] = saved
+        self.assertEqual(code, 2)
+        self.assertIn("cfg\\u{202E}X\\u{000A}Y", out)
+        self.assertNotIn("\u202e", out)
+        self.assertEqual(out.count("\n"), 1)
+
     def test_no_setting_is_exit_2_and_names_the_file_to_edit(self):
         cli.call = FakeBus(self.letter_body(attachment(self.path)))
         code, out = self.run_get()

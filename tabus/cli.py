@@ -1673,6 +1673,12 @@ def fn_tac(a):
         sys.exit(1)
 
 
+def _say(text):
+    """Prints one line of `file get` with control characters and text direction marks
+    escaped (letter_view.line): its parts come from letters, the server and settings."""
+    print(letter_view.line(text))
+
+
 def _letter_body_for_file(a, node):
     """The body of the letter `file get` names. Without --tac it is fetched the way
     `open` fetches it: an unread letter moves to CLAIMED and stays unread, and no
@@ -1685,20 +1691,20 @@ def _letter_body_for_file(a, node):
             "GET", f"{MAPPING['tac_messages']}?tac={tac}&limit={FILE_GET_TAC_LETTERS}", node=node
         )
         if code == 200 and r.get("exists") is False:
-            print("not fetched (no such tac)")
+            _say("not fetched (no such tac)")
             sys.exit(1)
         if code != 200:
-            print(f"not fetched ({letter_view.line(r.get('error') or f'the server answered {code}')})")
+            _say(f"not fetched ({r.get('error') or f'the server answered {code}'})")
             sys.exit(1)
         wanted = a.id.lower()
         found = [m for m in r.get("messages", []) if str(m.get("id", "")).startswith(wanted)]
         if len(found) != 1:
-            print(f"not fetched ({'no such letter' if not found else 'id matches several letters'} in that tac)")
+            _say(f"not fetched ({'no such letter' if not found else 'id matches several letters'} in that tac)")
             sys.exit(1)
         return found[0].get("body") or ""
     code, r = call("POST", MAPPING["open"], {"node": node, "message_id": a.id}, node=node)
     if code != 200:
-        print(f"not fetched ({letter_view.line(r.get('error') or r)})")
+        _say(f"not fetched ({r.get('error') or r})")
         sys.exit(1)
     return r.get("body") or ""
 
@@ -1712,39 +1718,39 @@ def fn_file(a):
     try:
         allowed = paths.attach_dirs()
     except paths.ConfigError as e:
-        print(f"config error: {letter_view.line(e)}")
+        _say(f"config error: {e}")
         sys.exit(2)
     if not allowed:
-        print(
+        _say(
             "no allowed folder is set. Add a list of absolute folders to "
             f'{paths.config_path()}, for example: {{"attach_dirs": ["/path/to/folder"]}}'
         )
         sys.exit(2)
     if a.number < 1:
-        print("the attachment number starts at 1")
+        _say("the attachment number starts at 1")
         sys.exit(2)
     body = _letter_body_for_file(a, node)
     verdict = letter.judge(letter.body_bytes(body))
     if verdict.kind != letter.KIND_V1:
-        why = f": {letter_view.line(verdict.error)}" if verdict.error else ""
-        print(f"not fetched (the letter is {verdict.kind}{why})")
+        why = f": {verdict.error}" if verdict.error else ""
+        _say(f"not fetched (the letter is {verdict.kind}{why})")
         sys.exit(1)
     attachments = verdict.obj.get("attachments", [])
     if a.number > len(attachments):
-        print(f"not fetched (the letter has {len(attachments)} attachments)")
+        _say(f"not fetched (the letter has {len(attachments)} attachments)")
         sys.exit(1)
     try:
         copy = letter_file.fetch(attachments[a.number - 1], allowed, a.out)
     except letter_file.FetchSetup as e:
-        print(f"config error: {letter_view.line(e)}")
+        _say(f"config error: {e}")
         sys.exit(2)
     except letter_file.FetchRefused as e:
-        print(f"not fetched ({letter_view.line(e)})")
+        _say(f"not fetched ({e})")
         sys.exit(1)
-    print(f"fetched {letter_view.line(copy.path)}")
+    _say(f"fetched {copy.path}")
     if copy.left:
-        print(f"warning: {letter_view.line(copy.left)}")
-    print("local copy (sender device not verified)")
+        _say(f"warning: {copy.left}")
+    _say("local copy (sender device not verified)")
 
 
 def fn_attach(a):

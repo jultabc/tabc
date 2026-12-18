@@ -228,6 +228,7 @@ def _publish(out_fd, name, data, before_publish, link):
         raise FetchRefused(f"cannot write in the output folder ({_why(e)})") from None
     first = None
     published = False
+    left = None
     try:
         try:
             view = memoryview(data)
@@ -266,8 +267,7 @@ def _publish(out_fd, name, data, before_publish, link):
             left = f"could not remove the temporary file {temp} ({_why(e)})"
             if not published:
                 raise FetchRefused(f"{first}; {left}" if first else left) from None
-            return left
-    return None
+    return left
 
 
 def fetch(att, allowed_dirs, out_dir, forbidden=None, before_open=None, before_publish=None,
