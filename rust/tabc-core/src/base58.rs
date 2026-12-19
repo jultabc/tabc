@@ -1,6 +1,6 @@
 //! Base58 encoding and decoding with the alphabet in `consts`.
 
-use crate::consts::B58_ALPHABET;
+use crate::consts::{B58_ALPHABET, B58_BASE};
 use crate::error::CoreError;
 
 /// Encodes bytes to base58; each leading zero byte becomes a leading '1'.
@@ -11,12 +11,12 @@ pub fn encode(bytes: &[u8]) -> String {
         let mut carry = byte as u32;
         for d in digits.iter_mut() {
             carry += (*d as u32) << 8;
-            *d = (carry % 58) as u8;
-            carry /= 58;
+            *d = (carry % B58_BASE) as u8;
+            carry /= B58_BASE;
         }
         while carry > 0 {
-            digits.push((carry % 58) as u8);
-            carry /= 58;
+            digits.push((carry % B58_BASE) as u8);
+            carry /= B58_BASE;
         }
     }
     let mut out = String::with_capacity(zeros + digits.len());
@@ -41,7 +41,7 @@ pub fn decode(text: &str) -> Result<Vec<u8>, CoreError> {
     for &v in &values[zeros..] {
         let mut carry = v as u32;
         for b in bytes.iter_mut() {
-            carry += (*b as u32) * 58;
+            carry += (*b as u32) * B58_BASE;
             *b = (carry & 0xff) as u8;
             carry >>= 8;
         }
