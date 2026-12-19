@@ -10,6 +10,7 @@ Exit codes: 0 all hold, 1 one of them does not, 2 something could not be run.
 import dataclasses
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 
@@ -181,6 +182,8 @@ BROKEN = (
     ("server never says it is ready", "tabd", "import time; time.sleep(600)"),
     ("client never ends", "tabc", "import time; time.sleep(600)"),
 )
+# Executables that do not exist: (what, part).
+MISSING = (("server program missing", "tabd"), ("client program missing", "tabc"))
 
 
 def unmeasured(directory, base, prepared):
@@ -198,6 +201,16 @@ def unmeasured(directory, base, prepared):
                 wrong.append(name)
             except harness.Unmeasured:
                 pass
+        for n, (name, part) in enumerate(MISSING):
+            gone = os.path.join(directory, f"missing{n}", "no-such-program")
+            broken = dataclasses.replace(base, **{part: (gone,)})
+            try:
+                harness.observe(
+                    CASES[1], prepared, os.path.join(directory, f"missing{n}"), broken, broken
+                )
+                wrong.append(name)
+            except harness.Unmeasured:
+                pass
     finally:
         harness.COMMAND_TIMEOUT_SEC, harness.START_TIMEOUT_SEC = limits
     return wrong
@@ -206,7 +219,7 @@ def unmeasured(directory, base, prepared):
 def unreadable(directory):
     """Names of the spoilt ledgers that were read as if nothing was wrong with them."""
     wrong = []
-    for name, content in (("not a ledger", b"text " * 1000), ("no file", None)):
+    for name, content in (("not a ledger", b"text " * 1000), ("no file", None), ("empty file", b"")):
         path = os.path.join(directory, name.replace(" ", "-"))
         if content is not None:
             with open(path, "wb") as fh:
@@ -217,6 +230,24 @@ def unreadable(directory):
         except harness.Unmeasured:
             pass
     return wrong
+
+
+def plain_table_rows(directory):
+    """True when two ledgers that differ only in a plain table named like a search table differ."""
+    observed = []
+    for value in (1, 2):
+        path = os.path.join(directory, f"extra{value}.db")
+        con = sqlite3.connect(path)
+        con.executescript(
+            "CREATE TABLE messages(id TEXT, body TEXT);"
+            "CREATE VIRTUAL TABLE messages_fts USING fts5(body);"
+            "CREATE TABLE messages_fts_extra(x TEXT);"
+        )
+        con.execute("INSERT INTO messages_fts_extra VALUES (?)", (str(value),))
+        con.commit()
+        con.close()
+        observed.append(harness.Observation(harness.read_ledger(path, lambda v: v, 0, 0)))
+    return bool(harness.differences(*observed))
 
 
 def mixes(directory, base, prepared):
@@ -277,10 +308,13 @@ def main():
         for name in unmeasured(top, base, prepared):
             wrong += 1
             print(f"MISSED  {name}: not reported as unmeasured")
-        print(f"builds that cannot run: {len(BROKEN) - wrong} of {len(BROKEN)} reported")
+        print(f"builds that cannot run: {len(BROKEN) + len(MISSING) - wrong} of {len(BROKEN) + len(MISSING)} reported")
         for name in unreadable(top):
             wrong += 1
             print(f"MISSED  {name}: read as a ledger")
+        if not plain_table_rows(top):
+            wrong += 1
+            print("MISSED  a plain table named like a search table: rows not compared")
         faults = mixes(top, base, prepared)
         wrong += len(faults)
         for fault in faults:

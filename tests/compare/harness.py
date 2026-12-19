@@ -38,6 +38,8 @@ DAY_SECONDS = 86_400
 COMMAND_TIMEOUT_SEC = 60
 START_TIMEOUT_SEC = 15
 SEARCH_WORDS = ("hello", "안녕", "subject")
+# Kinds that PRAGMA table_list gives a table; rows of a "shadow" table are not compared.
+TABLE_KINDS = ("table", "virtual", "shadow")
 
 UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 INSTANCE = re.compile(r"[^:]+:pid\d+")
@@ -179,13 +181,16 @@ class World:
         self._clock("client", self.epoch)
         self.log = os.path.join(self.dir, "tabd.log")
         with open(self.log, "wb") as log:
-            self.proc = subprocess.Popen(
-                [*self.server.tabd, "--port", str(self.port)],
-                cwd=self.dir,
-                env=self._env(self.server, "server", self.server_env),
-                stdout=log,
-                stderr=subprocess.STDOUT,
-            )
+            try:
+                self.proc = subprocess.Popen(
+                    [*self.server.tabd, "--port", str(self.port)],
+                    cwd=self.dir,
+                    env=self._env(self.server, "server", self.server_env),
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                )
+            except OSError as e:
+                raise Unmeasured(f"server could not be started: {e}") from e
         try:
             server_harness.wait_until_ready(
                 self.proc, self.port, self.log, time.time() + START_TIMEOUT_SEC
@@ -245,6 +250,8 @@ class World:
             )
         except subprocess.TimeoutExpired as e:
             raise Unmeasured(f"no answer within {COMMAND_TIMEOUT_SEC}s: {step.args}") from e
+        except OSError as e:
+            raise Unmeasured(f"client could not be started: {e}") from e
         return {
             "exit": r.returncode,
             "stdout": r.stdout.decode("utf-8"),
@@ -354,6 +361,12 @@ def read_ledger(path, label, started, ended):
             r[0]
             for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
         ]
+        if not names:
+            raise Unmeasured(f"ledger has no tables: {path}")
+        kinds = {r[1]: r[2] for r in con.execute("PRAGMA table_list") if r[0] == "main"}
+        unknown = [n for n in names if kinds.get(n) not in TABLE_KINDS]
+        if unknown:
+            raise Unmeasured(f"kind of table not known: {unknown}")
         virtual = [
             r[0]
             for r in con.execute(
@@ -375,7 +388,7 @@ def read_ledger(path, label, started, ended):
                     key=repr,
                 ),
             }
-            if any(name.startswith(v + "_") for v in virtual):
+            if kinds[name] == "shadow":
                 continue
             cursor = con.execute(f'SELECT * FROM "{name}"')
             heads = [d[0] for d in cursor.description]
