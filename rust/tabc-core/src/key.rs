@@ -1,0 +1,73 @@
+//! Node key file location and reading. Never creates a key file.
+
+use crate::consts::{KEY_FILE_PREFIX, SECRET_KEY_LEN};
+use crate::error::CoreError;
+use std::path::{Path, PathBuf};
+
+/// Whether a node id is non-empty and only ASCII letters, digits, '-' or '_'.
+pub fn is_safe_node_id(node: &str) -> bool {
+    !node.is_empty()
+        && node
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Takes a home directory and node id; returns the key file path, or an error
+/// for an unsafe node id.
+pub fn key_path(home: &Path, node: &str) -> Result<PathBuf, CoreError> {
+    if !is_safe_node_id(node) {
+        return Err(CoreError::UnsafeNodeId(node.to_string()));
+    }
+    Ok(home.join(format!("{KEY_FILE_PREFIX}{node}")))
+}
+
+/// Takes raw key file bytes; returns the 32-byte secret, or an error for any
+/// other length.
+pub fn parse_secret(raw: &[u8]) -> Result<[u8; SECRET_KEY_LEN], CoreError> {
+    <[u8; SECRET_KEY_LEN]>::try_from(raw).map_err(|_| CoreError::KeyLength(raw.len()))
+}
+
+/// Reads the key file of a node under a home directory; returns the 32-byte
+/// secret. A missing or unreadable file is an error; file mode is not checked.
+pub fn read_secret(home: &Path, node: &str) -> Result<[u8; SECRET_KEY_LEN], CoreError> {
+    let path = key_path(home, node)?;
+    let raw = std::fs::read(&path).map_err(|e| CoreError::KeyUnreadable(e.to_string()))?;
+    parse_secret(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_ids() {
+        assert!(is_safe_node_id("a-b_C9"));
+        for bad in ["", "a b", "a/b", "../x", "a.b", "a\n", "а"] {
+            assert!(!is_safe_node_id(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn path_shape() {
+        let p = key_path(Path::new("/h"), "n1").unwrap();
+        assert_eq!(p, PathBuf::from("/h/.node_key.n1"));
+        assert!(key_path(Path::new("/h"), "../x").is_err());
+    }
+
+    #[test]
+    fn secret_length() {
+        assert!(parse_secret(&[1u8; 32]).is_ok());
+        for n in [0usize, 31, 33, 64] {
+            assert!(parse_secret(&vec![1u8; n]).is_err());
+        }
+    }
+
+    #[test]
+    fn missing_file_is_error_and_not_created() {
+        let dir = std::env::temp_dir().join(format!("tabc-core-key-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(read_secret(&dir, "nokey").is_err());
+        assert!(!dir.join(".node_key.nokey").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

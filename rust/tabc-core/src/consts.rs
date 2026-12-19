@@ -1,0 +1,19 @@
+//! Named constants shared by the modules of this crate.
+
+/// Base58 alphabet (Bitcoin / Solana), index = digit value.
+pub const B58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+/// Length in bytes of a raw ed25519 private key file.
+pub const SECRET_KEY_LEN: usize = 32;
+
+/// Length in bytes of a raw ed25519 public key.
+pub const PUBLIC_KEY_LEN: usize = 32;
+
+/// Length in bytes of an ed25519 signature.
+pub const SIGNATURE_LEN: usize = 64;
+
+/// Prefix of a per-node key file name.
+pub const KEY_FILE_PREFIX: &str = ".node_key.";
+
+/// Separator between the five hashed fields of a canonical request.
+pub const CANONICAL_SEPARATOR: &str = "\n";
