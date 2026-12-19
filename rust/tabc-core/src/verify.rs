@@ -62,6 +62,29 @@ mod tests {
     }
 
     #[test]
+    fn small_order_public_key_rejected() {
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let mut sig = [0u8; 64];
+        sig[..32].copy_from_slice(&identity);
+        assert!(!verify_bytes(&identity, &sig, b"any message"));
+    }
+
+    #[test]
+    fn public_key_off_curve_rejected() {
+        let off = (2u8..=255)
+            .map(|i| {
+                let mut b = [0u8; 32];
+                b[0] = i;
+                b
+            })
+            .find(|b| VerifyingKey::from_bytes(b).is_err())
+            .expect("an encoding off the curve exists among the first 254");
+        let sig = sign_bytes(&[7u8; 32], b"m");
+        assert!(!verify_bytes(&off, &sig, b"m"));
+    }
+
+    #[test]
     fn non_canonical_s_rejected() {
         let sk = [7u8; 32];
         let pk = public_key_b58(&sk);

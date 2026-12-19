@@ -22,6 +22,12 @@ PROBE = os.path.join(ROOT, "rust", "target", "debug", "tabc-probe")
 GROUP_ORDER = 2**252 + 27742317777372353535851937790883648493
 NODE_COUNT = 5
 EXIT_REFUSED = 2
+EXIT_UNMEASURED = 2  # this script's exit when a probe answer cannot be read
+VERIFY_ANSWERS = {"true": True, "false": False}
+
+
+class Unmeasured(Exception):
+    """A probe run gave no readable answer."""
 
 TMP = tempfile.TemporaryDirectory(prefix="tabc-sign-compare-")
 HOME = TMP.name
@@ -63,14 +69,17 @@ def py_sign(node, method, path, body, ts):
 
 
 def rust_verify(pub, sig_text, canon_args, tmpdir):
+    """True or False from the probe; Unmeasured for any other exit or output."""
     code, out = probe(["verify", "--pubkey", pub, "--sig", sig_text] + canon_args)
-    return out == "true" if code == 0 else "exit%d" % code
+    if code != 0 or out not in VERIFY_ANSWERS:
+        raise Unmeasured("verify probe: exit %d, output %r" % (code, out[:40]))
+    return VERIFY_ANSWERS[out]
 
 
 def py_verify(pub, sig_text, canon):
     try:
         sig = nodekey.b58decode(sig_text)
-    except Exception:
+    except ValueError:
         return False
     return nodekey.verify(pub, canon, sig)
 
@@ -89,7 +98,7 @@ def sign_cases(rng, count):
         body = None if rng.random() < 0.15 else rand_text(rng, rng.randrange(0, 60))
         ts = str(rng.randrange(0, 2**40)) if rng.random() < 0.8 else rand_text(rng, 5)
         cases.append((node, method, path, body, ts))
-    big = "x한😀" * 23400  # about 70 KB when encoded
+    big = "x한😀" * 23400  # 187,200 bytes in UTF-8
     edges = [
         ("n0", "POST", "/send", "", "1"),
         ("n0", "POST", "/send", None, "1"),
@@ -149,6 +158,13 @@ def find_off_curve():
     raise RuntimeError("no off-curve candidate")
 
 
+# Verify edges where the two builds are expected to differ, by row name:
+# {name: (contract difference row, Python answer, Rust answer)}.
+EXPECTED_VERIFY_DIFFERENCES = {
+    "small-order public key (identity, R=identity, S=0)": ("S1-D2", True, False),
+}
+
+
 def run_verify_edges():
     node, method, path, ts = "n0", "GET", "/edge", "42"
     body = None
@@ -203,7 +219,7 @@ def run_key_files():
         try:
             nodekey.public_key_b58(bad)
             py = "accepted"
-        except Exception:
+        except ValueError:
             py = "refused"
         code, _ = probe(["pubkey", "--home", HOME, "--node", "klen%d" % n])
         results.append(("key length %d: python %s, rust exit %d" % (n, py, code), py == "refused" and code == EXIT_REFUSED, ""))
@@ -252,18 +268,35 @@ def main():
     print("  %-52s %-8s %-8s %s" % ("case", "python", "rust", "result"))
     for name, py, rs in rows:
         print("  %-52s %-8s %-8s %s" % (name, py, rs, "same" if py == rs else "different"))
+    seen = {name: (py, rs) for name, py, rs in rows if py != rs}
+    differ = set(seen)
+    unexpected = sorted(
+        n for n in differ
+        if n not in EXPECTED_VERIFY_DIFFERENCES or EXPECTED_VERIFY_DIFFERENCES[n][1:] != seen[n]
+    )
+    vanished = sorted(set(EXPECTED_VERIFY_DIFFERENCES) - differ)
+    for name in unexpected:
+        print("  UNEXPECTED difference: %s (python %s, rust %s)" % ((name,) + seen[name]))
+    for name in vanished:
+        print("  EXPECTED difference missing (%s): %s" % (EXPECTED_VERIFY_DIFFERENCES[name][0], name))
     print("G4 key files:")
     g4 = run_key_files()
     for name, ok, extra in g4:
         print("  [%s] %s %s" % ("ok" if ok else "FAIL", name, extra))
     g4_ok = all(ok for _, ok, _ in g4)
-    ok = not bad and g4_ok
-    print("RESULT: sign mismatches=%d, key file failures=%d, verify differences=%d (not a failure)"
-          % (len(bad), sum(1 for _, o, _ in g4 if not o), sum(1 for _, p, r in rows if p != r)))
+    ok = not bad and g4_ok and not unexpected and not vanished
+    print("RESULT: sign mismatches=%d, key file failures=%d, verify differences=%d"
+          " (expected %d, unexpected %d, missing %d)"
+          % (len(bad), sum(1 for _, o, _ in g4 if not o), len(differ),
+             len(EXPECTED_VERIFY_DIFFERENCES), len(unexpected), len(vanished)))
     return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    code = main()
+    try:
+        code = main()
+    except Unmeasured as e:
+        print("NOT MEASURED: %s" % e)
+        code = EXIT_UNMEASURED
     TMP.cleanup()
     sys.exit(code)

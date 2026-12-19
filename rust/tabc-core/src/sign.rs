@@ -1,11 +1,11 @@
 //! Signing and public key derivation from a raw secret.
 
 use crate::base58;
-use crate::consts::SECRET_KEY_LEN;
+use crate::consts::{SECRET_KEY_LEN, SIGNATURE_LEN};
 use ed25519_dalek::{Signer, SigningKey};
 
 /// Takes a 32-byte secret and a message; returns the 64-byte signature.
-pub fn sign_bytes(secret: &[u8; SECRET_KEY_LEN], message: &[u8]) -> [u8; 64] {
+pub fn sign_bytes(secret: &[u8; SECRET_KEY_LEN], message: &[u8]) -> [u8; SIGNATURE_LEN] {
     SigningKey::from_bytes(secret).sign(message).to_bytes()
 }
 

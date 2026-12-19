@@ -64,10 +64,13 @@ mod tests {
 
     #[test]
     fn missing_file_is_error_and_not_created() {
-        let dir = std::env::temp_dir().join(format!("tabc-core-key-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let base = std::env::temp_dir();
+        let dir = (0u32..1000)
+            .map(|n| base.join(format!("tabc-core-key-test-{}-{n}", std::process::id())))
+            .find(|d| std::fs::create_dir(d).is_ok())
+            .expect("a new temporary directory can be created within 1000 names");
         assert!(read_secret(&dir, "nokey").is_err());
         assert!(!dir.join(".node_key.nokey").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 }
