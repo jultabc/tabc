@@ -137,6 +137,14 @@ CHANGES = (
         "    updated_at   TEXT NOT NULL\n",
         "structure deliveries",
     ),
+    (
+        "a trigger added",
+        "bus.py",
+        '    UNIQUE (message_id, recipient_id)\n);"""',
+        '    UNIQUE (message_id, recipient_id)\n);\n'
+        'CREATE TRIGGER IF NOT EXISTS added AFTER INSERT ON deliveries BEGIN SELECT 1; END;"""',
+        "triggers",
+    ),
 )
 
 

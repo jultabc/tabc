@@ -38,6 +38,7 @@ DAY_SECONDS = 86_400
 COMMAND_TIMEOUT_SEC = 60
 START_TIMEOUT_SEC = 15
 SEARCH_WORDS = ("hello", "안녕", "subject")
+SHARED = "<shared>/"  # stands for the shared directory in a step's arguments
 # Kinds that PRAGMA table_list gives a table; rows of a "shadow" table are not compared.
 TABLE_KINDS = ("table", "virtual", "shadow")
 
@@ -109,6 +110,9 @@ class Intended:
 class Case:
     """`files` are written next to the state directory before the steps, by name.
 
+    `shared_files` are written to one directory that every run of the same prepared state
+    shares, so a path to them is the same in both builds; a step names it as SHARED + name.
+
     `running` lets the clock go on during a step, for commands that wait; its times are then
     compared as "during the case". Otherwise the clock stands still within a step.
     """
@@ -119,6 +123,7 @@ class Case:
     server_env: dict = field(default_factory=dict)
     fresh: bool = False  # start from an empty directory, not from the prepared state
     files: dict = field(default_factory=dict)
+    shared_files: dict = field(default_factory=dict)
     running: bool = False
     intended: tuple = ()  # Intended differences of a new build from the released one
 
@@ -143,6 +148,7 @@ class World:
         self.epoch = START_EPOCH
         self.running = False
         self.proc = None
+        self.shared = os.path.join(directory, "shared")  # set by observe to the common one
 
     def _clock(self, who, epoch):
         path = os.path.join(self.dir, f"clock-{who}")
@@ -241,7 +247,7 @@ class World:
     def _command(self, step):
         try:
             r = subprocess.run(
-                [*self.client.tabc, *step.args],
+                [*self.client.tabc, *(a.replace(SHARED, self.shared + os.sep) for a in step.args)],
                 cwd=self.dir,
                 env=self._env(self.client, "client", {}),
                 stdin=subprocess.DEVNULL,
@@ -348,6 +354,13 @@ def _label_node(row, seen):
         row["boot_id"] = f"<pid>-{boot.group(1)}"
 
 
+def _label_claim(row, seen):
+    """A deliveries row with the process that opened it replaced. A value of another form is kept."""
+    value = row.get("claimed_by")
+    if isinstance(value, str) and INSTANCE.fullmatch(value):
+        row["claimed_by"] = seen.setdefault(("claimed_by", value), f"<instance{len(seen) + 1}>")
+
+
 def read_ledger(path, label, started, ended):
     """Rows, structure and search answers of a ledger whose server has stopped."""
     places = {}
@@ -374,6 +387,13 @@ def read_ledger(path, label, started, ended):
             )
         ]
         places["tables"] = names
+        for kind in ("trigger", "view"):
+            places[f"{kind}s"] = [
+                list(r)
+                for r in con.execute(
+                    "SELECT name, tbl_name FROM sqlite_master WHERE type=? ORDER BY name", (kind,)
+                )
+            ]
         for name in names:
             columns = [list(r)[1:] for r in con.execute(f'PRAGMA table_info("{name}")')]
             indexes = []
@@ -403,6 +423,8 @@ def read_ledger(path, label, started, ended):
             for row in rows:
                 if name == "nodes":
                     _label_node(row, seen)
+                if name == "deliveries":
+                    _label_claim(row, seen)
                 if name == "mailbox_opens" and "opened_at" in row:
                     before = not _within(row["opened_at"], started, ended)
                     row["opened_at"] = "<before the case>" if before else "<during the case>"
@@ -439,7 +461,6 @@ def _rings(world, label, started):
     for name in sorted(os.listdir(world.spool)) if os.path.isdir(world.spool) else []:
         if not re.fullmatch(r"\d{8}\.jsonl", name):
             raise Unmeasured(f"unexpected doorbell file: {name}")
-        # tabc names the file by the real day, which a run over midnight may change.
         if (
             not started - DAY_SECONDS
             <= calendar.timegm(time.strptime(name[:8], "%Y%m%d"))
@@ -458,6 +479,17 @@ def observe(case, prepared, directory, server, client):
     else:
         shutil.copytree(prepared.dir, directory, symlinks=True)
     world = World(directory, server, client, case.server_env)
+    world.shared = prepared.dir + "-shared"
+    for name, text in case.shared_files.items():
+        os.makedirs(world.shared, exist_ok=True)
+        path = os.path.join(world.shared, name)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                if fh.read() != text:
+                    raise Unmeasured(f"shared file {name} differs between cases")
+        else:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
     world.running = case.running
     if not case.fresh:
         world.epoch = prepared.epoch

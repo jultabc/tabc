@@ -1,6 +1,6 @@
 """Cases for sending one message, and the state they start from."""
 
-from harness import Case, Request, Step
+from harness import SHARED, Case, Request, Step
 
 OLD_TO_B = "11111111-1111-4111-8111-111111111111"
 OLD_TO_A = "22222222-2222-4222-8222-222222222222"
@@ -23,6 +23,14 @@ def send_file(name, mid):
     )
 
 
+def send_letter(name, mid=NEW):
+    """a to b, a tabc letter v1 taken byte for byte from a file of the case."""
+    return Step(
+        ("send", "--sender", "a", "--to", "b", "--subject", "subject", "--id", mid)
+        + ("--letter-file", name)
+    )
+
+
 def send_request(signer, sender, skew=0):
     """The request `tabc send` makes, signed by `signer`."""
     payload = {
@@ -37,6 +45,11 @@ def send_request(signer, sender, skew=0):
 
 
 TO_B = ("--to", "b")
+LETTER = '{"format": "tabc.letter.v1", "text": "hello"}'
+
+
+def open_b(mid=NEW):
+    return Step(("open", "--node", "b", "--id", mid))
 
 # a, b and c are ordinary nodes, d owes nobody an answer, p only sends events,
 # x was removed.
@@ -122,6 +135,18 @@ CASES = (
         "S17 text kinds",
         (send("a", TO_B, "안녕 🐳\n둘째 줄"), send("a", TO_B, "", NEW[:-1] + "9")),
         (NEW, SECOND),
+    ),
+    Case(
+        "S20 a JSON letter, sent byte for byte",
+        (send_letter("letter.json"), open_b()),
+        (NEW,),
+        files={"letter.json": LETTER},
+    ),
+    Case(
+        "S21 a letter with an attachment",
+        (send("a", TO_B, "hello", NEW, "--file", SHARED + "note.txt"), open_b()),
+        (NEW,),
+        shared_files={"note.txt": "note"},
     ),
 )
 
