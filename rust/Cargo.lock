@@ -461,6 +461,8 @@ version = "0.0.0"
 dependencies = [
  "ed25519-dalek",
  "rusqlite",
+ "serde",
+ "serde_json",
  "sha2",
 ]
 

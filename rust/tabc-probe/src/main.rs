@@ -3,6 +3,7 @@
 //! Exit 0 = ok, 2 = refused or unreadable, 64 = bad usage, 75 = in use, try again.
 
 mod dump;
+mod settings;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -86,6 +87,11 @@ fn run(args: &[String]) -> Result<String, ExitCode> {
             Ok(ok.to_string())
         }
         "ledger-dump" => dump::ledger(Path::new(need(&o, "--db")?)).map_err(refused),
+        "settings" => settings::read(Path::new(need(&o, "--config")?)).map_err(refused),
+        "state-paths" => settings::state_paths().map_err(|e| {
+            eprintln!("{e}");
+            ExitCode::from(EXIT_REFUSED)
+        }),
         _ => Err(ExitCode::from(EXIT_USAGE)),
     }
 }

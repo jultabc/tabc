@@ -350,6 +350,8 @@ def copies(db, work):
     found.append(("refused: text that is not UTF-8", "" if code == PROBE_REFUSED else f"exit {code}"))
     other = changed("one letter", lambda con: con.execute(FIRST_BODY, ("another body",)))
     found.append(("the ledger the copies are made from", reading_problem(db)))
+    twice = [{"a": 1}, {"a": 1}]
+    found.append(("a row that is there twice stays twice", "" if in_order(twice) == twice else "lost"))
     found.append(("one other value is noticed where it is", unnoticed_change(other, db)))
     return found
 

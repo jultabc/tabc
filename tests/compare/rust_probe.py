@@ -10,11 +10,17 @@ PROBE = os.path.join(ROOT, "rust", "target", "debug", "tabc-probe")
 PROBE_REFUSED, PROBE_TRY_AGAIN = 2, 75
 
 
-def run_probe(args):
-    """(exit code, stdout, stderr) of one probe run; Unmeasured when it does not end in time."""
+def run_probe(args, env=None, cwd=None):
+    """(exit code, stdout, stderr) of one probe run; Unmeasured when it does not end in time.
+    `env` and `cwd` are those of the probe; None is this process's own."""
     try:
         r = subprocess.run(
-            [PROBE] + args, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_SEC
+            [PROBE] + args,
+            capture_output=True,
+            text=True,
+            timeout=COMMAND_TIMEOUT_SEC,
+            env=env,
+            cwd=cwd,
         )
     except subprocess.TimeoutExpired as e:
         raise Unmeasured(f"no answer within {COMMAND_TIMEOUT_SEC}s: {args[0]}") from e

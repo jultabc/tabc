@@ -2,6 +2,22 @@
 
 use std::time::Duration;
 
+/// The state directory inside the user's home directory, and the files in it.
+pub const STATE_DIR_NAME: &str = ".tabc";
+pub const CONFIG_NAME: &str = "config.json";
+pub const LEDGER_NAME: &str = "tabus.db";
+
+/// Settings used when nothing else gives them.
+pub const DEFAULT_BUS_HOST: &str = "127.0.0.1";
+pub const DEFAULT_BUS_PORT: u16 = 8765;
+pub const DEFAULT_DOORBELL_POLL_SEC: f64 = 2.0;
+
+/// Longest allowed time between doorbell rounds: one day.
+pub const MAX_DOORBELL_POLL_SEC: f64 = 86_400.0;
+
+/// Most digits a port may be written with.
+pub const MAX_PORT_DIGITS: usize = 5;
+
 /// How long a ledger read waits for another process that holds the ledger.
 pub const LEDGER_BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
