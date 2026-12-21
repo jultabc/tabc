@@ -1,5 +1,10 @@
 //! Named constants shared by the modules of this crate.
 
+use std::time::Duration;
+
+/// How long a ledger read waits for another process that holds the ledger.
+pub const LEDGER_BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Base58 alphabet (Bitcoin / Solana), index = digit value.
 pub const B58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 

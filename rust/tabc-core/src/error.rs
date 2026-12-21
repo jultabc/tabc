@@ -13,6 +13,12 @@ pub enum CoreError {
     KeyLength(usize),
     /// Text holds a character outside the base58 alphabet.
     NotBase58(char),
+    /// Another process held the ledger for the whole waiting time; trying again may work.
+    LedgerBusy(String),
+    /// Ledger could not be opened or read (missing, not a database, no permission).
+    LedgerUnreadable(String),
+    /// Ledger does not have the known shape; one line for each difference.
+    LedgerShape(Vec<String>),
 }
 
 impl fmt::Display for CoreError {
@@ -22,6 +28,11 @@ impl fmt::Display for CoreError {
             CoreError::KeyUnreadable(m) => write!(f, "node key file cannot be read: {m}"),
             CoreError::KeyLength(n) => write!(f, "node key file is corrupt (got {n} bytes)"),
             CoreError::NotBase58(c) => write!(f, "not a base58 character: {c:?}"),
+            CoreError::LedgerBusy(m) => write!(f, "ledger is in use: {m}"),
+            CoreError::LedgerUnreadable(m) => write!(f, "ledger cannot be read: {m}"),
+            CoreError::LedgerShape(d) => {
+                write!(f, "ledger does not have the known shape:\n{}", d.join("\n"))
+            }
         }
     }
 }

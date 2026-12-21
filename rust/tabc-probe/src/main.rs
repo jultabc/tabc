@@ -1,14 +1,18 @@
 //! tabc-probe: thin command line shell over tabc-core for comparison runs.
 //!
-//! Exit 0 = ok, 2 = refused or unreadable, 64 = bad usage.
+//! Exit 0 = ok, 2 = refused or unreadable, 64 = bad usage, 75 = in use, try again.
+
+mod dump;
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::ExitCode;
+use tabc_core::error::CoreError;
 use tabc_core::{canonical, key, sign, verify};
 
 const EXIT_REFUSED: u8 = 2;
 const EXIT_USAGE: u8 = 64;
+const EXIT_TRY_AGAIN: u8 = 75;
 const FLAG_NO_BODY: &str = "--no-body";
 
 type Opts = HashMap<String, String>;
@@ -57,11 +61,17 @@ fn canonical_from(o: &Opts) -> Result<Vec<u8>, ExitCode> {
     ))
 }
 
-fn secret_from(o: &Opts) -> Result<[u8; tabc_core::consts::SECRET_KEY_LEN], ExitCode> {
-    key::read_secret(Path::new(need(o, "--home")?), need(o, "--node")?).map_err(|e| {
-        eprintln!("{e}");
-        ExitCode::from(EXIT_REFUSED)
+/// Prints why an operation was refused; returns the exit code for it.
+fn refused(e: CoreError) -> ExitCode {
+    eprintln!("{e}");
+    ExitCode::from(match e {
+        CoreError::LedgerBusy(_) => EXIT_TRY_AGAIN,
+        _ => EXIT_REFUSED,
     })
+}
+
+fn secret_from(o: &Opts) -> Result<[u8; tabc_core::consts::SECRET_KEY_LEN], ExitCode> {
+    key::read_secret(Path::new(need(o, "--home")?), need(o, "--node")?).map_err(refused)
 }
 
 fn run(args: &[String]) -> Result<String, ExitCode> {
@@ -75,6 +85,7 @@ fn run(args: &[String]) -> Result<String, ExitCode> {
             let ok = verify::verify_b58(need(&o, "--pubkey")?, need(&o, "--sig")?, &canonical_from(&o)?);
             Ok(ok.to_string())
         }
+        "ledger-dump" => dump::ledger(Path::new(need(&o, "--db")?)).map_err(refused),
         _ => Err(ExitCode::from(EXIT_USAGE)),
     }
 }

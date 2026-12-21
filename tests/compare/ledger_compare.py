@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Compare what Python's sqlite3 and the tabc-probe binary (Rust) read from a ledger (G2, G6).
+
+1. Every sending case leaves a ledger; both must read the same content from it, and the
+   ledger file and its -wal must hold the same bytes afterwards.
+2. A ledger whose server is running, with rows that are only in the -wal.
+3. Copies with other values, column order or shape: read the same, or refused by name.
+4. Ledgers that cannot be read: each must give its own exit code.
+
+Every ledger is made in a new temporary directory. Exit codes: 0 all hold, 1 one of them does
+not, 2 something could not be run.
+
+Run: cargo build -p tabc-probe --manifest-path rust/Cargo.toml
+     python3 tests/compare/ledger_compare.py
+"""
+
+import concurrent.futures
+import contextlib
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+import harness
+from cases_send import CASES, PREPARATION, TO_B, send
+
+ROOT = os.path.dirname(os.path.dirname(harness.HERE))
+PROBE = os.path.join(ROOT, "rust", "target", "debug", "tabc-probe")
+EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
+PROBE_REFUSED, PROBE_TRY_AGAIN = 2, 75
+HIDDEN = 1  # in PRAGMA table_xinfo, a hidden column of a virtual table
+SERVERS_AT_ONCE = 4
+FIRST_BODY = "UPDATE messages SET body = ? WHERE rowid = (SELECT min(rowid) FROM messages)"
+
+# (what is changed, SQL, words the refusal must hold)
+OTHER_SHAPES = (
+    ("a table more", "CREATE TABLE extra (a TEXT)", "table extra: not known"),
+    ("a table less", "DROP TABLE key_rotations", "table key_rotations: missing"),
+    (
+        "a column more",
+        "ALTER TABLE tacs ADD COLUMN prev_tac_id TEXT",
+        "column tacs prev_tac_id: not known",
+    ),
+    ("a column less", "ALTER TABLE nodes DROP COLUMN dnd", "column nodes dnd: missing"),
+    (
+        "a column of another type",
+        "ALTER TABLE nodes DROP COLUMN dnd; ALTER TABLE nodes ADD COLUMN dnd TEXT NOT NULL DEFAULT 0",
+        "column nodes.dnd",
+    ),
+    (
+        "a column with another default",
+        "ALTER TABLE nodes DROP COLUMN dnd;"
+        "ALTER TABLE nodes ADD COLUMN dnd INTEGER NOT NULL DEFAULT 1",
+        "column nodes.dnd",
+    ),
+    (
+        "a column that may be NULL",
+        "ALTER TABLE nodes DROP COLUMN dnd; ALTER TABLE nodes ADD COLUMN dnd INTEGER DEFAULT 0",
+        "column nodes.dnd",
+    ),
+    ("an index less", "DROP INDEX idx_messages_tac", "index messages idx_messages_tac: missing"),
+    (
+        "an index over other columns",
+        "DROP INDEX idx_messages_tac; CREATE INDEX idx_messages_tac ON messages(tac_id)",
+        "index messages.idx_messages_tac",
+    ),
+    (
+        "an index that is not unique",
+        "DROP INDEX ux_tacs_name_key; CREATE INDEX ux_tacs_name_key ON tacs(name_key)",
+        "index tacs.ux_tacs_name_key",
+    ),
+    (
+        "no foreign key",
+        "DROP TABLE tac_legacy_ids; CREATE TABLE tac_legacy_ids ("
+        "old_id TEXT PRIMARY KEY, tac_id TEXT NOT NULL UNIQUE, migrated_at TEXT NOT NULL)",
+        "foreign keys of tac_legacy_ids",
+    ),
+    ("a view", "CREATE VIEW seen AS SELECT 1", "trigger or view seen: not known"),
+    (
+        "a trigger",
+        "CREATE TRIGGER hears AFTER INSERT ON tacs BEGIN SELECT 1; END",
+        "trigger or view hears: not known",
+    ),
+)
+
+
+def probe(db):
+    """(exit code, stdout, stderr) of a ledger-dump."""
+    r = subprocess.run([PROBE, "ledger-dump", "--db", db], capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+
+def rust_dump(out):
+    """The probe's JSON without the SQLite version and without own_columns()."""
+    dump = json.loads(out)
+    del dump["sqlite"]
+    for table in dump["tables"].values():
+        if table["kind"] == "virtual":
+            table["columns"] = own_columns(table["columns"])
+    return dump
+
+
+def same(one, two):
+    """Equal as JSON text, where 1, 1.0 and true are three different values."""
+    return json.dumps(one, sort_keys=True) == json.dumps(two, sort_keys=True)
+
+
+def own_columns(columns):
+    """Without the hidden columns SQLite gives a virtual table; they follow its version."""
+    return {name: c for name, c in columns.items() if c[4] != HIDDEN}
+
+
+def python_dump(db):
+    """The ledger as sqlite3 reads it, in the form of the probe's JSON."""
+    tables = {}
+    with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as con:
+        for schema, name, kind, *_ in con.execute("PRAGMA table_list").fetchall():
+            if schema != "main" or name == "sqlite_schema":
+                continue
+            indexes = {}
+            for _, index, unique, origin, partial in con.execute(f'PRAGMA index_list("{name}")'):
+                over = [r[2] for r in con.execute(f'PRAGMA index_info("{index}")')]
+                indexes[index] = [bool(unique), origin, bool(partial), over]
+            tables[name] = {
+                "kind": kind,
+                "columns": {
+                    column: [declared, bool(required), default, pk, hidden]
+                    for _, column, declared, required, default, pk, hidden in con.execute(
+                        f'PRAGMA table_xinfo("{name}")'
+                    )
+                },
+                "indexes": indexes,
+                "foreign_keys": sorted(
+                    ([r[2], r[3], r[4], r[5], r[6]] for r in con.execute(
+                        f'PRAGMA foreign_key_list("{name}")')),
+                    key=repr,
+                ),
+            }
+            if kind == "virtual":
+                tables[name]["columns"] = own_columns(tables[name]["columns"])
+            if kind != "shadow":
+                cursor = con.execute(f'SELECT * FROM "{name}"')
+                heads = [d[0] for d in cursor.description]
+                tables[name]["rows"] = [
+                    {h: {"blob": list(v)} if isinstance(v, bytes) else v for h, v in zip(heads, r)}
+                    for r in cursor
+                ]
+        mode = con.execute("PRAGMA journal_mode").fetchone()[0]
+    return {"journal_mode": mode, "tables": tables}
+
+
+def file_hashes(db):
+    """sha256 of the ledger and its -wal; None for a file that does not exist."""
+    found = []
+    for path in (db, db + "-wal"):
+        if os.path.exists(path):
+            with open(path, "rb") as fh:
+                found.append(hashlib.sha256(fh.read()).hexdigest())
+        else:
+            found.append(None)
+    return found
+
+
+def reading_problem(db):
+    """Why the two readings of a ledger that nobody writes differ, or "" when they agree."""
+    before = file_hashes(db)
+    code, out, err = probe(db)
+    if file_hashes(db) != before:
+        return "the probe changed the ledger or its -wal"
+    if code != 0:
+        return f"probe exit {code}: {err.strip()}"
+    rust, python = rust_dump(out), python_dump(db)
+    if rust["journal_mode"] != python["journal_mode"]:
+        return f"journal mode: python {python['journal_mode']}, rust {rust['journal_mode']}"
+    names = sorted(set(rust["tables"]) | set(python["tables"]))
+    other = [n for n in names if not same(rust["tables"].get(n), python["tables"].get(n))]
+    return f"tables read differently: {other}" if other else ""
+
+
+def case_ledgers(work, build):
+    """{case name: ledger file} made by running every sending case on a server."""
+    prepared = harness.prepare(os.path.join(work, "prepared"), build, PREPARATION)
+
+    def run(numbered):
+        number, case = numbered
+        directory = os.path.join(work, f"case{number}")
+        harness.observe(case, prepared, directory, build, build)
+        return case.name, os.path.join(directory, "home", "tabus.db")
+
+    with concurrent.futures.ThreadPoolExecutor(SERVERS_AT_ONCE) as pool:
+        return prepared, list(pool.map(run, enumerate(CASES)))
+
+
+def copy_ledger(db, directory, change=None):
+    """A copy of a ledger nobody has open, changed by `change(connection)`."""
+    os.makedirs(directory)
+    target = os.path.join(directory, "tabus.db")
+    with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as source:
+        with contextlib.closing(sqlite3.connect(target)) as con:
+            source.backup(con)
+            if change:
+                change(con)
+                con.commit()
+    return target
+
+
+def running_server(prepared, work, build):
+    """[(name, problem)]: both read a ledger while its server runs and rows are in the -wal."""
+    directory = os.path.join(work, "running")
+    shutil.copytree(prepared.dir, directory, symlinks=True)
+    world = harness.World(directory, build, build)
+    world.epoch = prepared.epoch
+    reader = contextlib.closing(sqlite3.connect(f"file:{world.db}?mode=ro", uri=True))
+    with world.serving(), reader as con:
+        con.execute("SELECT count(*) FROM messages").fetchone()  # keeps the -wal from being emptied
+        result = world.run(send("a", TO_B, "written while running"))
+        if result["exit"] != 0:
+            raise harness.Unmeasured(f"send failed: {result}")
+        if not os.path.getsize(world.db + "-wal"):
+            raise harness.Unmeasured("no rows are waiting in the -wal")
+        code, out, err = probe(world.db)
+        agree = code == 0 and same(rust_dump(out), python_dump(world.db))
+        again = world.run(send("a", TO_B, "after the reading", "44444444-4444-4444-8444-444444444444"))
+    return [
+        ("read while the server runs", "" if agree else f"exit {code} {err.strip()} or other content"),
+        ("the server writes after the reading", "" if again["exit"] == 0 else str(again)),
+    ]
+
+
+def copies(db, work):
+    """[(name, problem)] for changed copies of one ledger."""
+    found = []
+
+    def changed(name, change):
+        return copy_ledger(db, os.path.join(work, "copy " + name), change)
+
+    def values(con):
+        for body in ("a\0b", "🐳\r\n\t\"\\", b"\x00\xff", 1.5, -(2**63), 2**63 - 1):
+            con.execute(
+                "INSERT INTO messages (id, sender_id, accepted_at, subject, body, body_hash, thread_id)"
+                " VALUES (?, 'a', '', '', ?, '', '')",
+                (repr(body), body),
+            )
+
+    def order(con):
+        con.executescript("ALTER TABLE nodes DROP COLUMN dnd;"
+                          "ALTER TABLE nodes ADD COLUMN dnd INTEGER NOT NULL DEFAULT 0")
+
+    for name, change in (("values of every kind", values), ("columns in another order", order)):
+        found.append((name, reading_problem(changed(name, change))))
+    for name, sql, words in OTHER_SHAPES:
+        code, _, err = probe(changed(name, lambda con, sql=sql: con.executescript(sql)))
+        ok = code == PROBE_REFUSED and words in err
+        found.append((f"refused: {name}", "" if ok else f"exit {code}: {err.strip()}"))
+    bad = changed("text", lambda con: con.execute(FIRST_BODY.replace("?", "CAST(x'ff' AS TEXT)")))
+    code, _, err = probe(bad)
+    found.append(("refused: text that is not UTF-8", "" if code == PROBE_REFUSED else f"exit {code}"))
+    other = changed("one letter", lambda con: con.execute(FIRST_BODY, ("another body",)))
+    found.append(("the ledger the copies are made from", reading_problem(db)))
+    seen, base = rust_dump(probe(other)[1])["tables"], python_dump(db)["tables"]
+    differ = sorted(n for n in base if not same(seen[n], base[n]))
+    noticed = differ == ["messages", "messages_fts"]  # the search table shows the messages' text
+    found.append(("one other value is noticed where it is", "" if noticed else f"seen in {differ}"))
+    return found
+
+
+def unreadable(db, work):
+    """[(name, problem)] for ledgers that cannot be read, by exit code."""
+    found = []
+
+    def expect(name, path, code):
+        got, _, err = probe(path)
+        found.append((name, "" if got == code else f"exit {got}: {err.strip()}"))
+
+    missing = os.path.join(work, "no such ledger")
+    expect("missing file", missing, PROBE_REFUSED)
+    if os.path.exists(missing):
+        found.append(("missing file is not created", "it was created"))
+    text = os.path.join(work, "text.db")
+    with open(text, "w", encoding="ascii") as fh:
+        fh.write("not a ledger")
+    expect("not a database", text, PROBE_REFUSED)
+
+    closed = copy_ledger(db, os.path.join(work, "closed"))
+    left = [n for n in (closed + "-wal", closed + "-shm") if os.path.exists(n)]
+    if left:
+        raise harness.Unmeasured(f"side files are still there: {left}")
+    os.chmod(os.path.dirname(closed), 0o500)
+    try:
+        if os.access(os.path.dirname(closed), os.W_OK):
+            raise harness.Unmeasured("the directory stays writable (run by the superuser?)")
+        expect("no side files in a directory without write permission", closed, PROBE_REFUSED)
+    finally:
+        os.chmod(os.path.dirname(closed), 0o700)
+
+    held = copy_ledger(db, os.path.join(work, "held"))
+    with contextlib.closing(sqlite3.connect(held, isolation_level=None)) as con:
+        con.execute("PRAGMA locking_mode=EXCLUSIVE")
+        con.execute("BEGIN EXCLUSIVE")
+        expect("held by another process", held, PROBE_TRY_AGAIN)
+    return found
+
+
+def main():
+    if not os.path.exists(PROBE):
+        raise harness.Unmeasured("probe binary missing: " + PROBE)
+    with tempfile.TemporaryDirectory(prefix="tabc-ledger-compare-") as work:
+        build = harness.python_build("python", ROOT)
+        prepared, ledgers = case_ledgers(work, build)
+        results = [(name, reading_problem(db)) for name, db in ledgers]
+        base = os.path.join(prepared.dir, "home", "tabus.db")
+        results += running_server(prepared, work, build)
+        results += copies(base, work)
+        results += unreadable(base, work)
+        versions = f"python {sqlite3.sqlite_version}, rust {json.loads(probe(base)[1])['sqlite']}"
+    print(f"SQLite: {versions}")
+    for name, problem in results:
+        print(f"[{'FAIL' if problem else 'ok'}] {name}{': ' + problem if problem else ''}")
+    wrong = sum(1 for _, problem in results if problem)
+    print(f"RESULT: {len(ledgers)} case ledgers, {len(results)} checks, {wrong} wrong")
+    return EXIT_WRONG if wrong else EXIT_OK
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+    except harness.Unmeasured as e:
+        print(f"NOT MEASURED: {e}")
+        code = EXIT_UNMEASURED
+    sys.exit(code)
