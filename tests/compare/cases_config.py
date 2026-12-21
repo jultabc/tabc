@@ -10,6 +10,24 @@ from python_side import paths
 MANY = 5000  # more digits than Python turns into an integer
 DEEP = 100_000
 
+# (config file, or None for a directory in its place; environment; key that is wrong)
+WRONG_IN_ITS_OWN_WAY = (
+    (b'{"port": 0}', {}, "port"),
+    (b'{"bus_url": "invalid"}', {}, "bus_url"),
+    (b'{"doorbell_poll_sec": 0}', {}, "doorbell_poll_sec"),
+    (b'{"attach_dirs": ["a"]}', {}, "attach_dirs"),
+    (b'{"port": null}', {}, "port"),
+    (b'{"bus_url": null}', {}, "bus_url"),
+    (b'{"port": 1, "port": 1}', {}, "port"),
+    (b'{"prot": 1}', {}, "prot"),
+    (b'{"": 1}', {}, ""),
+    (b"[]", {}, ""),
+    (b"\xff", {}, ""),
+    (None, {}, ""),
+    (b"{}", {"DOORBELL_POLL_SEC": b"two"}, ""),
+    (b"{}", {"TABC_BUS_URL": b"\xff"}, ""),
+)
+
 
 def text_of(key, value):
     return json.dumps({key: value})
@@ -118,6 +136,14 @@ def keys():
         (text_of("", 1), ""),
         ('{"port": 1, "prot": 1}', "prot"),
         ('{"port": 80, "port": 9000}', "port"),
+        # two wrong ones: which is named
+        ('{"bus_url": "x", "port": 0}', "port"),
+        ('{"attach_dirs": 1, "doorbell_poll_sec": 0, "bus_url": "x"}', "bus_url"),
+        ('{"attach_dirs": 1, "doorbell_poll_sec": 0}', "doorbell_poll_sec"),
+        ('{"port": 0, "bus_url": null}', "bus_url"),
+        ('{"bus_url": null, "port": null}', "bus_url"),
+        ('{"port": null, "prot": 1, "abc": 1}', "abc"),
+        ('{"prot": 1, "prot": 1, "port": 0}', "prot"),
         ('{"port": 80, "p\\u006frt": 80}', "port"),
         ('{"p\\u006frt": 80}', "port"),
         (json.dumps({"port": 1, "bus_url": "https://h/", "doorbell_poll_sec": 3,

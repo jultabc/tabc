@@ -19,33 +19,28 @@ Run: cargo build -p tabc-probe --manifest-path rust/Cargo.toml
 import argparse
 import collections
 import concurrent.futures
-import ipaddress
 import json
 import os
 import random
-import re
 import subprocess
 import sys
 import tempfile
 
 import harness
 from cases_config import (
+    WRONG_IN_ITS_OWN_WAY,
     ledger_environments,
     number_texts,
     path_environments,
     random_urls,
     written,
 )
+from config_refusals import VARIABLES, expected_refusal, subject
 from python_side import paths
 from rust_probe import PROBE, PROBE_REFUSED, ROOT, run_probe
 
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
 PROBES_AT_ONCE = 8
-VARIABLES = ("TABC_HOME", "TABC_DB", "TABC_BUS_URL", "DOORBELL_POLL_SEC", "HOME")
-
-# The bus_url Rust takes from a config file; is_ipv6() checks the address in brackets.
-ORIGIN = re.compile(r"(?i:https?)://(?:[A-Za-z0-9._-]+|\[(?P<six>[0-9A-Fa-f:.]+)\])(?::[0-9]{1,5})?/?")
-SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def python_answer():
@@ -88,61 +83,22 @@ def probe_environment(changes):
     return {**kept, **{name.encode(): value for name, value in changes.items()}}
 
 
-def expected_refusal(python, changes, word):
-    """(why, name) of what Rust must refuse, or ("", "") when it must read the values. `why` is
-    "refused" for what Python refuses too, else the number of the known difference; `name` is the
-    environment variable or the key in the file, `word` when Python refuses the file. The file
-    goes before the environment."""
-    if isinstance(python, str):
-        return "refused", word
-    url, dirs = python["file"]["bus_url"], python["file"]["attach_dirs"]
-    if SURROGATE.search(url or ""):
-        return "D4", "bus_url"
-    if SURROGATE.search("".join(dirs or [])):
-        return "D4", "attach_dirs"
-    if url is not None and not is_origin(url):
-        return "D3", "bus_url"
-    if isinstance(python["used"], str):
-        return "refused", re.match(r"ConfigError: (\w+)", python["used"])[1]
-    if SURROGATE.search(python["used"]["bus_url"]):
-        return "D4", "TABC_BUS_URL"
-    seconds = changes.get("DOORBELL_POLL_SEC", b"").decode().strip()
-    if "_" in seconds or not seconds.isascii():
-        return "D5", "DOORBELL_POLL_SEC"
-    return "", ""
-
-
-def is_origin(url):
-    shape = ORIGIN.fullmatch(url)
-    return bool(shape) and (shape["six"] is None or is_ipv6(shape["six"]))
-
-
-def is_ipv6(text):
-    try:
-        return isinstance(ipaddress.ip_address(text), ipaddress.IPv6Address)
-    except ValueError:
-        return False
-
-
 def settings_problem(config, changes, word, python, answer):
     """(problem, "") or ("", what happened) for one config file and environment. Takes Python's
     answer and the probe's (exit code, stdout, stderr)."""
     code, out, err = answer
     if code not in (0, PROBE_REFUSED):
         return f"probe exit {code}: {err.strip()}", ""
-    why, name = expected_refusal(python, changes, word)
+    why, about = expected_refusal(python, changes, word, config)
     if code == 0:
         if why:
-            return f"Rust takes {name!r}, which it must refuse ({why}); {str(python)[:200]}", ""
+            return f"Rust takes {about}, which it must refuse ({why}); {str(python)[:200]}", ""
         same = json.dumps(json.loads(out), sort_keys=True) == json.dumps(python, sort_keys=True)
         return ("", "read") if same else (f"python {python} rust {out.strip()}", "")
     if not why:
         return f"only Python takes it; {err.strip()[:200]}", ""
-    file = os.fsencode(config).decode(errors="replace")
-    in_file = name not in VARIABLES
-    if out or name not in err or (file in err) != in_file:
-        place = file if in_file else "the environment"
-        return f"the refusal is not about {name!r} in {place}: {out}{err.strip()[:200]}", ""
+    if out or subject(err, config) != about:
+        return f"the refusal is not about {about}: {out}{err.strip()[:200]}", ""
     return "", why
 
 
@@ -150,32 +106,53 @@ def ask_probe(config, changes):
     return run_probe(["settings", "--config", config], env=probe_environment(changes))
 
 
+def swapped_refusals(work):
+    """[(name, problem, what happened)]: for one file after another at the same path, each wrong in
+    its own way, the probe's own answer must be right and its answer to any other one a problem."""
+    home = os.path.join(work, "swapped")
+    config = os.path.join(home, paths.CONFIG_NAME)
+    os.mkdir(home)
+    asked = []
+    for text, changes, word in WRONG_IN_ITS_OWN_WAY:
+        if text is None:
+            os.mkdir(config)
+        else:
+            with open(config, "wb") as fh:
+                fh.write(text)
+        python = with_environment({"TABC_HOME": os.fsencode(home), **changes}, python_answer)
+        asked.append((text, changes, word, python, ask_probe(config, changes)))
+        (os.rmdir if text is None else os.remove)(config)
+    found = []
+    for i, (text, changes, word, python, _) in enumerate(asked):
+        for j, (other, _, _, _, answer) in enumerate(asked):
+            problem = settings_problem(config, changes, word, python, answer)[0]
+            if i != j:
+                problem = "" if problem else "not noticed"
+            found.append((f"{text!r} {changes} with the answer to {other!r}", problem, "judged"))
+    return found
+
+
 def judged_checks():
     """[(name, problem, what happened)]: answers a wrong probe could give must be problems."""
     config = "/c/config.json"
-    seconds = {"DOORBELL_POLL_SEC": b"two"}
     taken = with_environment({"TABC_HOME": b"/none"}, python_answer)
     other = json.dumps({**taken, "used": {**taken["used"], "port": 1}})
-    about_file, about_variable = f"{config}: port is wrong", "DOORBELL_POLL_SEC is wrong"
-    file_refused = f"ConfigError: {config}: port must be"
-    variable = {**taken, "used": "ConfigError: DOORBELL_POLL_SEC='two' is not a number"}
+    refused, about = f"ConfigError: {config}: port must be 1", f"{config}: port must be 1"
     wrong = (
-        ("the variable is named, the file is wrong", seconds, file_refused, (2, "",
-                                                                             about_variable)),
-        ("the file is named, the variable is wrong", seconds, variable, (2, "", about_file)),
-        ("the key is not named", {}, file_refused, (2, "", f"{config}: wrong")),
-        ("the file is not named", {}, file_refused, (2, "", "port is wrong")),
-        ("a refusal that prints values", {}, file_refused, (2, "{}", about_file)),
-        ("a crash", {}, file_refused, (101, "", about_file)),
-        ("Rust takes it alone", {}, file_refused, (0, "{}", "")),
-        ("Python takes it alone", {}, taken, (2, "", about_file)),
-        ("another value", {}, taken, (0, other, "")),
+        ("the key is not named", refused, (2, "", f"{config}: wrong")),
+        ("the file is not named", refused, (2, "", "port must be 1")),
+        ("another file is named", refused, (2, "", "/d/config.json: port must be 1")),
+        ("a refusal that prints values", refused, (2, "{}", about)),
+        ("a crash", refused, (101, "", about)),
+        ("Rust takes it alone", refused, (0, "{}", "")),
+        ("Python takes it alone", taken, (2, "", about)),
+        ("another value", taken, (0, other, "")),
     )
-    return [
-        (f"noticed: {name}", "" if settings_problem(config, *given)[0] else "not noticed", "judged")
-        for name, changes, python, answer in wrong
-        for given in [(changes, "port", python, answer)]
-    ]
+    found = []
+    for name, python, answer in wrong:
+        problem = settings_problem(config, {}, "port", python, answer)[0]
+        found.append((f"noticed: {name}", "" if problem else "not noticed", "judged"))
+    return found
 
 
 def file_jobs(cases, work):
@@ -335,7 +312,7 @@ def main():
                     places, pool.map(lambda place: path_problem(*place), places)
                 )
             ]
-        results += judged_checks()
+        results += judged_checks() + swapped_refusals(work)
         results += untouched_homes(work)
     counts = collections.Counter(what for _, problem, what in results if not problem)
     failures = [f"{name}: {problem}" for name, problem, _ in results if problem]
