@@ -7,7 +7,7 @@
 3. Where the config file and the ledger are.
 
 What Rust takes, Python must take with the same value. The other way round only the inputs
-that known_difference() describes may differ, and those must. Config files are made in a new
+that expected_refusal() describes may differ, and those must. Config files are made in a new
 temporary directory; no path of part 3 is opened by the probe.
 
 Exit codes: 0 all hold, 1 one of them does not, 2 something could not be run.

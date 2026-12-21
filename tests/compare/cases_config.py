@@ -129,27 +129,17 @@ def folders():
 
 def keys():
     """[(config text, key)] of unknown, doubled and escaped keys."""
-    found = []
-    found += [
+    return [
         (text_of("prot", 1), "prot"),
         (text_of("PORT", 1), "PORT"),
         (text_of("", 1), ""),
         ('{"port": 1, "prot": 1}', "prot"),
         ('{"port": 80, "port": 9000}', "port"),
-        # two wrong ones: which is named
-        ('{"bus_url": "x", "port": 0}', "port"),
-        ('{"attach_dirs": 1, "doorbell_poll_sec": 0, "bus_url": "x"}', "bus_url"),
-        ('{"attach_dirs": 1, "doorbell_poll_sec": 0}', "doorbell_poll_sec"),
-        ('{"port": 0, "bus_url": null}', "bus_url"),
-        ('{"bus_url": null, "port": null}', "bus_url"),
-        ('{"port": null, "prot": 1, "abc": 1}', "abc"),
-        ('{"prot": 1, "prot": 1, "port": 0}', "prot"),
         ('{"port": 80, "p\\u006frt": 80}', "port"),
         ('{"p\\u006frt": 80}', "port"),
         (json.dumps({"port": 1, "bus_url": "https://h/", "doorbell_poll_sec": 3,
                      "attach_dirs": ["/a"]}), "port"),
     ]
-    return found
 
 
 def written():

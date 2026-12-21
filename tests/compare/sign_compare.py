@@ -235,6 +235,13 @@ def run_key_files():
                     py_created, ""))
     code, out = probe(["pubkey", "--home", HOME, "--node", miss])
     results.append(("rust reads the key python just created", code == 0 and out == pub, out[:16]))
+    # paths that are not UTF-8 are paths: nothing is there, so the probe refuses
+    nowhere = os.fsencode(HOME) + b"/n\xff"
+    code, _ = probe(["pubkey", "--home", nowhere, "--node", miss])
+    results.append(("missing --home, name not UTF-8: exit %d" % code, code == PROBE_REFUSED, ""))
+    code, _ = probe(["sign", "--home", HOME, "--node", miss, "--method", "GET", "--path", "/", "--ts", "1",
+                     "--body-file", nowhere])
+    results.append(("missing --body-file, name not UTF-8: exit %d" % code, code == PROBE_REFUSED, ""))
     return results
 
 

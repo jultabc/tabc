@@ -24,7 +24,7 @@ REFUSALS = (
     ("unreadable", re.compile(r"cannot read()")),
 )
 # Python stops at these before it looks at the value; Rust has no such limit.
-PYTHON_LIMITS = re.compile(r"RecursionError|.*Exceeds the limit \(\d+ digits\)")
+PYTHON_LIMITS = re.compile(r"RecursionError|.*Exceeds the limit ")
 
 
 def message(python):

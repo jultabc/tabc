@@ -121,7 +121,7 @@ mod tests {
             let found = state_dir(Some(OsStr::new(chosen)), None, || unreachable!(), || {
                 Ok(current.into())
             });
-            assert_eq!(found.unwrap(), Path::new(want), "{current} {chosen}");
+            assert_eq!(found.unwrap().as_os_str(), want, "{current} {chosen}");
         }
     }
 
