@@ -3,16 +3,9 @@
 import json
 import math
 import os
-import sys
-import tempfile
 
 import harness
-from rust_probe import ROOT
-
-STATE = tempfile.TemporaryDirectory(prefix="tabc-config-compare-state-")
-os.environ["TABC_HOME"] = STATE.name  # must be set before tabus is imported: that makes it
-sys.path.insert(0, ROOT)
-from tabus import paths  # noqa: E402
+from python_side import paths
 
 MANY = 5000  # more digits than Python turns into an integer
 DEEP = 100_000

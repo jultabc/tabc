@@ -33,10 +33,10 @@ from cases_config import (
     ledger_environments,
     number_texts,
     path_environments,
-    paths,
     random_urls,
     written,
 )
+from python_side import paths
 from rust_probe import PROBE, PROBE_REFUSED, ROOT, run_probe
 
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
@@ -273,18 +273,28 @@ def path_problem(which, changes, cwd, python):
     return "" if found == python else f"python {python!r} rust {found!r}"
 
 
-def untouched_home_problem(work):
-    """"" when loading this script leaves an empty home directory empty."""
-    home = os.path.join(work, "untouched")
-    os.mkdir(home)
+def untouched_homes(work):
+    """[(name, problem, what happened)]: loading any script of this directory must leave an empty
+    home directory empty."""
     here = os.path.dirname(os.path.abspath(__file__))
-    env = {**probe_environment({"HOME": os.fsencode(home)}), b"PYTHONPATH": os.fsencode(here)}
-    r = subprocess.run([sys.executable, "-c", "import config_compare"], env=env, cwd=work,
-                       capture_output=True, timeout=harness.COMMAND_TIMEOUT_SEC)
-    if r.returncode != 0:
-        raise harness.Unmeasured(f"loading again: {r.stderr.decode(errors='replace')[-300:]}")
-    found = os.listdir(home)
-    return f"found {found}" if found else ""
+    scripts = sorted(name[:-3] for name in os.listdir(here) if name.endswith(".py"))
+    found = []
+    for script in scripts:
+        home = os.path.join(work, f"home of {script}")
+        os.mkdir(home)
+        r = subprocess.run(
+            [sys.executable, "-c", f"import {script}"],
+            env={**probe_environment({"HOME": os.fsencode(home)}),
+                 b"PYTHONPATH": os.fsencode(here)},
+            cwd=work,
+            capture_output=True,
+            timeout=harness.COMMAND_TIMEOUT_SEC,
+        )
+        if r.returncode != 0:
+            raise harness.Unmeasured(f"{script}: {r.stderr.decode(errors='replace')[-300:]}")
+        made = os.listdir(home)
+        found.append((f"home after loading {script}", f"found {made}" if made else "", "home"))
+    return found
 
 
 def main():
@@ -326,7 +336,7 @@ def main():
                 )
             ]
         results += judged_checks()
-        results.append(("home stays untouched", untouched_home_problem(work), "home"))
+        results += untouched_homes(work)
     counts = collections.Counter(what for _, problem, what in results if not problem)
     failures = [f"{name}: {problem}" for name, problem, _ in results if problem]
     missing = [number for number in ("D3", "D4", "D5") if not counts[number]]

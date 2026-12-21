@@ -17,18 +17,13 @@ import sys
 import tempfile
 
 from harness import Unmeasured
-from rust_probe import PROBE, PROBE_REFUSED, ROOT, run_probe
+from python_side import HOME, nodekey
+from rust_probe import PROBE, PROBE_REFUSED, run_probe
 
 GROUP_ORDER = 2**252 + 27742317777372353535851937790883648493
 NODE_COUNT = 5
 EXIT_UNMEASURED = 2  # this script's exit when a probe answer cannot be read
 VERIFY_ANSWERS = {"true": True, "false": False}
-
-TMP = tempfile.TemporaryDirectory(prefix="tabc-sign-compare-")
-HOME = TMP.name
-os.environ["TABC_HOME"] = HOME  # must be set before tabus is imported
-sys.path.insert(0, ROOT)
-from tabus import nodekey  # noqa: E402
 
 
 def probe(args):
@@ -293,5 +288,4 @@ if __name__ == "__main__":
     except Unmeasured as e:
         print("NOT MEASURED: %s" % e)
         code = EXIT_UNMEASURED
-    TMP.cleanup()
     sys.exit(code)
