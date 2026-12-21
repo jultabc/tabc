@@ -66,7 +66,7 @@ pub(super) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// The shape of a ledger opened by tabc 0.3.1.
+/// The shape of a new ledger made by tabc 0.3.1.
 pub fn known() -> rusqlite::Result<Shape> {
     let con = Connection::open_in_memory()?;
     con.execute_batch(KNOWN)?;
@@ -165,45 +165,7 @@ pub fn differences(seen: &Shape, known: &Shape) -> Vec<String> {
         &seen.tables,
         &known.tables,
         &mut found,
-        |name, s, k, found| {
-            if s.kind != k.kind {
-                found.push(format!("table {name}: {:?}, known as {:?}", s.kind, k.kind));
-            }
-            if k.kind == TableKind::Shadow {
-                return;
-            }
-            let same =
-                |what: &str, s: &dyn Debug, k: &dyn Debug| format!("{what}: {s:?}, known as {k:?}");
-            by_name(
-                &format!("column {name}"),
-                &s.columns,
-                &k.columns,
-                found,
-                |c, s, k, found| {
-                    if s != k {
-                        found.push(same(&format!("column {name}.{c}"), s, k));
-                    }
-                },
-            );
-            by_name(
-                &format!("index {name}"),
-                &s.indexes,
-                &k.indexes,
-                found,
-                |i, s, k, found| {
-                    if s != k {
-                        found.push(same(&format!("index {name}.{i}"), s, k));
-                    }
-                },
-            );
-            if s.foreign_keys != k.foreign_keys {
-                found.push(same(
-                    &format!("foreign keys of {name}"),
-                    &s.foreign_keys,
-                    &k.foreign_keys,
-                ));
-            }
-        },
+        table_differences,
     );
     for name in &seen.triggers_and_views {
         if !known.triggers_and_views.contains(name) {
@@ -211,6 +173,49 @@ pub fn differences(seen: &Shape, known: &Shape) -> Vec<String> {
         }
     }
     found
+}
+
+/// Adds one line to `found` for each difference between a table of the file and the known one.
+fn table_differences(name: &str, seen: &Table, known: &Table, found: &mut Vec<String>) {
+    if seen.kind != known.kind {
+        found.push(unlike(&format!("table {name}"), &seen.kind, &known.kind));
+    }
+    if known.kind == TableKind::Shadow {
+        return;
+    }
+    let what = format!("column {name}");
+    by_name(
+        &what,
+        &seen.columns,
+        &known.columns,
+        found,
+        |c, s, k, found| {
+            if s != k {
+                found.push(unlike(&format!("{what}.{c}"), s, k));
+            }
+        },
+    );
+    let what = format!("index {name}");
+    by_name(
+        &what,
+        &seen.indexes,
+        &known.indexes,
+        found,
+        |i, s, k, found| {
+            if s != k {
+                found.push(unlike(&format!("{what}.{i}"), s, k));
+            }
+        },
+    );
+    if seen.foreign_keys != known.foreign_keys {
+        let what = format!("foreign keys of {name}");
+        found.push(unlike(&what, &seen.foreign_keys, &known.foreign_keys));
+    }
+}
+
+/// The line for something that is in both shapes but not the same.
+fn unlike(what: &str, seen: &dyn Debug, known: &dyn Debug) -> String {
+    format!("{what}: {seen:?}, known as {known:?}")
 }
 
 /// Pairs the entries of two maps: a name in only one of them is reported, a name in both

@@ -13,15 +13,13 @@ import argparse
 import os
 import random
 import stat
-import subprocess
 import sys
 import tempfile
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-PROBE = os.path.join(ROOT, "rust", "target", "debug", "tabc-probe")
+from rust_probe import PROBE, PROBE_REFUSED, ROOT, run_probe
+
 GROUP_ORDER = 2**252 + 27742317777372353535851937790883648493
 NODE_COUNT = 5
-EXIT_REFUSED = 2
 EXIT_UNMEASURED = 2  # this script's exit when a probe answer cannot be read
 VERIFY_ANSWERS = {"true": True, "false": False}
 
@@ -38,8 +36,8 @@ from tabus import nodekey  # noqa: E402
 
 def probe(args):
     """Runs the probe; returns (exit code, stdout text)."""
-    p = subprocess.run([PROBE] + args, capture_output=True, text=True)
-    return p.returncode, p.stdout.strip()
+    code, out, _ = run_probe(args)
+    return code, out.strip()
 
 
 def body_args(body, tmpdir):
@@ -222,7 +220,7 @@ def run_key_files():
         except ValueError:
             py = "refused"
         code, _ = probe(["pubkey", "--home", HOME, "--node", "klen%d" % n])
-        results.append(("key length %d: python %s, rust exit %d" % (n, py, code), py == "refused" and code == EXIT_REFUSED, ""))
+        results.append(("key length %d: python %s, rust exit %d" % (n, py, code), py == "refused" and code == PROBE_REFUSED, ""))
     # unsafe node id: both must refuse
     code, _ = probe(["pubkey", "--home", HOME, "--node", "../x"])
     try:
@@ -230,14 +228,14 @@ def run_key_files():
         py = "accepted"
     except ValueError:
         py = "refused"
-    results.append(("unsafe node id: python %s, rust exit %d" % (py, code), py == "refused" and code == EXIT_REFUSED, ""))
+    results.append(("unsafe node id: python %s, rust exit %d" % (py, code), py == "refused" and code == PROBE_REFUSED, ""))
     # missing key (S1-D1): Rust refuses and creates nothing; Python creates
     miss = "kmissing"
     mpath = key_file(miss)
     code, _ = probe(["pubkey", "--home", HOME, "--node", miss])
     rust_created = os.path.exists(mpath)
     results.append(("S1-D1 rust missing key: exit %d, file created=%s" % (code, rust_created),
-                    code == EXIT_REFUSED and not rust_created, ""))
+                    code == PROBE_REFUSED and not rust_created, ""))
     pub = nodekey.public_key_b58(mpath)
     py_created = os.path.exists(mpath)
     mode = stat.S_IMODE(os.stat(mpath).st_mode)

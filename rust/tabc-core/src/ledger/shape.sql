@@ -1,4 +1,4 @@
--- The shape of a ledger opened by tabc 0.3.1: tables, columns, indexes and foreign keys.
+-- The shape of a new ledger made by tabc 0.3.1: tables, columns, indexes and foreign keys.
 -- Run only in an empty in-memory database, never on a ledger. CHECK clauses are left out.
 CREATE TABLE nodes (
     node_id              TEXT PRIMARY KEY,

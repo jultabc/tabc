@@ -21,17 +21,14 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 
 import harness
 from cases_send import CASES, PREPARATION, TO_B, send
+from rust_probe import PROBE, PROBE_REFUSED, PROBE_TRY_AGAIN, ROOT, run_probe
 
-ROOT = os.path.dirname(os.path.dirname(harness.HERE))
-PROBE = os.path.join(ROOT, "rust", "target", "debug", "tabc-probe")
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
-PROBE_REFUSED, PROBE_TRY_AGAIN = 2, 75
 HIDDEN = 1  # in PRAGMA table_xinfo, a hidden column of a virtual table
 SERVERS_AT_ONCE = 4
 FIRST_BODY = "UPDATE messages SET body = ? WHERE rowid = (SELECT min(rowid) FROM messages)"
@@ -90,8 +87,12 @@ OTHER_SHAPES = (
 
 def probe(db):
     """(exit code, stdout, stderr) of a ledger-dump."""
-    r = subprocess.run([PROBE, "ledger-dump", "--db", db], capture_output=True, text=True)
-    return r.returncode, r.stdout, r.stderr
+    return run_probe(["ledger-dump", "--db", db])
+
+
+def read_only(db):
+    """A connection that cannot write the ledger; closed at the end of its `with` block."""
+    return contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True))
 
 
 def rust_dump(out):
@@ -117,7 +118,7 @@ def own_columns(columns):
 def python_dump(db):
     """The ledger as sqlite3 reads it, in the form of the probe's JSON."""
     tables = {}
-    with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as con:
+    with read_only(db) as con:
         for schema, name, kind, *_ in con.execute("PRAGMA table_list").fetchall():
             if schema != "main" or name == "sqlite_schema":
                 continue
@@ -182,7 +183,7 @@ def reading_problem(db):
 
 
 def case_ledgers(work, build):
-    """{case name: ledger file} made by running every sending case on a server."""
+    """(prepared world, [(case name, ledger file)]) after running every sending case on a server."""
     prepared = harness.prepare(os.path.join(work, "prepared"), build, PREPARATION)
 
     def run(numbered):
@@ -199,7 +200,7 @@ def copy_ledger(db, directory, change=None):
     """A copy of a ledger nobody has open, changed by `change(connection)`."""
     os.makedirs(directory)
     target = os.path.join(directory, "tabus.db")
-    with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as source:
+    with read_only(db) as source:
         with contextlib.closing(sqlite3.connect(target)) as con:
             source.backup(con)
             if change:
@@ -214,7 +215,7 @@ def running_server(prepared, work, build):
     shutil.copytree(prepared.dir, directory, symlinks=True)
     world = harness.World(directory, build, build)
     world.epoch = prepared.epoch
-    reader = contextlib.closing(sqlite3.connect(f"file:{world.db}?mode=ro", uri=True))
+    reader = read_only(world.db)
     with world.serving(), reader as con:
         con.execute("SELECT count(*) FROM messages").fetchone()  # keeps the -wal from being emptied
         result = world.run(send("a", TO_B, "written while running"))
@@ -261,11 +262,19 @@ def copies(db, work):
     found.append(("refused: text that is not UTF-8", "" if code == PROBE_REFUSED else f"exit {code}"))
     other = changed("one letter", lambda con: con.execute(FIRST_BODY, ("another body",)))
     found.append(("the ledger the copies are made from", reading_problem(db)))
-    seen, base = rust_dump(probe(other)[1])["tables"], python_dump(db)["tables"]
-    differ = sorted(n for n in base if not same(seen[n], base[n]))
-    noticed = differ == ["messages", "messages_fts"]  # the search table shows the messages' text
-    found.append(("one other value is noticed where it is", "" if noticed else f"seen in {differ}"))
+    found.append(("one other value is noticed where it is", unnoticed_change(other, db)))
     return found
+
+
+def unnoticed_change(other, db):
+    """"" when the probe's reading of `other` differs from Python's of `db` only in the messages."""
+    code, out, err = probe(other)
+    if code != 0:
+        return f"probe exit {code}: {err.strip()}"
+    seen, base = rust_dump(out)["tables"], python_dump(db)["tables"]
+    differ = sorted(n for n in base if not same(seen[n], base[n]))
+    # the search table shows the messages' text
+    return "" if differ == ["messages", "messages_fts"] else f"seen in {differ}"
 
 
 def unreadable(db, work):
@@ -316,8 +325,9 @@ def main():
         results += running_server(prepared, work, build)
         results += copies(base, work)
         results += unreadable(base, work)
-        versions = f"python {sqlite3.sqlite_version}, rust {json.loads(probe(base)[1])['sqlite']}"
-    print(f"SQLite: {versions}")
+        code, out, _ = probe(base)
+        rust_version = json.loads(out)["sqlite"] if code == 0 else "unknown"
+    print(f"SQLite: python {sqlite3.sqlite_version}, rust {rust_version}")
     for name, problem in results:
         print(f"[{'FAIL' if problem else 'ok'}] {name}{': ' + problem if problem else ''}")
     wrong = sum(1 for _, problem in results if problem)
