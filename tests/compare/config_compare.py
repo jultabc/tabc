@@ -33,13 +33,11 @@ from cases_config import (
     ledger_environments,
     number_texts,
     path_environments,
+    paths,
     random_urls,
     written,
 )
 from rust_probe import PROBE, PROBE_REFUSED, ROOT, run_probe
-
-sys.path.insert(0, ROOT)
-from tabus import paths  # noqa: E402
 
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
 PROBES_AT_ONCE = 8
@@ -51,20 +49,23 @@ SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def python_answer():
-    """{"file", "used"} as Python reads them now, or the refusal as text."""
+    """What Python reads now: {"file": values, "used": values}. "used" is the refusal as text when
+    an environment variable is refused; all of it is that text when the file is."""
     try:
         read = paths.config()
-        return {
-            "file": {key: read.get(key) for key in paths.CONFIG_KEYS},
-            "used": {
-                "port": paths.bus_port(),
-                "bus_url": paths.bus_url(),
-                "doorbell_poll_sec": paths.doorbell_poll_sec(),
-                "attach_dirs": paths.attach_dirs(),
-            },
-        }
     except (paths.ConfigError, RecursionError) as e:
         return f"{type(e).__name__}: {e}"
+    file = {key: read.get(key) for key in paths.CONFIG_KEYS}
+    try:
+        used = {
+            "port": paths.bus_port(),
+            "bus_url": paths.bus_url(),
+            "doorbell_poll_sec": paths.doorbell_poll_sec(),
+            "attach_dirs": paths.attach_dirs(),
+        }
+    except paths.ConfigError as e:
+        used = f"{type(e).__name__}: {e}"
+    return {"file": file, "used": used}
 
 
 def with_environment(changes, ask):
@@ -87,19 +88,33 @@ def probe_environment(changes):
     return {**kept, **{name.encode(): value for name, value in changes.items()}}
 
 
-def known_difference(python, changes):
-    """The number of the known difference that lets Rust refuse what Python takes, or ""."""
+def expected_refusal(python, changes, word):
+    """(why, name) of what Rust must refuse, or ("", "") when it must read the values. `why` is
+    "refused" for what Python refuses too, else the number of the known difference; `name` is the
+    environment variable or the key in the file, `word` when Python refuses the file. The file
+    goes before the environment."""
+    if isinstance(python, str):
+        return "refused", word
     url, dirs = python["file"]["bus_url"], python["file"]["attach_dirs"]
-    if SURROGATE.search("".join([url or "", *(dirs or []), python["used"]["bus_url"]])):
-        return "D4"
-    if url is not None:
-        shape = ORIGIN.fullmatch(url)
-        if not shape or (shape["six"] and not is_ipv6(shape["six"])):
-            return "D3"
+    if SURROGATE.search(url or ""):
+        return "D4", "bus_url"
+    if SURROGATE.search("".join(dirs or [])):
+        return "D4", "attach_dirs"
+    if url is not None and not is_origin(url):
+        return "D3", "bus_url"
+    if isinstance(python["used"], str):
+        return "refused", re.match(r"ConfigError: (\w+)", python["used"])[1]
+    if SURROGATE.search(python["used"]["bus_url"]):
+        return "D4", "TABC_BUS_URL"
     seconds = changes.get("DOORBELL_POLL_SEC", b"").decode().strip()
     if "_" in seconds or not seconds.isascii():
-        return "D5"
-    return ""
+        return "D5", "DOORBELL_POLL_SEC"
+    return "", ""
+
+
+def is_origin(url):
+    shape = ORIGIN.fullmatch(url)
+    return bool(shape) and (shape["six"] is None or is_ipv6(shape["six"]))
 
 
 def is_ipv6(text):
@@ -109,26 +124,58 @@ def is_ipv6(text):
         return False
 
 
-def settings_problem(config, changes, word, python):
-    """(problem, "") or ("", what happened) for one config file and environment, and Python's
-    answer."""
-    code, out, err = run_probe(["settings", "--config", config], env=probe_environment(changes))
+def settings_problem(config, changes, word, python, answer):
+    """(problem, "") or ("", what happened) for one config file and environment. Takes Python's
+    answer and the probe's (exit code, stdout, stderr)."""
+    code, out, err = answer
     if code not in (0, PROBE_REFUSED):
         return f"probe exit {code}: {err.strip()}", ""
-    known = "" if isinstance(python, str) else known_difference(python, changes)
+    why, name = expected_refusal(python, changes, word)
     if code == 0:
-        if isinstance(python, str):
-            return f"only Rust takes it; {python[:200]}", ""
-        if known:
-            return f"Rust takes what {known} says it refuses", ""
+        if why:
+            return f"Rust takes {name!r}, which it must refuse ({why}); {str(python)[:200]}", ""
         same = json.dumps(json.loads(out), sort_keys=True) == json.dumps(python, sort_keys=True)
         return ("", "read") if same else (f"python {python} rust {out.strip()}", "")
-    if not isinstance(python, str) and not known:
+    if not why:
         return f"only Python takes it; {err.strip()[:200]}", ""
-    from_environment = any(name in err for name in changes)
-    if not from_environment and (config not in err or word not in err):
-        return f"the refusal does not name {config} and {word!r}: {err.strip()[:200]}", ""
-    return "", known or "refused"
+    file = os.fsencode(config).decode(errors="replace")
+    in_file = name not in VARIABLES
+    if out or name not in err or (file in err) != in_file:
+        place = file if in_file else "the environment"
+        return f"the refusal is not about {name!r} in {place}: {out}{err.strip()[:200]}", ""
+    return "", why
+
+
+def ask_probe(config, changes):
+    return run_probe(["settings", "--config", config], env=probe_environment(changes))
+
+
+def judged_checks():
+    """[(name, problem, what happened)]: answers a wrong probe could give must be problems."""
+    config = "/c/config.json"
+    seconds = {"DOORBELL_POLL_SEC": b"two"}
+    taken = with_environment({"TABC_HOME": b"/none"}, python_answer)
+    other = json.dumps({**taken, "used": {**taken["used"], "port": 1}})
+    about_file, about_variable = f"{config}: port is wrong", "DOORBELL_POLL_SEC is wrong"
+    file_refused = f"ConfigError: {config}: port must be"
+    variable = {**taken, "used": "ConfigError: DOORBELL_POLL_SEC='two' is not a number"}
+    wrong = (
+        ("the variable is named, the file is wrong", seconds, file_refused, (2, "",
+                                                                             about_variable)),
+        ("the file is named, the variable is wrong", seconds, variable, (2, "", about_file)),
+        ("the key is not named", {}, file_refused, (2, "", f"{config}: wrong")),
+        ("the file is not named", {}, file_refused, (2, "", "port is wrong")),
+        ("a refusal that prints values", {}, file_refused, (2, "{}", about_file)),
+        ("a crash", {}, file_refused, (101, "", about_file)),
+        ("Rust takes it alone", {}, file_refused, (0, "{}", "")),
+        ("Python takes it alone", {}, taken, (2, "", about_file)),
+        ("another value", {}, taken, (0, other, "")),
+    )
+    return [
+        (f"noticed: {name}", "" if settings_problem(config, *given)[0] else "not noticed", "judged")
+        for name, changes, python, answer in wrong
+        for given in [(changes, "port", python, answer)]
+    ]
 
 
 def file_jobs(cases, work):
@@ -155,6 +202,8 @@ def file_jobs(cases, work):
                        ("a directory", folder),
                        ("a file that may not be read", closed), ("a file as the directory", shut)):
         jobs.append((name, os.path.join(home, paths.CONFIG_NAME), {}, ""))
+        below = os.path.join(home, os.fsdecode(b"n\xff"), paths.CONFIG_NAME)
+        jobs.append((f"{name}, then a name that is not UTF-8", below, {}, ""))
     return jobs
 
 
@@ -163,7 +212,8 @@ def environment_jobs(texts, work):
     jobs = []
     files = {"plain": "{}", "port": '{"port": 9}',
              "url": '{"bus_url": "http://file/", "doorbell_poll_sec": 7}',
-             "broken": '{"port": 0}'}
+             "broken": '{"port": 0}', "differs": '{"bus_url": "http://h?"}'}
+    words = {"differs": "bus_url"}
     configs = {}
     for name, text in files.items():
         os.mkdir(os.path.join(work, name))
@@ -175,10 +225,12 @@ def environment_jobs(texts, work):
             "http://\ud55c".encode(), b"http://\xff"]
     for file, config in configs.items():
         for url in urls:
-            jobs.append((f"{file}, TABC_BUS_URL={url!r}", config, {"TABC_BUS_URL": url}, "port"))
-        for text in ("", " ", "5", "0", "two"):
+            jobs.append((f"{file}, TABC_BUS_URL={url!r}", config, {"TABC_BUS_URL": url},
+                         words.get(file, "port")))
+        for text in ("", " ", "5", "0", "two", "1_000"):
             jobs.append((f"{file}, DOORBELL_POLL_SEC={text!r}", config,
-                         {"DOORBELL_POLL_SEC": text.encode()}, "port"))
+                         {"DOORBELL_POLL_SEC": text.encode()},
+                         words.get(file, "port")))
     for text in texts:
         jobs.append((f"DOORBELL_POLL_SEC={text!r}", configs["plain"],
                      {"DOORBELL_POLL_SEC": text.encode()}, ""))
@@ -187,10 +239,10 @@ def environment_jobs(texts, work):
     return jobs
 
 
-def python_config_path(changes, work):
-    """The bytes of the config path Python uses in the directory `work`."""
+def python_config_path(changes, cwd):
+    """The bytes of the config path Python uses in the directory `cwd`."""
     before = os.getcwd()
-    os.chdir(work)
+    os.chdir(cwd)
     try:
         return os.fsencode(with_environment(changes, paths.config_path))
     finally:
@@ -212,13 +264,27 @@ def python_ledger_path(changes, work):
     return r.stdout
 
 
-def path_problem(which, changes, work, python):
+def path_problem(which, changes, cwd, python):
     """"" when the probe finds the file `which` at the bytes `python`."""
-    code, out, err = run_probe(["state-paths"], env=probe_environment(changes), cwd=work)
+    code, out, err = run_probe(["state-paths"], env=probe_environment(changes), cwd=cwd)
     if code != 0:
         return f"probe exit {code}: {err.strip()}"
     found = bytes(json.loads(out)[which])
     return "" if found == python else f"python {python!r} rust {found!r}"
+
+
+def untouched_home_problem(work):
+    """"" when loading this script leaves an empty home directory empty."""
+    home = os.path.join(work, "untouched")
+    os.mkdir(home)
+    here = os.path.dirname(os.path.abspath(__file__))
+    env = {**probe_environment({"HOME": os.fsencode(home)}), b"PYTHONPATH": os.fsencode(here)}
+    r = subprocess.run([sys.executable, "-c", "import config_compare"], env=env, cwd=work,
+                       capture_output=True, timeout=harness.COMMAND_TIMEOUT_SEC)
+    if r.returncode != 0:
+        raise harness.Unmeasured(f"loading again: {r.stderr.decode(errors='replace')[-300:]}")
+    found = os.listdir(home)
+    return f"found {found}" if found else ""
 
 
 def main():
@@ -238,31 +304,35 @@ def main():
                              python_answer)
             for _, config, changes, _ in jobs
         ]
-        places = [("config", c, python_config_path(c, work)) for c in path_environments(rng,
-                                                                                        args.cases,
-                                                                                        work)]
+        environments = path_environments(rng, args.cases, work)
+        places = [
+            ("config", changes, cwd, python_config_path(changes, cwd))
+            for cwd in (work, "/")
+            for changes in environments
+        ]
         with concurrent.futures.ThreadPoolExecutor(PROBES_AT_ONCE) as pool:
             ledgers = ledger_environments(work)
             asked = pool.map(lambda c: python_ledger_path(c, work), ledgers)
-            places += [("ledger", c, python) for c, python in zip(ledgers, asked)]
+            places += [("ledger", c, work, python) for c, python in zip(ledgers, asked)]
+            given = pool.map(lambda job: ask_probe(job[1], job[2]), jobs)
             results = [
-                (job[0], *found)
-                for job, found in zip(
-                    jobs, pool.map(lambda j, a: settings_problem(j[1], j[2], j[3], a), jobs,
-                                   answers)
+                (name, *settings_problem(config, changes, word, python, answer))
+                for (name, config, changes, word), python, answer in zip(jobs, answers, given)
+            ]
+            results += [
+                (f"{which} path in {cwd}, {changes}", problem, "path")
+                for (which, changes, cwd, _), problem in zip(
+                    places, pool.map(lambda place: path_problem(*place), places)
                 )
             ]
-            problems = pool.map(lambda p: path_problem(p[0], p[1], work, p[2]), places)
-            results += [
-                (f"{which} path, {changes}", problem, "path")
-                for (which, changes, _), problem in zip(places, problems)
-            ]
+        results += judged_checks()
+        results.append(("home stays untouched", untouched_home_problem(work), "home"))
     counts = collections.Counter(what for _, problem, what in results if not problem)
     failures = [f"{name}: {problem}" for name, problem, _ in results if problem]
-    failures += [f"no case shows the known difference {n}" for n in ("D3", "D4",
-                                                                     "D5") if not counts[n]]
+    missing = [number for number in ("D3", "D4", "D5") if not counts[number]]
+    failures += [f"no case shows the known difference {number}" for number in missing]
     for failure in failures:
-        print(f"[FAIL] {failure}")
+        print("[FAIL]", failure.encode(errors="backslashreplace").decode())
     seen = ", ".join(f"{n} {what}" for what, n in sorted(counts.items()))
     print(f"RESULT: seed {args.seed}, {len(results)} checks, {len(failures)} wrong ({seen})")
     return EXIT_WRONG if failures else EXIT_OK

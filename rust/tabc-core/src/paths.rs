@@ -23,7 +23,9 @@ pub fn state_dir(
         let mut full = Vec::new();
         if chosen[0] != SLASH {
             full.extend_from_slice(current_dir()?.as_os_str().as_bytes());
-            full.push(SLASH);
+            if full.last() != Some(&SLASH) {
+                full.push(SLASH);
+            }
         }
         full.extend_from_slice(chosen);
         return Ok(OsString::from_vec(plain(&full)).into());
@@ -105,6 +107,21 @@ mod tests {
             ("/../a", "/a"),
         ] {
             assert_eq!(plain(path.as_bytes()), want.as_bytes(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_relative_state_directory_starts_at_the_current_one() {
+        for (current, chosen, want) in [
+            ("/", "a", "/a"),
+            ("/", ".", "/"),
+            ("/w", "a/../b", "/w/b"),
+            ("/w", "//x", "//x"),
+        ] {
+            let found = state_dir(Some(OsStr::new(chosen)), None, || unreachable!(), || {
+                Ok(current.into())
+            });
+            assert_eq!(found.unwrap(), Path::new(want), "{current} {chosen}");
         }
     }
 

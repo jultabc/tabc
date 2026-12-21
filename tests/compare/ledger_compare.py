@@ -377,6 +377,7 @@ def unreadable(db, work):
 
     missing = os.path.join(work, "no such ledger")
     expect("missing file", missing, PROBE_REFUSED)
+    expect("missing file, name not UTF-8", missing.encode() + b"\xff", PROBE_REFUSED)
     if os.path.exists(missing):
         found.append(("missing file is not created", "it was created"))
     text = os.path.join(work, "text.db")

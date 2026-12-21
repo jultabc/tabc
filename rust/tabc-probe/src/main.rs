@@ -6,6 +6,7 @@ mod dump;
 mod settings;
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 use tabc_core::error::CoreError;
@@ -16,15 +17,15 @@ const EXIT_USAGE: u8 = 64;
 const EXIT_TRY_AGAIN: u8 = 75;
 const FLAG_NO_BODY: &str = "--no-body";
 
-type Opts = HashMap<String, String>;
+type Opts = HashMap<String, OsString>;
 
-fn parse_opts(args: &[String]) -> Option<Opts> {
+fn parse_opts(args: &[OsString]) -> Option<Opts> {
     let mut out = Opts::new();
     let mut i = 0;
     while i < args.len() {
-        let name = args[i].clone();
+        let name = args[i].to_str()?.to_string();
         if name == FLAG_NO_BODY {
-            out.insert(name, String::new());
+            out.insert(name, OsString::new());
             i += 1;
         } else if name.starts_with("--") && i + 1 < args.len() {
             out.insert(name, args[i + 1].clone());
@@ -36,15 +37,21 @@ fn parse_opts(args: &[String]) -> Option<Opts> {
     Some(out)
 }
 
+/// The value of an option that is text.
 fn need<'a>(o: &'a Opts, k: &str) -> Result<&'a str, ExitCode> {
-    o.get(k).map(String::as_str).ok_or(ExitCode::from(EXIT_USAGE))
+    o.get(k).and_then(|v| v.to_str()).ok_or(ExitCode::from(EXIT_USAGE))
+}
+
+/// The value of an option that is a path; it need not be UTF-8.
+fn need_path<'a>(o: &'a Opts, k: &str) -> Result<&'a Path, ExitCode> {
+    o.get(k).map(Path::new).ok_or(ExitCode::from(EXIT_USAGE))
 }
 
 fn read_body(o: &Opts) -> Result<Option<String>, ExitCode> {
     if o.contains_key(FLAG_NO_BODY) {
         return Ok(None);
     }
-    let file = need(o, "--body-file")?;
+    let file = need_path(o, "--body-file")?;
     let raw = std::fs::read(file).map_err(|_| ExitCode::from(EXIT_REFUSED))?;
     String::from_utf8(raw)
         .map(Some)
@@ -72,22 +79,22 @@ fn refused(e: CoreError) -> ExitCode {
 }
 
 fn secret_from(o: &Opts) -> Result<[u8; tabc_core::consts::SECRET_KEY_LEN], ExitCode> {
-    key::read_secret(Path::new(need(o, "--home")?), need(o, "--node")?).map_err(refused)
+    key::read_secret(need_path(o, "--home")?, need(o, "--node")?).map_err(refused)
 }
 
-fn run(args: &[String]) -> Result<String, ExitCode> {
+fn run(args: &[OsString]) -> Result<String, ExitCode> {
     let usage = ExitCode::from(EXIT_USAGE);
     let (cmd, rest) = args.split_first().ok_or(usage)?;
     let o = parse_opts(rest).ok_or(ExitCode::from(EXIT_USAGE))?;
-    match cmd.as_str() {
+    match cmd.to_str().unwrap_or_default() {
         "sign" => Ok(sign::sign_b58(&secret_from(&o)?, &canonical_from(&o)?)),
         "pubkey" => Ok(sign::public_key_b58(&secret_from(&o)?)),
         "verify" => {
             let ok = verify::verify_b58(need(&o, "--pubkey")?, need(&o, "--sig")?, &canonical_from(&o)?);
             Ok(ok.to_string())
         }
-        "ledger-dump" => dump::ledger(Path::new(need(&o, "--db")?)).map_err(refused),
-        "settings" => settings::read(Path::new(need(&o, "--config")?)).map_err(refused),
+        "ledger-dump" => dump::ledger(need_path(&o, "--db")?).map_err(refused),
+        "settings" => settings::read(need_path(&o, "--config")?).map_err(refused),
         "state-paths" => settings::state_paths().map_err(|e| {
             eprintln!("{e}");
             ExitCode::from(EXIT_REFUSED)
@@ -97,7 +104,7 @@ fn run(args: &[String]) -> Result<String, ExitCode> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match run(&args) {
         Ok(text) => {
             println!("{text}");
