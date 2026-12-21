@@ -6,7 +6,12 @@ import subprocess
 from harness import COMMAND_TIMEOUT_SEC, Unmeasured
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-PROBE = os.path.join(ROOT, "rust", "target", "debug", "tabc-probe")
+# all.py names the program it has built in this variable; a script run alone takes cargo's usual
+# place.
+PROBE_VARIABLE = "COMPARE_PROBE"
+PROBE = os.environ.get(PROBE_VARIABLE) or os.path.join(
+    ROOT, "rust", "target", "debug", "tabc-probe"
+)
 PROBE_REFUSED, PROBE_TRY_AGAIN = 2, 75
 
 

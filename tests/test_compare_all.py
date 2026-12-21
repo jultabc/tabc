@@ -6,6 +6,7 @@ Rust nor a server is needed.
 import ast
 import contextlib
 import io
+import json
 import os
 import signal
 import subprocess
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 COMPARE = os.path.join(TESTS, "compare")
@@ -22,10 +24,27 @@ import all as compare_all  # noqa: E402
 
 LIMIT = 30  # for scripts that end by themselves
 SHORT = 2
-BUILT = (sys.executable, "-c", "")
 # What starts a session or group of its own, and so would not be ended with its comparison.
 OWN_GROUP_CALLS = {"setsid", "setpgid", "setpgrp"}
 OWN_GROUP_ARGUMENTS = {"start_new_session", "process_group", "preexec_fn"}
+
+
+
+def artifact(executable, name=compare_all.PROGRAM):
+    """A line cargo writes for a program it has built."""
+    target = {"name": name, "kind": ["bin"]}
+    message = {"reason": "compiler-artifact", "target": target, "executable": executable}
+    return json.dumps(message)
+
+
+def builds(*said):
+    """A command that stands in for cargo and writes these lines."""
+    return (sys.executable, "-c", f"print({chr(10).join(said)!r})")
+
+
+LIBRARY = artifact(None, "tabc_core")
+FINISHED = json.dumps({"reason": "build-finished", "success": True})
+BUILT = builds(LIBRARY, artifact(sys.executable), FINISHED)
 
 HOLDS = "print('RESULT: 0 wrong')"
 DIFFERS = "print('RESULT: 1 wrong'); raise SystemExit(1)"
@@ -119,10 +138,49 @@ class All(unittest.TestCase):
     def test_build_that_fails_runs_nothing(self):
         ran = os.path.join(self.directory, "ran")
         self.write(one=f"open({ran!r}, 'w'); {HOLDS}")
-        for build in ((sys.executable, "-c", "raise SystemExit(1)"), ("/no/such/program",)):
-            with self.subTest(build):
-                self.assertEqual(self.answer({"one.py": LIMIT}, build=build)[0], 2)
+        failed = (*BUILT[:-1], BUILT[-1] + "; raise SystemExit(1)")
+        for build, about in (
+            (failed, "build: exit 1"),
+            (("/no/such/program",), "build: could not be started"),
+        ):
+            with self.subTest(about):
+                code, shown = self.answer({"one.py": LIMIT}, build=build)
+                self.assertEqual(code, 2)
+                self.assertIn(about, shown)
                 self.assertFalse(os.path.exists(ran))
+
+    def test_no_built_program_runs_nothing(self):
+        ran = os.path.join(self.directory, "ran")
+        self.write(one=f"open({ran!r}, 'w'); {HOLDS}")
+        for name, said in (
+            ("nothing said", [""]),
+            ("only another program", [LIBRARY, FINISHED]),
+            ("no path", [artifact(None)]),
+            ("no such file", [artifact(os.path.join(self.directory, "gone"))]),
+            ("a relative path", [artifact(os.path.relpath(COMPARE + "/all.py"))]),
+            ("two of them", [artifact(sys.executable), artifact(COMPARE + "/all.py")]),
+            ("not JSON", [artifact(sys.executable), "warning"]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.answer({"one.py": LIMIT}, build=builds(*said))[0], 2)
+                self.assertFalse(os.path.exists(ran))
+
+    def test_comparisons_run_the_program_just_built(self):
+        """An older one in cargo's usual place, or one named by the caller, is not used."""
+        built = os.path.join(self.directory, "elsewhere")
+        with open(built, "wb"):
+            pass
+        self.write(
+            one=f"import sys; sys.path.insert(0, {COMPARE!r}); import rust_probe\n"
+            f"print('RESULT:', rust_probe.PROBE); raise SystemExit(rust_probe.PROBE != {built!r})"
+        )
+        for before in (None, sys.executable):
+            with self.subTest(before), mock.patch.dict(os.environ):
+                os.environ.pop(compare_all.PROBE_VARIABLE, None)
+                if before:
+                    os.environ[compare_all.PROBE_VARIABLE] = before
+                code, shown = self.answer({"one.py": LIMIT}, build=builds(artifact(built)))
+                self.assertEqual(code, 0, shown)
 
     def test_nothing_is_left(self):
         for name, ending, limit, want, about in (
@@ -136,6 +194,17 @@ class All(unittest.TestCase):
                 self.assertEqual(code, want)
                 self.assertIn(about, shown)
                 self.assertFalse(is_there(self.left("one")))
+
+    def test_processes_that_will_not_end_are_not_measured(self):
+        self.write(one=HOLDS)
+
+        def end(_group, ended=iter((True, False))):  # the build's, then the comparison's
+            return next(ended)
+
+        with mock.patch.object(compare_all, "end_group", end):
+            code, shown = self.answer({"one.py": LIMIT})
+        self.assertEqual(code, 2)
+        self.assertIn("still there", shown)
 
     def test_nothing_is_left_when_stopped(self):
         self.write(one=LEAVES_ONE + "time.sleep(60)")

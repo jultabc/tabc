@@ -3,6 +3,7 @@
 
 A comparison holds (its exit code 0) or finds a difference (1) only when the last line of its
 standard output starts with RESULT; anything else, the time limit included, is not measured.
+All of them run the tabc-probe that cargo says it has just built, wherever it put it.
 Each runs in a session of its own, and whatever it started is ended with it.
 
 Exit codes: 0 all hold, 1 one of them found a difference, 2 none did but one was not measured
@@ -11,6 +12,7 @@ or the lists below do not match the directory, 128 + n stopped by signal n.
 Run: python3 tests/compare/all.py
 """
 
+import json
 import os
 import signal
 import subprocess
@@ -18,9 +20,13 @@ import sys
 import tempfile
 import time
 
+from rust_probe import PROBE_VARIABLE
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 MANIFEST = os.path.join(os.path.dirname(os.path.dirname(HERE)), "rust", "Cargo.toml")
-BUILD = ("cargo", "build", "--locked", "-p", "tabc-probe", "--manifest-path", MANIFEST)
+PROGRAM = "tabc-probe"
+BUILD = ("cargo", "build", "--locked", "-p", PROGRAM, "--manifest-path", MANIFEST)
+BUILD += ("--message-format", "json-render-diagnostics")
 BUILD_LIMIT_SEC = 900
 
 # Every .py file here is in one of the two: {comparison: time limit in seconds}, and the rest.
@@ -96,11 +102,13 @@ def end_group(group):
     return False
 
 
-def run(command, limit, directory, stop):
-    """Run command with directory for its output and temporary files.
+def run(command, limit, directory, stop, variables=None):
+    """Run command with directory for its output and temporary files, and with these variables
+    besides the environment.
 
-    Returns (exit code or None, why there is none, last lines of stdout, of stderr). Raises
-    Stopped when a stop signal came. No process of the command is left in any of these cases.
+    Ends every process of the command, then returns (exit code or None, why there is none, lines
+    of stdout, of stderr) or raises Stopped when a stop signal came. Processes that are still
+    there after the limit are such a reason, and are printed when stopped.
     """
     temporary = os.path.join(directory, "tmp")
     os.makedirs(temporary)
@@ -112,7 +120,12 @@ def run(command, limit, directory, stop):
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=err,
-                env={**os.environ, "TMPDIR": temporary, "PYTHONUNBUFFERED": "1"},
+                env={
+                    **os.environ,
+                    **(variables or {}),
+                    "TMPDIR": temporary,
+                    "PYTHONUNBUFFERED": "1",
+                },
                 start_new_session=True,
             )
         except OSError as e:
@@ -124,16 +137,34 @@ def run(command, limit, directory, stop):
         process.kill()  # does nothing to one that has ended
         process.wait()
         ended = end_group(process.pid)
-    if stop.number is not None:
-        raise Stopped(stop.number)
     if not ended:
         code, why = None, f"processes it started are still there (group {process.pid})"
-    return code, why, *(last_lines(path) for path in paths)
+    if stop.number is not None:
+        if not ended:
+            print(why)
+        raise Stopped(stop.number)
+    return code, why, *(lines(path) for path in paths)
 
 
-def last_lines(path):
+def lines(path):
     with open(path, encoding="utf-8", errors="replace") as fh:
-        return fh.read().splitlines()[-LINES_SHOWN:]
+        return fh.read().splitlines()
+
+
+def built_program(out):
+    """The path of PROGRAM in what cargo wrote (one JSON message a line), or None when it names
+    no such file or more than one."""
+    try:
+        messages = [json.loads(line) for line in out]
+        found = {
+            m["executable"]
+            for m in messages
+            if m["reason"] == "compiler-artifact" and m["target"]["name"] == PROGRAM
+        }
+    except (ValueError, KeyError, TypeError):
+        return None
+    path = found.pop() if len(found) == 1 else None
+    return path if path and os.path.isabs(path) and os.path.isfile(path) else None
 
 
 def verdict(code, why, out):
@@ -154,18 +185,26 @@ def compare_all(directory, comparisons, parts, build, stop):
         print("\n".join(problems))
         return UNMEASURED
     with tempfile.TemporaryDirectory(prefix="tabc-compare-all-") as work:
-        code, why, _, err = run(build, BUILD_LIMIT_SEC, os.path.join(work, "build"), stop)
+        code, why, out, err = run(build, BUILD_LIMIT_SEC, os.path.join(work, "build"), stop)
         if code != 0:
-            print("\n".join(err + [f"build: {why if code is None else f'exit {code}'}"]))
+            print("\n".join(err[-LINES_SHOWN:]))
+            print(f"build: {why if code is None else f'exit {code}'}")
             return UNMEASURED
+        program = built_program(out)
+        if program is None:
+            print(f"build: cargo did not say where {PROGRAM} is")
+            return UNMEASURED
+        print(f"built {program}", flush=True)
         found = []
         for name, limit in comparisons.items():
             started = time.monotonic()
             command = (sys.executable, os.path.join(directory, name))
-            code, why, out, err = run(command, limit, os.path.join(work, name), stop)
+            code, why, out, err = run(
+                command, limit, os.path.join(work, name), stop, {PROBE_VARIABLE: program}
+            )
             what, about = verdict(code, why, out)
             if what != HOLDS:
-                print("\n".join(f"  {line}" for line in out + err))
+                print("\n".join(f"  {line}" for line in out[-LINES_SHOWN:] + err[-LINES_SHOWN:]))
             seconds = time.monotonic() - started
             print(f"{WORDS[what]:<12}  {name}  ({seconds:.0f}s)  {about}", flush=True)
             found.append(what)
