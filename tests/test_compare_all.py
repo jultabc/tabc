@@ -29,7 +29,6 @@ OWN_GROUP_CALLS = {"setsid", "setpgid", "setpgrp"}
 OWN_GROUP_ARGUMENTS = {"start_new_session", "process_group", "preexec_fn"}
 
 
-
 def artifact(executable, name=compare_all.PROGRAM):
     """A line cargo writes for a program it has built."""
     target = {"name": name, "kind": ["bin"]}
@@ -135,6 +134,13 @@ class All(unittest.TestCase):
                 self.assertEqual(self.answer(limits, parts)[0], 2)
                 self.assertFalse(os.path.exists(ran))
 
+    def test_an_error_of_the_command_itself_is_not_measured(self):
+        self.write(one=HOLDS)
+        with mock.patch.object(compare_all, "run", side_effect=OSError("disk full")):
+            with contextlib.redirect_stderr(io.StringIO()) as shown:
+                self.assertEqual(self.answer({"one.py": LIMIT})[0], 2)
+        self.assertIn("disk full", shown.getvalue())
+
     def test_build_that_fails_runs_nothing(self):
         ran = os.path.join(self.directory, "ran")
         self.write(one=f"open({ran!r}, 'w'); {HOLDS}")
@@ -156,6 +162,7 @@ class All(unittest.TestCase):
             ("nothing said", [""]),
             ("only another program", [LIBRARY, FINISHED]),
             ("no path", [artifact(None)]),
+            ("a path that is no text", [artifact(1)]),
             ("no such file", [artifact(os.path.join(self.directory, "gone"))]),
             ("a relative path", [artifact(os.path.relpath(COMPARE + "/all.py"))]),
             ("two of them", [artifact(sys.executable), artifact(COMPARE + "/all.py")]),
@@ -164,6 +171,23 @@ class All(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.answer({"one.py": LIMIT}, build=builds(*said))[0], 2)
                 self.assertFalse(os.path.exists(ran))
+
+    def test_a_missing_module_is_not_measured(self):
+        """The real comparisons, on a Python without the module that harness.py needs."""
+        blocked = os.path.join(self.directory, "blocked")
+        os.mkdir(blocked)
+        with open(os.path.join(blocked, "cryptography.py"), "w", encoding="ascii") as fh:
+            fh.write("raise ImportError('blocked')")
+        start = f"import sys, all as a; sys.exit(a.main(build={BUILT!r}))"
+        r = subprocess.run(
+            [sys.executable, "-c", start],
+            env={**os.environ, "PYTHONPATH": os.pathsep.join((blocked, COMPARE))},
+            capture_output=True,
+            text=True,
+            timeout=LIMIT * len(compare_all.COMPARISONS),
+        )
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(r.stdout.count("NOT MEASURED"), len(compare_all.COMPARISONS), r.stdout)
 
     def test_comparisons_run_the_program_just_built(self):
         """An older one in cargo's usual place, or one named by the caller, is not used."""

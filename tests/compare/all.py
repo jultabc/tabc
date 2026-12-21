@@ -3,11 +3,14 @@
 
 A comparison holds (its exit code 0) or finds a difference (1) only when the last line of its
 standard output starts with RESULT; anything else, the time limit included, is not measured.
-All of them run the tabc-probe that cargo says it has just built, wherever it put it.
+Those that use tabc-probe run the one cargo says it has just built, wherever it put it.
 Each runs in a session of its own, and whatever it started is ended with it.
 
 Exit codes: 0 all hold, 1 one of them found a difference, 2 none did but one was not measured
-or the lists below do not match the directory, 128 + n stopped by signal n.
+or this command failed (no build, or the lists below differ from the directory), 128 + n
+stopped by signal n.
+
+Imports the standard library only: a module that is missing stops a comparison, not this file.
 
 Run: python3 tests/compare/all.py
 """
@@ -19,12 +22,12 @@ import subprocess
 import sys
 import tempfile
 import time
-
-from rust_probe import PROBE_VARIABLE
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MANIFEST = os.path.join(os.path.dirname(os.path.dirname(HERE)), "rust", "Cargo.toml")
 PROGRAM = "tabc-probe"
+PROBE_VARIABLE = "COMPARE_PROBE"  # tells the comparisons where PROGRAM is
 BUILD = ("cargo", "build", "--locked", "-p", PROGRAM, "--manifest-path", MANIFEST)
 BUILD += ("--message-format", "json-render-diagnostics")
 BUILD_LIMIT_SEC = 900
@@ -164,7 +167,9 @@ def built_program(out):
     except (ValueError, KeyError, TypeError):
         return None
     path = found.pop() if len(found) == 1 else None
-    return path if path and os.path.isabs(path) and os.path.isfile(path) else None
+    if not isinstance(path, str) or not os.path.isabs(path) or not os.path.isfile(path):
+        return None
+    return path
 
 
 def verdict(code, why, out):
@@ -220,6 +225,9 @@ def main(directory=HERE, comparisons=COMPARISONS, parts=PARTS, build=BUILD):
         except Stopped as e:
             print(f"stopped by signal {e.args[0]}")
             return 128 + e.args[0]
+        except Exception:  # Python itself would end with 1, which means a difference here
+            traceback.print_exc()
+            return UNMEASURED
 
 
 if __name__ == "__main__":
