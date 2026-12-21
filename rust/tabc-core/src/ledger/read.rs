@@ -47,9 +47,12 @@ impl Ledger {
         Ok(Ledger { con })
     }
 
-    /// Starts a snapshot; it ends when the returned value is dropped.
+    /// Starts a snapshot of the ledger as it is now; it ends when the returned value is dropped.
     pub fn snapshot(&self) -> Result<Snapshot<'_>, CoreError> {
         let tx = self.con.unchecked_transaction().map_err(ledger_error)?;
+        // SQLite fixes what a transaction sees at its first read.
+        tx.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+            .map_err(ledger_error)?;
         Ok(Snapshot { tx })
     }
 }
@@ -118,4 +121,31 @@ fn value(index: usize, seen: ValueRef<'_>) -> rusqlite::Result<Value> {
                 .to_string(),
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_does_not_see_what_is_written_after_it_starts() {
+        let dir = std::env::temp_dir().join(format!("tabc-core-snapshot-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("tabus.db");
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t (a INTEGER);")
+            .unwrap();
+        let ledger = Ledger::open(&path).unwrap();
+        let count = |snapshot: &Snapshot| snapshot.all("t").unwrap().rows.len();
+
+        let before = ledger.snapshot().unwrap();
+        writer.execute("INSERT INTO t VALUES (1)", []).unwrap();
+        assert_eq!(count(&before), 0);
+        drop(before);
+        assert_eq!(count(&ledger.snapshot().unwrap()), 1);
+
+        drop((ledger, writer));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

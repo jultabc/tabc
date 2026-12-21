@@ -16,16 +16,13 @@ import stat
 import sys
 import tempfile
 
+from harness import Unmeasured
 from rust_probe import PROBE, PROBE_REFUSED, ROOT, run_probe
 
 GROUP_ORDER = 2**252 + 27742317777372353535851937790883648493
 NODE_COUNT = 5
 EXIT_UNMEASURED = 2  # this script's exit when a probe answer cannot be read
 VERIFY_ANSWERS = {"true": True, "false": False}
-
-
-class Unmeasured(Exception):
-    """A probe run gave no readable answer."""
 
 TMP = tempfile.TemporaryDirectory(prefix="tabc-sign-compare-")
 HOME = TMP.name

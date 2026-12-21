@@ -1,6 +1,7 @@
 //! The shape of a ledger: reading it from a file and comparing it with the known one.
 
 use rusqlite::Connection;
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 
@@ -22,12 +23,14 @@ pub struct Table {
     pub foreign_keys: Vec<ForeignKey>,
 }
 
-/// `Shadow` is a table in which SQLite keeps the index of a virtual table.
+/// `Shadow` is a table in which SQLite keeps the index of a virtual table; `Unknown` is a kind
+/// this crate has no name for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableKind {
     Ordinary,
     Virtual,
     Shadow,
+    Unknown,
 }
 
 /// `primary_key` is the place in the primary key from 1, or 0; `hidden` is 0 for an
@@ -41,22 +44,29 @@ pub struct Column {
     pub hidden: i64,
 }
 
-/// `origin` is "c" for CREATE INDEX, "u" for UNIQUE, "pk" for PRIMARY KEY. A column is
-/// `None` where the index holds an expression.
+/// `origin` is "c" for CREATE INDEX, "u" for UNIQUE, "pk" for PRIMARY KEY.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Index {
     pub unique: bool,
     pub origin: String,
     pub partial: bool,
-    pub columns: Vec<Option<String>>,
+    pub columns: Vec<IndexColumn>,
 }
 
-/// One column pair of a foreign key.
+/// `name` is `None` where the index holds an expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexColumn {
+    pub name: Option<String>,
+    pub descending: bool,
+    pub collation: String,
+}
+
+/// One declared foreign key. `columns` holds its (own column, column of `table`) pairs in the
+/// declared order.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ForeignKey {
     pub table: String,
-    pub from: String,
-    pub to: Option<String>,
+    pub columns: Vec<(String, Option<String>)>,
     pub on_update: String,
     pub on_delete: String,
 }
@@ -85,7 +95,8 @@ pub(super) fn read(con: &Connection) -> rusqlite::Result<Shape> {
             "table" => TableKind::Ordinary,
             "virtual" => TableKind::Virtual,
             "shadow" => TableKind::Shadow,
-            _ => continue, // a view; it is listed in triggers_and_views
+            "view" => continue, // listed in triggers_and_views
+            _ => TableKind::Unknown,
         };
         if name != "sqlite_schema" {
             tables.insert(name.clone(), read_table(con, &name, kind)?);
@@ -131,29 +142,52 @@ fn read_table(con: &Connection, name: &str, kind: TableKind) -> rusqlite::Result
         .collect::<rusqlite::Result<_>>()?;
     for (index_name, index) in &mut indexes {
         index.columns = con
-            .prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")?
-            .query_map([index_name], |r| r.get(0))?
+            .prepare(
+                "SELECT name, \"desc\", coll FROM pragma_index_xinfo(?1) WHERE key = 1 ORDER BY seqno",
+            )?
+            .query_map([index_name], |r| {
+                Ok(IndexColumn {
+                    name: r.get(0)?,
+                    descending: r.get(1)?,
+                    collation: r.get(2)?,
+                })
+            })?
             .collect::<rusqlite::Result<_>>()?;
     }
-    let mut foreign_keys: Vec<ForeignKey> = con
-        .prepare("SELECT \"table\", \"from\", \"to\", on_update, on_delete FROM pragma_foreign_key_list(?1)")?
-        .query_map([name], |r| {
-            Ok(ForeignKey {
-                table: r.get(0)?,
-                from: r.get(1)?,
-                to: r.get(2)?,
-                on_update: r.get(3)?,
-                on_delete: r.get(4)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    foreign_keys.sort();
+    let foreign_keys = read_foreign_keys(con, name)?;
     Ok(Table {
         kind,
         columns,
         indexes,
         foreign_keys,
     })
+}
+
+/// The foreign keys of one table, sorted; the order they are declared in is not kept.
+fn read_foreign_keys(con: &Connection, name: &str) -> rusqlite::Result<Vec<ForeignKey>> {
+    let mut statement = con.prepare(
+        "SELECT id, \"table\", \"from\", \"to\", on_update, on_delete
+         FROM pragma_foreign_key_list(?1) ORDER BY id, seq",
+    )?;
+    let mut found = statement.query([name])?;
+    let mut by_id: BTreeMap<i64, ForeignKey> = BTreeMap::new();
+    while let Some(r) = found.next()? {
+        let pair = (r.get(2)?, r.get(3)?);
+        match by_id.entry(r.get(0)?) {
+            Entry::Occupied(key) => key.into_mut().columns.push(pair),
+            Entry::Vacant(place) => {
+                place.insert(ForeignKey {
+                    table: r.get(1)?,
+                    columns: vec![pair],
+                    on_update: r.get(4)?,
+                    on_delete: r.get(5)?,
+                });
+            }
+        }
+    }
+    let mut keys: Vec<ForeignKey> = by_id.into_values().collect();
+    keys.sort();
+    Ok(keys)
 }
 
 /// Takes the shape of a file and the known one; returns one line for each difference, with
@@ -287,6 +321,37 @@ mod tests {
                 "trigger or view seen: not known",
             ]
         );
+    }
+
+    /// The known shape with `tac_links` declared as `keys` say.
+    fn links(keys: &str) -> Shape {
+        after(&format!(
+            "DROP TABLE tac_links;
+             CREATE TABLE tac_links (
+                 child_tac TEXT NOT NULL, parent_tac TEXT NOT NULL,
+                 linked_at TEXT NOT NULL, linked_by TEXT,
+                 PRIMARY KEY (child_tac, parent_tac), {keys});
+             CREATE INDEX idx_tac_links_parent ON tac_links(parent_tac);"
+        ))
+    }
+
+    #[test]
+    fn one_foreign_key_over_two_columns_is_not_two_foreign_keys() {
+        let together = links("FOREIGN KEY (child_tac, parent_tac) REFERENCES tacs(tac_id, tac_id)");
+        let found = differences(&together, &known().unwrap());
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("foreign keys of tac_links: "));
+    }
+
+    #[test]
+    fn the_order_of_foreign_keys_is_not_a_difference() {
+        for (one, two) in [("child_tac", "parent_tac"), ("parent_tac", "child_tac")] {
+            let seen = links(&format!(
+                "FOREIGN KEY ({one}) REFERENCES tacs(tac_id),
+                 FOREIGN KEY ({two}) REFERENCES tacs(tac_id)"
+            ));
+            assert_eq!(differences(&seen, &known().unwrap()), Vec::<String>::new());
+        }
     }
 
     #[test]

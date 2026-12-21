@@ -33,6 +33,15 @@ HIDDEN = 1  # in PRAGMA table_xinfo, a hidden column of a virtual table
 SERVERS_AT_ONCE = 4
 FIRST_BODY = "UPDATE messages SET body = ? WHERE rowid = (SELECT min(rowid) FROM messages)"
 
+LINKS = (
+    "DROP TABLE tac_links; CREATE TABLE tac_links (child_tac TEXT NOT NULL, parent_tac TEXT NOT NULL,"
+    " linked_at TEXT NOT NULL, linked_by TEXT, PRIMARY KEY (child_tac, parent_tac), {});"
+    "CREATE INDEX idx_tac_links_parent ON tac_links(parent_tac)"
+)
+TWO_KEYS = "FOREIGN KEY ({}) REFERENCES tacs(tac_id), FOREIGN KEY (child_tac) REFERENCES {}"
+SAME_KEYS = LINKS.format(TWO_KEYS.format("parent_tac", "tacs(tac_id)"))
+TAC_INDEX = "DROP INDEX idx_messages_tac; CREATE INDEX idx_messages_tac ON messages({})"
+
 # (what is changed, SQL, words the refusal must hold)
 OTHER_SHAPES = (
     ("a table more", "CREATE TABLE extra (a TEXT)", "table extra: not known"),
@@ -59,10 +68,42 @@ OTHER_SHAPES = (
         "ALTER TABLE nodes DROP COLUMN dnd; ALTER TABLE nodes ADD COLUMN dnd INTEGER DEFAULT 0",
         "column nodes.dnd",
     ),
+    (
+        "a column that is computed",
+        "ALTER TABLE tacs DROP COLUMN closed_by;"
+        "ALTER TABLE tacs ADD COLUMN closed_by TEXT GENERATED ALWAYS AS (label) VIRTUAL",
+        "column tacs.closed_by",
+    ),
+    (
+        "a column that is not the primary key",
+        "DROP TABLE removals; CREATE TABLE removals (id INTEGER, node_id TEXT NOT NULL,"
+        " removed_by TEXT, at TEXT NOT NULL, mode TEXT NOT NULL)",
+        "column removals.id",
+    ),
     ("an index less", "DROP INDEX idx_messages_tac", "index messages idx_messages_tac: missing"),
     (
         "an index over other columns",
-        "DROP INDEX idx_messages_tac; CREATE INDEX idx_messages_tac ON messages(tac_id)",
+        TAC_INDEX.format("tac_id"),
+        "index messages.idx_messages_tac",
+    ),
+    (
+        "an index in another column order",
+        TAC_INDEX.format("accepted_at, tac_id"),
+        "index messages.idx_messages_tac",
+    ),
+    (
+        "an index in the other direction",
+        TAC_INDEX.format("tac_id, accepted_at DESC"),
+        "index messages.idx_messages_tac",
+    ),
+    (
+        "an index with another collation",
+        TAC_INDEX.format("tac_id COLLATE NOCASE, accepted_at"),
+        "index messages.idx_messages_tac",
+    ),
+    (
+        "an index over some rows",
+        TAC_INDEX.format("tac_id, accepted_at") + " WHERE tac_id IS NOT NULL",
         "index messages.idx_messages_tac",
     ),
     (
@@ -75,6 +116,26 @@ OTHER_SHAPES = (
         "DROP TABLE tac_legacy_ids; CREATE TABLE tac_legacy_ids ("
         "old_id TEXT PRIMARY KEY, tac_id TEXT NOT NULL UNIQUE, migrated_at TEXT NOT NULL)",
         "foreign keys of tac_legacy_ids",
+    ),
+    (
+        "one foreign key over two columns",
+        LINKS.format("FOREIGN KEY (child_tac, parent_tac) REFERENCES tacs(tac_id, tac_id)"),
+        "foreign keys of tac_links",
+    ),
+    *(
+        (f"a foreign key {what}", LINKS.format(TWO_KEYS.format(own, its)), "foreign keys of tac_links")
+        for what, own, its in (
+            ("of another column", "linked_by", "tacs(tac_id)"),
+            ("to another table", "parent_tac", "tac_members(tac_id)"),
+            ("to another column", "parent_tac", "tacs(name_key)"),
+            ("that acts on update", "parent_tac", "tacs(tac_id) ON UPDATE CASCADE"),
+            ("that acts on delete", "parent_tac", "tacs(tac_id) ON DELETE CASCADE"),
+        )
+    ),
+    (
+        "a table of another kind",
+        "DROP TABLE messages_fts; CREATE TABLE messages_fts (subject, body)",
+        "table messages_fts: Ordinary, known as Virtual",
     ),
     ("a view", "CREATE VIEW seen AS SELECT 1", "trigger or view seen: not known"),
     (
@@ -96,12 +157,15 @@ def read_only(db):
 
 
 def rust_dump(out):
-    """The probe's JSON without the SQLite version and without own_columns()."""
+    """The probe's JSON in the form of python_dump()."""
     dump = json.loads(out)
     del dump["sqlite"]
     for table in dump["tables"].values():
         if table["kind"] == "virtual":
             table["columns"] = own_columns(table["columns"])
+        if "rows" in table:
+            table["rows"] = in_order(table["rows"])
+        table["foreign_keys"].sort(key=json.dumps)
     return dump
 
 
@@ -115,6 +179,21 @@ def own_columns(columns):
     return {name: c for name, c in columns.items() if c[4] != HIDDEN}
 
 
+def foreign_keys(con, table):
+    """Each declared key as [table, [[own column, its column], ...], on update, on delete]."""
+    keys = {}
+    for number, _, other, own, its, update, delete, _ in sorted(
+        con.execute(f'PRAGMA foreign_key_list("{table}")'), key=lambda r: r[:2]
+    ):
+        keys.setdefault(number, [other, [], update, delete])[1].append([own, its])
+    return sorted(keys.values(), key=json.dumps)
+
+
+def in_order(rows):
+    """The rows sorted by their JSON text; a row that is there twice stays there twice."""
+    return sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
+
+
 def python_dump(db):
     """The ledger as sqlite3 reads it, in the form of the probe's JSON."""
     tables = {}
@@ -124,7 +203,13 @@ def python_dump(db):
                 continue
             indexes = {}
             for _, index, unique, origin, partial in con.execute(f'PRAGMA index_list("{name}")'):
-                over = [r[2] for r in con.execute(f'PRAGMA index_info("{index}")')]
+                over = [
+                    [column, bool(descending), collation]
+                    for _, _, column, descending, collation, key in con.execute(
+                        f'PRAGMA index_xinfo("{index}")'
+                    )
+                    if key
+                ]
                 indexes[index] = [bool(unique), origin, bool(partial), over]
             tables[name] = {
                 "kind": kind,
@@ -135,21 +220,17 @@ def python_dump(db):
                     )
                 },
                 "indexes": indexes,
-                "foreign_keys": sorted(
-                    ([r[2], r[3], r[4], r[5], r[6]] for r in con.execute(
-                        f'PRAGMA foreign_key_list("{name}")')),
-                    key=repr,
-                ),
+                "foreign_keys": foreign_keys(con, name),
             }
             if kind == "virtual":
                 tables[name]["columns"] = own_columns(tables[name]["columns"])
             if kind != "shadow":
                 cursor = con.execute(f'SELECT * FROM "{name}"')
                 heads = [d[0] for d in cursor.description]
-                tables[name]["rows"] = [
+                tables[name]["rows"] = in_order(
                     {h: {"blob": list(v)} if isinstance(v, bytes) else v for h, v in zip(heads, r)}
                     for r in cursor
-                ]
+                )
         mode = con.execute("PRAGMA journal_mode").fetchone()[0]
     return {"journal_mode": mode, "tables": tables}
 
@@ -251,7 +332,14 @@ def copies(db, work):
         con.executescript("ALTER TABLE nodes DROP COLUMN dnd;"
                           "ALTER TABLE nodes ADD COLUMN dnd INTEGER NOT NULL DEFAULT 0")
 
-    for name, change in (("values of every kind", values), ("columns in another order", order)):
+    def keys(con):
+        con.executescript(SAME_KEYS)
+
+    for name, change in (
+        ("values of every kind", values),
+        ("columns in another order", order),
+        ("foreign keys in another order", keys),
+    ):
         found.append((name, reading_problem(changed(name, change))))
     for name, sql, words in OTHER_SHAPES:
         code, _, err = probe(changed(name, lambda con, sql=sql: con.executescript(sql)))
@@ -338,7 +426,7 @@ def main():
 if __name__ == "__main__":
     try:
         code = main()
-    except harness.Unmeasured as e:
+    except (harness.Unmeasured, sqlite3.Error) as e:
         print(f"NOT MEASURED: {e}")
         code = EXIT_UNMEASURED
     sys.exit(code)

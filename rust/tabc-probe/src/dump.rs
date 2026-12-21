@@ -48,21 +48,24 @@ fn structure(table: &Table) -> Map<String, Json> {
         .indexes
         .iter()
         .map(|(name, i)| {
-            (
-                name.clone(),
-                json!([i.unique, i.origin, i.partial, i.columns]),
-            )
+            let over: Vec<Json> = i
+                .columns
+                .iter()
+                .map(|c| json!([c.name, c.descending, c.collation]))
+                .collect();
+            (name.clone(), json!([i.unique, i.origin, i.partial, over]))
         })
         .collect();
     let foreign_keys: Vec<Json> = table
         .foreign_keys
         .iter()
-        .map(|k| json!([k.table, k.from, k.to, k.on_update, k.on_delete]))
+        .map(|k| json!([k.table, k.columns, k.on_update, k.on_delete]))
         .collect();
     let kind = match table.kind {
         TableKind::Ordinary => "table",
         TableKind::Virtual => "virtual",
         TableKind::Shadow => "shadow",
+        TableKind::Unknown => "unknown",
     };
     let mut out = Map::new();
     out.insert("kind".into(), json!(kind));
