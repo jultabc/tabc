@@ -312,6 +312,7 @@ def main():
                 print(f"  {place}\n    {a!r:.300}\n    {b!r:.300}")
         print(f"same source: {len(every) - len(same)} of {len(every)} cases equal")
         if same:
+            print(f"RESULT: {len(same)} cases differ with themselves, the rest was not run")
             return EXIT_WRONG
         for name in unmeasured(top, base, prepared):
             wrong += 1
@@ -337,6 +338,7 @@ def main():
                 f"{'caught' if hits else 'MISSED'}  {change[0]}  ({change[4]}; {len(hits)} case(s))"
             )
     print(f"changed copies: {len(CHANGES) - missed} of {len(CHANGES)} caught")
+    print(f"RESULT: {wrong + missed} wrong")
     return EXIT_WRONG if wrong or missed else EXIT_OK
 
 

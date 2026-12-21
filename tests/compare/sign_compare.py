@@ -3,7 +3,8 @@
 
 Covers signing bytes (G3), verification edge inputs (G3) and key file reading (G4).
 All keys live in a fresh temporary directory; the real state directory is never
-touched. Exit 0 only if every sign case and every key file case match.
+touched. Exit codes: 0 every sign case and every key file case match, 1 one does not, 2 the
+probe is missing or its answer cannot be read.
 
 Run: cargo build -p tabc-probe --manifest-path rust/Cargo.toml
      python3 tests/compare/sign_compare.py [--seed N] [--cases N]
@@ -252,7 +253,7 @@ def main():
     a = ap.parse_args()
     if not os.path.exists(PROBE):
         print("probe binary missing: " + PROBE)
-        return 1
+        return EXIT_UNMEASURED
     rng = random.Random(a.seed)
     print("seed %d, home %s (temporary)" % (a.seed, HOME))
     total, bad, (ts_same, none_same) = run_sign(rng, a.cases)
