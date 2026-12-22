@@ -1,0 +1,151 @@
+//! Opening a ledger read-only and reading its tables in one snapshot.
+
+use super::ledger_error;
+use super::shape::{self, Shape, TableKind};
+use crate::consts::LEDGER_BUSY_TIMEOUT;
+use crate::error::CoreError;
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags, Transaction};
+use std::path::Path;
+
+/// One stored value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+/// Rows of one table; every row has one value per entry of `columns`, in that order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rows {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+/// An open ledger file. It is never written.
+#[derive(Debug)]
+pub struct Ledger {
+    con: Connection,
+}
+
+/// The content of a ledger at one moment: later writes by other processes are not seen.
+#[derive(Debug)]
+pub struct Snapshot<'a> {
+    tx: Transaction<'a>,
+}
+
+impl Ledger {
+    /// Opens an existing ledger file read-only. A missing file is an error and is not created.
+    pub fn open(path: &Path) -> Result<Ledger, CoreError> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let con = Connection::open_with_flags(path, flags).map_err(ledger_error)?;
+        con.busy_timeout(LEDGER_BUSY_TIMEOUT)
+            .map_err(ledger_error)?;
+        Ok(Ledger { con })
+    }
+
+    /// Starts a snapshot of the ledger as it is now; it ends when the returned value is dropped.
+    pub fn snapshot(&self) -> Result<Snapshot<'_>, CoreError> {
+        let tx = self.con.unchecked_transaction().map_err(ledger_error)?;
+        // SQLite fixes what a transaction sees at its first read.
+        tx.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+            .map_err(ledger_error)?;
+        Ok(Snapshot { tx })
+    }
+}
+
+impl Snapshot<'_> {
+    /// The journal mode of the file, such as "wal".
+    pub fn journal_mode(&self) -> Result<String, CoreError> {
+        self.tx
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .map_err(ledger_error)
+    }
+
+    /// Tables, columns, indexes and foreign keys of the file.
+    pub fn shape(&self) -> Result<Shape, CoreError> {
+        shape::read(&self.tx).map_err(ledger_error)
+    }
+
+    /// The shape of the file, or `LedgerShape` when it is not the shape this crate knows.
+    pub fn checked_shape(&self) -> Result<Shape, CoreError> {
+        let seen = self.shape()?;
+        let problems = shape::differences(&seen, &shape::known().map_err(ledger_error)?);
+        if problems.is_empty() {
+            Ok(seen)
+        } else {
+            Err(CoreError::LedgerShape(problems))
+        }
+    }
+
+    /// Every row of one table of `shape`, in the order the file gives them. Refused for a
+    /// name that is not in `shape` and for a table that holds the search index.
+    pub fn rows(&self, shape: &Shape, table: &str) -> Result<Rows, CoreError> {
+        match shape.tables.get(table) {
+            Some(t) if t.kind != TableKind::Shadow => self.all(table).map_err(ledger_error),
+            _ => Err(CoreError::LedgerUnreadable(format!(
+                "no readable table {table:?}"
+            ))),
+        }
+    }
+
+    fn all(&self, table: &str) -> rusqlite::Result<Rows> {
+        let mut statement = self
+            .tx
+            .prepare(&format!("SELECT * FROM {}", shape::quoted(table)))?;
+        let columns: Vec<String> = statement.column_names().map(String::from).collect();
+        let rows = statement
+            .query_map([], |row| {
+                (0..columns.len())
+                    .map(|i| value(i, row.get_ref(i)?))
+                    .collect()
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Rows { columns, rows })
+    }
+}
+
+/// Takes the value of column `index`; text that is not UTF-8 is an error.
+fn value(index: usize, seen: ValueRef<'_>) -> rusqlite::Result<Value> {
+    Ok(match seen {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(n) => Value::Integer(n),
+        ValueRef::Real(n) => Value::Real(n),
+        ValueRef::Blob(b) => Value::Blob(b.to_vec()),
+        ValueRef::Text(t) => Value::Text(
+            std::str::from_utf8(t)
+                .map_err(|e| rusqlite::Error::Utf8Error(index, e))?
+                .to_string(),
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_does_not_see_what_is_written_after_it_starts() {
+        let dir = std::env::temp_dir().join(format!("tabc-core-snapshot-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("tabus.db");
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t (a INTEGER);")
+            .unwrap();
+        let ledger = Ledger::open(&path).unwrap();
+        let count = |snapshot: &Snapshot| snapshot.all("t").unwrap().rows.len();
+
+        let before = ledger.snapshot().unwrap();
+        writer.execute("INSERT INTO t VALUES (1)", []).unwrap();
+        assert_eq!(count(&before), 0);
+        drop(before);
+        assert_eq!(count(&ledger.snapshot().unwrap()), 1);
+
+        drop((ledger, writer));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -1,0 +1,43 @@
+//! Error type of this crate.
+
+use std::fmt;
+
+/// Reasons an operation is refused.
+#[derive(Debug)]
+pub enum CoreError {
+    /// Node id is empty or has a character outside ASCII letters, digits, '-' and '_'.
+    UnsafeNodeId(String),
+    /// Key file could not be read (missing, unreadable).
+    KeyUnreadable(String),
+    /// Key file does not hold exactly the expected number of bytes.
+    KeyLength(usize),
+    /// Text holds a character outside the base58 alphabet.
+    NotBase58(char),
+    /// A setting cannot be used; the text names where it stands and which one it is.
+    Config(String),
+    /// Another process held the ledger for the whole waiting time; trying again may work.
+    LedgerBusy(String),
+    /// Ledger could not be opened or read (missing, not a database, no permission).
+    LedgerUnreadable(String),
+    /// Ledger does not have the known shape; one line for each difference.
+    LedgerShape(Vec<String>),
+}
+
+impl fmt::Display for CoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CoreError::UnsafeNodeId(n) => write!(f, "node id is not safe as a file name: {n:?}"),
+            CoreError::KeyUnreadable(m) => write!(f, "node key file cannot be read: {m}"),
+            CoreError::KeyLength(n) => write!(f, "node key file is corrupt (got {n} bytes)"),
+            CoreError::NotBase58(c) => write!(f, "not a base58 character: {c:?}"),
+            CoreError::Config(m) => write!(f, "{m}"),
+            CoreError::LedgerBusy(m) => write!(f, "ledger is in use: {m}"),
+            CoreError::LedgerUnreadable(m) => write!(f, "ledger cannot be read: {m}"),
+            CoreError::LedgerShape(d) => {
+                write!(f, "ledger does not have the known shape:\n{}", d.join("\n"))
+            }
+        }
+    }
+}
+
+impl std::error::Error for CoreError {}
