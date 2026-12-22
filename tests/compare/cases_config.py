@@ -119,7 +119,7 @@ def folders():
     for dirs in (
         [], ["/"], ["/a", "/a"], ["/a b/\ud55c"], ["/a\u0085"], ["/..."], ["/.a"], ["/a/"], ["//"],
         ["//a"], ["/a//b"],
-        ["/."], ["/.."], ["/a/./b"], ["/a/../b"], ["a"], [""], ["~/a"], ["/a\n"], ["/a\u0000"],
+        ["/."], ["/.."], ["/a/./b"], ["/a/../b"], ["a"], [""], ["~/.tabc/a"], ["/a\n"], ["/a\u0000"],
         ["/a\u007f"],
         ["/a", "b"], ["/a", 1], [None], "/a", {}, 1, ["/\ud800"],
     ):
@@ -192,7 +192,7 @@ def path_environments(rng, count, work):
     for value in (b"/", b"//", b"///", b"//a", b"///a", b"a", b".", b"..", b"../..", b"a/../../b",
                   b"/a/./b//c/..", b"/../a",
                   b" /a ", b"\x1f/a\x1c", b"/a\xff ", b" \xff ", b"\xe3\x80\x80/a\xc2\x85",
-                  "/\ud55c".encode(), b"~/a", b"/a b",
+                  "/\ud55c".encode(), b"~/.tabc/a", b"/a b",
                   os.fsencode(link) + b"/../x", b"link/../x"):
         found.append({"HOME": home, "TABC_HOME": value})
     for _ in range(count):

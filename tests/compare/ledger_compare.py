@@ -2,7 +2,8 @@
 """Compare what Python's sqlite3 and the tabc-probe binary (Rust) read from a ledger (G2, G6).
 
 1. Every sending case leaves a ledger; both must read the same content from it, and the
-   ledger file and its -wal must hold the same bytes afterwards.
+   ledger file and its -wal must hold the same bytes afterwards. The one exception: a -wal that
+   was not there may be there empty, as SQLite makes it when it opens a ledger read-only.
 2. A ledger whose server is running, with rows that are only in the -wal.
 3. Copies with other values, column order or shape: read the same, or refused by name.
 4. Ledgers that cannot be read: each must give its own exit code.
@@ -247,11 +248,20 @@ def file_hashes(db):
     return found
 
 
+EMPTY = hashlib.sha256(b"").hexdigest()
+
+
+def unchanged(before, after):
+    """True when the ledger and its -wal hold the same bytes, or a -wal that was not there is empty."""
+    (db_before, wal_before), (db_after, wal_after) = before, after
+    return db_before == db_after and (wal_before == wal_after or (wal_before is None and wal_after == EMPTY))
+
+
 def reading_problem(db):
     """Why the two readings of a ledger that nobody writes differ, or "" when they agree."""
     before = file_hashes(db)
     code, out, err = probe(db)
-    if file_hashes(db) != before:
+    if not unchanged(before, file_hashes(db)):
         return "the probe changed the ledger or its -wal"
     if code != 0:
         return f"probe exit {code}: {err.strip()}"
@@ -288,6 +298,20 @@ def copy_ledger(db, directory, change=None):
                 change(con)
                 con.commit()
     return target
+
+
+def side_files(db, kept):
+    """`db` with an empty -wal and -shm, as macOS leaves them when the last connection closes, or
+    with none, as Linux leaves it."""
+    wal = db + "-wal"
+    if os.path.exists(wal) and os.path.getsize(wal):
+        raise harness.Unmeasured(f"rows are waiting in {wal}")
+    for side in (wal, db + "-shm"):
+        if kept:
+            open(side, "ab").close()
+        elif os.path.exists(side):
+            os.remove(side)
+    return db
 
 
 def running_server(prepared, work, build):
@@ -340,7 +364,9 @@ def copies(db, work):
         ("columns in another order", order),
         ("foreign keys in another order", keys),
     ):
-        found.append((name, reading_problem(changed(name, change))))
+        for shape, kept in (("empty side files", True), ("no side files", False)):
+            copy = side_files(changed(f"{name}, {shape}", change), kept)
+            found.append((f"{name}, {shape}", reading_problem(copy)))
     for name, sql, words in OTHER_SHAPES:
         code, _, err = probe(changed(name, lambda con, sql=sql: con.executescript(sql)))
         ok = code == PROBE_REFUSED and words in err
