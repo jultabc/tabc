@@ -1,11 +1,11 @@
 //! Opening a ledger read-only and reading its tables in one snapshot.
 
-use super::ledger_error;
 use super::shape::{self, Shape, TableKind};
+use super::{clauses, ledger_error, old_traces};
 use crate::consts::LEDGER_BUSY_TIMEOUT;
 use crate::error::CoreError;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags, Transaction};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
 use std::path::Path;
 
 /// One stored value.
@@ -55,6 +55,28 @@ impl Ledger {
             .map_err(ledger_error)?;
         Ok(Snapshot { tx })
     }
+
+    /// Takes a node id; returns its registered public key. The outer `None` is a node that is
+    /// not registered, the inner one a node without a key.
+    pub fn node_key(&self, node: &str) -> Result<Option<Option<String>>, CoreError> {
+        self.con
+            .query_row(
+                "SELECT node_pubkey FROM nodes WHERE node_id = ?1",
+                [node],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(ledger_error)
+    }
+
+    /// Reads from the messages table; an error when it cannot be read.
+    pub fn answers(&self) -> Result<(), CoreError> {
+        self.con
+            .query_row("SELECT 1 FROM messages LIMIT 1", [], |_| Ok(()))
+            .optional()
+            .map_err(ledger_error)?;
+        Ok(())
+    }
 }
 
 impl Snapshot<'_> {
@@ -73,9 +95,22 @@ impl Snapshot<'_> {
     /// The shape of the file, or `LedgerShape` when it is not the shape this crate knows.
     pub fn checked_shape(&self) -> Result<Shape, CoreError> {
         let seen = self.shape()?;
-        let problems = shape::differences(&seen, &shape::known().map_err(ledger_error)?);
+        let known = shape::known().map_err(ledger_error)?;
+        let accepted = old_traces::without(&seen, &known).map_err(ledger_error)?;
+        let problems = shape::differences(&accepted, &known);
         if problems.is_empty() {
             Ok(seen)
+        } else {
+            Err(CoreError::LedgerShape(problems))
+        }
+    }
+
+    /// Checks what a program that writes this ledger relies on besides its shape: clauses that
+    /// are only in the text its tables were made with.
+    pub fn check_clauses(&self) -> Result<(), CoreError> {
+        let problems = clauses::problems(&self.tx).map_err(ledger_error)?;
+        if problems.is_empty() {
+            Ok(())
         } else {
             Err(CoreError::LedgerShape(problems))
         }

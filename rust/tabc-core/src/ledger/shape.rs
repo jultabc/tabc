@@ -5,7 +5,7 @@ use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 
-const KNOWN: &str = include_str!("shape.sql");
+pub(super) const KNOWN: &str = include_str!("shape.sql");
 
 /// Tables by name, and the names of every trigger and view.
 #[derive(Debug, Clone, PartialEq, Eq)]

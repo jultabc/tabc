@@ -1,0 +1,61 @@
+//! What each method and path does.
+
+use crate::answer::Answer;
+use crate::gate;
+use crate::log;
+use crate::request::Request;
+use serde_json::json;
+use std::path::PathBuf;
+use tabc_core::ledger::Ledger;
+
+/// What every request of this server shares. `loopback` says whether the server's own address
+/// is reachable from this machine only.
+pub struct Server {
+    pub ledger: PathBuf,
+    pub loopback: bool,
+}
+
+/// Takes the server, a request and the node it acts as.
+type Handler = fn(&Server, &Request, &str) -> Result<Answer, Answer>;
+
+/// The paths that need a signature.
+const SIGNED: &[(&str, &str, Handler)] = &[];
+
+const HEALTH: (&str, &str) = ("GET", "/health");
+
+/// Takes a request; returns its answer. An unknown GET is 404 without a signature, an unknown
+/// POST only after one.
+pub fn answer(server: &Server, request: &Request) -> Answer {
+    let asked = (request.method.as_str(), request.path());
+    if asked == HEALTH && server.loopback {
+        return health(server);
+    }
+    let handler = SIGNED
+        .iter()
+        .find(|(method, path, _)| (*method, *path) == asked)
+        .map(|(_, _, handler)| handler);
+    if handler.is_none() && request.method == "GET" {
+        return Answer::not_found();
+    }
+    let done = Ledger::open(&server.ledger)
+        .map_err(Answer::from)
+        .and_then(|ledger| gate::acting_node(request, &ledger))
+        .and_then(|node| match handler {
+            Some(handler) => handler(server, request, &node),
+            None => Err(Answer::not_found()),
+        });
+    done.unwrap_or_else(|refused| refused)
+}
+
+fn health(server: &Server) -> Answer {
+    match Ledger::open(&server.ledger).and_then(|ledger| ledger.answers()) {
+        Ok(()) => Answer::new(
+            200,
+            json!({"ok": true, "db": "ok", "version": env!("CARGO_PKG_VERSION")}),
+        ),
+        Err(e) => {
+            log::line(format_args!("ledger: {e}"));
+            Answer::new(503, json!({"ok": false, "db": "error"}))
+        }
+    }
+}

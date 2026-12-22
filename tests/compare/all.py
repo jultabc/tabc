@@ -3,7 +3,7 @@
 
 A comparison holds (its exit code 0) or finds a difference (1) only when the last line of its
 standard output starts with RESULT; anything else, the time limit included, is not measured.
-Those that use tabc-probe run the one cargo says it has just built, wherever it put it.
+Those that use a Rust program run the one cargo says it has just built, wherever it put it.
 Each runs in a session of its own, and whatever it started is ended with it.
 
 Exit codes: 0 all hold, 1 one of them found a difference, 2 none did but one was not measured
@@ -26,9 +26,10 @@ import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MANIFEST = os.path.join(os.path.dirname(os.path.dirname(HERE)), "rust", "Cargo.toml")
-PROGRAM = "tabc-probe"
-PROBE_VARIABLE = "COMPARE_PROBE"  # tells the comparisons where PROGRAM is
-BUILD = ("cargo", "build", "--locked", "-p", PROGRAM, "--manifest-path", MANIFEST)
+# The programs the comparisons call, and the variable that tells them where each one is.
+PROGRAMS = {"tabc-probe": "COMPARE_PROBE", "tabd": "COMPARE_TABD"}
+BUILD = ("cargo", "build", "--locked", "--manifest-path", MANIFEST)
+BUILD += tuple(word for name in PROGRAMS for word in ("-p", name))
 BUILD += ("--message-format", "json-render-diagnostics")
 BUILD_LIMIT_SEC = 900
 
@@ -38,6 +39,7 @@ COMPARISONS = {
     "sign_compare.py": 300,
     "ledger_compare.py": 300,
     "config_compare.py": 300,
+    "serve_compare.py": 600,
 }
 PARTS = (
     "all.py",
@@ -45,6 +47,7 @@ PARTS = (
     "cases_send.py",
     "config_refusals.py",
     "harness.py",
+    "ledger_states.py",
     "python_side.py",
     "rust_probe.py",
 )
@@ -154,15 +157,15 @@ def lines(path):
         return fh.read().splitlines()
 
 
-def built_program(out):
-    """The path of PROGRAM in what cargo wrote (one JSON message a line), or None when it names
-    no such file or more than one."""
+def built_program(out, name):
+    """The path of this program in what cargo wrote (one JSON message a line), or None when it
+    names no such file or more than one."""
     try:
         messages = [json.loads(line) for line in out]
         found = {
             m["executable"]
             for m in messages
-            if m["reason"] == "compiler-artifact" and m["target"]["name"] == PROGRAM
+            if m["reason"] == "compiler-artifact" and m["target"]["name"] == name
         }
     except (ValueError, KeyError, TypeError):
         return None
@@ -195,18 +198,18 @@ def compare_all(directory, comparisons, parts, build, stop):
             print("\n".join(err[-LINES_SHOWN:]))
             print(f"build: {why if code is None else f'exit {code}'}")
             return UNMEASURED
-        program = built_program(out)
-        if program is None:
-            print(f"build: cargo did not say where {PROGRAM} is")
-            return UNMEASURED
-        print(f"built {program}", flush=True)
+        programs = {}
+        for name, variable in PROGRAMS.items():
+            programs[variable] = built_program(out, name)
+            if programs[variable] is None:
+                print(f"build: cargo did not say where {name} is")
+                return UNMEASURED
+            print(f"built {programs[variable]}", flush=True)
         found = []
         for name, limit in comparisons.items():
             started = time.monotonic()
             command = (sys.executable, os.path.join(directory, name))
-            code, why, out, err = run(
-                command, limit, os.path.join(work, name), stop, {PROBE_VARIABLE: program}
-            )
+            code, why, out, err = run(command, limit, os.path.join(work, name), stop, programs)
             what, about = verdict(code, why, out)
             if what != HOLDS:
                 print("\n".join(f"  {line}" for line in out[-LINES_SHOWN:] + err[-LINES_SHOWN:]))

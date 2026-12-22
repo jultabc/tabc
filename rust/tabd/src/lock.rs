@@ -1,0 +1,67 @@
+//! Holding a ledger so that one tabd at a time serves it.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+const SUFFIX: &str = ".tabd-lock";
+const MODE: u32 = 0o600;
+
+/// The held ledger. The lock ends when this value is dropped or the process ends.
+#[derive(Debug)]
+pub struct Held {
+    pub ledger: PathBuf,
+    _lock: File,
+}
+
+#[derive(Debug)]
+pub enum NotHeld {
+    /// Another tabd holds this ledger.
+    Taken(PathBuf),
+    /// The ledger file has more than one name, so its lock could be passed by.
+    ManyNames(PathBuf),
+    Failed(PathBuf, io::Error),
+}
+
+/// Takes the path of a ledger; follows links to the file itself and locks the file beside it.
+/// The ledger is not opened and may be missing; its directory may not.
+pub fn hold(path: &Path) -> Result<Held, NotHeld> {
+    let failed = |e| NotHeld::Failed(path.to_path_buf(), e);
+    let ledger = real_path(path).map_err(failed)?;
+    match fs::metadata(&ledger) {
+        Ok(file) if file.nlink() > 1 => return Err(NotHeld::ManyNames(ledger)),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(failed(e)),
+        _ => {}
+    }
+    let mut name = ledger.clone().into_os_string();
+    name.push(SUFFIX);
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(MODE)
+        .open(&name)
+        .map_err(failed)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Held {
+            ledger,
+            _lock: lock,
+        }),
+        Err(TryLockError::WouldBlock) => Err(NotHeld::Taken(ledger)),
+        Err(TryLockError::Error(e)) => Err(failed(e)),
+    }
+}
+
+/// The path without links in it. Of a file that is missing, its directory is followed; a link
+/// that leads nowhere is an error.
+fn real_path(path: &Path) -> io::Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => {
+            let name = path.file_name().ok_or(e)?;
+            let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+            Ok(fs::canonicalize(dir.unwrap_or(Path::new(".")))?.join(name))
+        }
+        found => found,
+    }
+}

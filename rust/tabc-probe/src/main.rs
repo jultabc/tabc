@@ -9,12 +9,11 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
+use tabc_core::consts::{EXIT_REFUSED, EXIT_TRY_AGAIN};
 use tabc_core::error::CoreError;
 use tabc_core::{canonical, key, sign, verify};
 
-const EXIT_REFUSED: u8 = 2;
 const EXIT_USAGE: u8 = 64;
-const EXIT_TRY_AGAIN: u8 = 75;
 const FLAG_NO_BODY: &str = "--no-body";
 
 type Opts = HashMap<String, OsString>;

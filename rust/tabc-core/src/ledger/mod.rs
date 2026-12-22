@@ -1,8 +1,12 @@
-//! Read-only access to a ledger file (`tabus.db`).
+//! Access to a ledger file (`tabus.db`): reading it, making a new one, and judging its shape.
 
+mod clauses;
+mod create;
+mod old_traces;
 mod read;
 pub mod shape;
 
+pub use create::create;
 pub use read::{Ledger, Rows, Snapshot, Value};
 
 use crate::error::CoreError;
