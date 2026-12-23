@@ -23,6 +23,9 @@ impl Doorbell {
         if let Some(switch) = environment::doorbell_must_fail() {
             return Err(format!("forced failure ({switch})"));
         }
+        if self.spool.as_os_str().is_empty() {
+            return Err("the doorbell directory has no name".to_string());
+        }
         let counts = Ledger::open(ledger)
             .and_then(|ledger| ledger.snapshot()?.unread_counts())
             .map_err(|e| e.to_string())?;

@@ -1,6 +1,20 @@
 //! Reading the query of a request target, in the two ways the paths read it.
 
+use crate::answer::Answer;
 use std::collections::HashMap;
+
+/// Takes the value of a `node` parameter and the node that signed; returns the refusal when the
+/// parameter is missing or names another node.
+pub fn own_node(asked: Option<&str>, signer: &str, other: &str) -> Result<(), Answer> {
+    let asked = asked.unwrap_or_default();
+    if asked.is_empty() {
+        Err(Answer::sentence(400, "node is required"))
+    } else if asked != signer {
+        Err(Answer::sentence(403, other))
+    } else {
+        Ok(())
+    }
+}
 
 /// Takes a query; returns its parameters as they are written: split at `&`, only the pieces with
 /// an `=`, nothing decoded. A name that comes twice keeps its last value.

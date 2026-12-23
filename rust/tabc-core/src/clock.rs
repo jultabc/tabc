@@ -5,6 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
+/// The years a stored time can have.
+const YEARS: std::ops::RangeInclusive<i64> = 1..=9999;
+
 /// Takes a time; returns it in whole seconds since 1970, negative before that.
 pub fn seconds(at: SystemTime) -> i64 {
     match at.duration_since(UNIX_EPOCH) {
@@ -13,9 +16,35 @@ pub fn seconds(at: SystemTime) -> i64 {
     }
 }
 
+/// The time now in whole seconds since 1970.
+pub fn now() -> i64 {
+    seconds(SystemTime::now())
+}
+
+/// Takes seconds since 1970; returns how many seconds that moment is from now, negative when it
+/// has passed.
+pub fn seconds_until(moment: i64) -> f64 {
+    let since = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_secs_f64(),
+        Err(before) => -before.duration().as_secs_f64(),
+    };
+    moment as f64 - since
+}
+
+/// The time so many seconds from now, or `None` past the last year that is written.
+pub fn iso_after(seconds: i64) -> Option<String> {
+    let moment = now().checked_add(seconds)?;
+    is_writable(moment).then(|| iso_utc(moment))
+}
+
+/// Whether the year of a moment is one that is written with four digits.
+pub fn is_writable(moment: i64) -> bool {
+    YEARS.contains(&date_of(moment.div_euclid(SECONDS_PER_DAY)).0)
+}
+
 /// The time now: `YYYY-MM-DDTHH:MM:SS+00:00` in UTC.
 pub fn now_iso() -> String {
-    iso_utc(seconds(SystemTime::now()))
+    iso_utc(now())
 }
 
 /// Takes seconds since 1970; returns that time as `YYYY-MM-DDTHH:MM:SS+00:00` in UTC.

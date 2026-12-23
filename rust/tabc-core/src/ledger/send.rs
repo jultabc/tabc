@@ -291,11 +291,12 @@ fn is_same(
     Ok(same && before == now)
 }
 
-/// Unread deliveries of a sender's messages, by recipient.
+/// Unread deliveries of a sender's messages by recipient, the most first.
 fn pending(con: &Connection, sender: &str) -> Result<Map<String, Value>, Stopped> {
     let sql = format!(
         "SELECT d.recipient_id, COUNT(*) FROM deliveries d JOIN messages m ON m.id = d.message_id \
-          WHERE m.sender_id = ?1 AND d.state IN ({}) GROUP BY d.recipient_id",
+          WHERE m.sender_id = ?1 AND d.state IN ({}) GROUP BY d.recipient_id \
+          ORDER BY COUNT(*) DESC, d.recipient_id",
         crate::states::sql_list(crate::states::UNREAD)
     );
     let counts = con

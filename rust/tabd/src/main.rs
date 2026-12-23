@@ -16,6 +16,7 @@ mod options;
 mod presence;
 mod query;
 mod reads;
+mod receive;
 mod request;
 mod ring;
 mod routes;

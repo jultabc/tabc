@@ -24,3 +24,7 @@ pub const READ_BYTES: usize = 64 * 1024;
 
 /// How far the time of a signature may be from this machine's clock, in seconds.
 pub const SIGNATURE_WINDOW_SEC: u64 = 300;
+
+/// Longest a request for mail waits for a letter, and how often it looks.
+pub const PULL_HOLD: Duration = Duration::from_secs(25);
+pub const PULL_TICK: Duration = Duration::from_millis(500);

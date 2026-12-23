@@ -18,23 +18,11 @@ const SENT_DEFAULT: i64 = 20;
 /// Longest a `limit` of `/thread` may be written, in digits.
 const LIMIT_DIGITS_MAX: usize = 6;
 
-/// Takes the value of a `node` parameter and the node that signed; returns the refusal when the
-/// parameter is missing or names another node.
-fn own_node(asked: &str, signer: &str, other: &str) -> Result<(), Answer> {
-    if asked.is_empty() {
-        Err(Answer::sentence(400, "node is required"))
-    } else if asked != signer {
-        Err(Answer::sentence(403, other))
-    } else {
-        Ok(())
-    }
-}
-
 /// `GET /status`: the unread counts of the signing node, its doorbell line and the time.
 pub fn status(server: &Server, request: &Request, node: &str) -> Result<Answer, Answer> {
     let query = query::plain(request.query());
-    own_node(
-        query.get("node").copied().unwrap_or_default(),
+    query::own_node(
+        query.get("node").copied(),
         node,
         "a node may read only its own mailbox",
     )?;
@@ -50,8 +38,8 @@ pub fn status(server: &Server, request: &Request, node: &str) -> Result<Answer, 
 /// `GET /sent`: the messages the signing node sent, newest first.
 pub fn sent(server: &Server, request: &Request, node: &str) -> Result<Answer, Answer> {
     let query = query::plain(request.query());
-    own_node(
-        query.get("node").copied().unwrap_or_default(),
+    query::own_node(
+        query.get("node").copied(),
         node,
         "a node may read only its own sent history",
     )?;
@@ -79,11 +67,7 @@ pub fn thread(server: &Server, request: &Request, node: &str) -> Result<Answer, 
         return Err(Answer::sentence(400, "each parameter once"));
     }
     let first = |name: &str| params.get(name).map(|values| values[0].as_str());
-    own_node(
-        first("node").unwrap_or_default(),
-        node,
-        "a node may read only its own threads",
-    )?;
+    query::own_node(first("node"), node, "a node may read only its own threads")?;
     let target = first("id").unwrap_or_default();
     let ledger = Ledger::open(&server.ledger)?;
     let rows = match ledger.snapshot()?.thread_view(node, target) {

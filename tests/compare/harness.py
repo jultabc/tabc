@@ -175,8 +175,8 @@ class World:
             PYTHONPATH=os.pathsep.join(p for p in (CLOCK_SHIM, build.pythonpath) if p),
             TZ="UTC",
             LC_ALL="en_US.UTF-8",
-            **extra,
         )
+        env.update(extra)
         return env
 
     @contextlib.contextmanager

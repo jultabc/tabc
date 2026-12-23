@@ -139,7 +139,7 @@ def cases(topic):
         "the same id, another body": (body(), body(body="other")), "the same id, another subject": (body(), body(subject="other")),
         "the same id, another priority": (body(), body(priority="now")), "the same id, another thread": (body(), body(thread_id="t")),
         "the same id, another expiry": (body(), body(expires_at="2030-01-01T00:00:00Z")), "the same id, another recipient": (body(), body(to=["d"])),
-        "the same id, a reply": (body(), body(reply_to="0000000c")), "the same id, other order": (body(to=["b", "d"]), body(to=["d", "b"])),
+        "the same id, a reply": (body(), body(reply_to="0000000c")), "the same id, now a reply": (body(thread_id="thread of 12"), body(reply_to="0000000c")), "the same id, other order": (body(to=["b", "d"]), body(to=["d", "b"])),
         "the same id, then to the same twice": (body(), body(to=["b", "b"])), "the same id, then a tac": (body(), body(tac=topic)),
         "the same id, then everyone": (body(to=["b", "c", "d"], tac=None), body(broadcast=True)),
         "the same id, then blocked": (body(**{"from": "d"}, to=["a"]), body(**{"from": "d"}, to=["b"])),
@@ -266,6 +266,7 @@ def equal_cases(python, rust, topic):
     for name in ("a letter", "a tac", "everyone", "a reply", "the same twice", "from d to b, who waits"):
         found.append((f"{name}, the parts of older versions", differing(*(b.observe(all_cases[name], old_traces=True) for b in (python, rust)))))
     switch = {"TABC_DOORBELL_FAIL": "1"}
+    found.append(("the doorbell has no directory", unnamed_spool(python, rust)))
     found.append(("the doorbell fails", differing(*(b.observe(all_cases["a letter"], env=switch) for b in (python, rust)))))
     for name, (text, code, status) in intended(topic).items():
         was, now = python.observe((text,)), rust.observe((text,))
@@ -286,6 +287,14 @@ def refusal_problem(python, rust, code, status):
     return "" if python["answers"] != rust["answers"] else "Python gives the same answer: not a difference"
 
 
+def unnamed_spool(python, rust):
+    """Why a doorbell directory without a name is not a failed doorbell to both, or ""."""
+    seen = [sender.observe((body(),), env={"TABC_DOORBELL_SPOOL": ""})["answers"][0] for sender in (python, rust)]
+    for _, answer in seen:
+        answer["info"]["doorbell_err"] = bool(answer["info"]["doorbell_err"])
+    return "" if seen[0] == seen[1] and seen[0][1]["info"]["doorbell_ok"] is False else f"python {seen[0]}, rust {seen[1]}"
+
+
 def unwritable_spool(python, rust):
     """Why a doorbell that cannot be written changes more than the answer's doorbell fields, or ""."""
     seen = []
@@ -299,17 +308,19 @@ def unwritable_spool(python, rust):
     return "" if seen[0] == seen[1] and seen[0][2] is False else f"python {seen[0]}, rust {seen[1]}"
 
 
-def one_named_all(python, rust, given, more):
-    """Why a letter whose only recipient is a node with the name "all" goes to another node from
-    Rust, or goes to it alone from Python, or ""."""
+def one_named_all(python, rust, given, more, spread):
+    """Why a letter whose only recipient is a node with the name "all" does not go to it alone from
+    Rust, or from Python not to `spread` (nobody: refused), or ""."""
     seen = []
     for sender in (python, rust):
         observed = sender.observe((given,), more=NAMED_ALL + more)
-        (_, preview), (status, _) = observed["check"], observed["answers"][0]
+        (checked, preview), (status, _) = observed["check"], observed["answers"][0]
         to = sorted(d["recipient_id"] for d in observed["rows"]["deliveries"] if d["message_id"] == MID)
         rung = [line["recipient"] for line in observed["rings"]]
-        seen.append((status, preview.get("recipients"), to, rung))
-    good = seen[1] == (200, ["all"], ["all"], ["all"]) and seen[0] != seen[1]
+        seen.append((checked, preview["would_send"], preview.get("recipients"), status, to, rung, observed["clean"]))
+    alone = (200, True, ["all"], 200, ["all"], ["all"], True)
+    wide = (200, True, spread, 200, spread, [",".join(spread)], True) if spread else (200, False, None, 400, [], [], True)
+    good = seen == [wide, alone]
     return "" if good else f"python {seen[0]}, rust {seen[1]}"
 
 
@@ -402,12 +413,12 @@ def main():
         python, rust = Senders(prepared, work, python_build, False), Senders(prepared, work, rust_build, True)
         found = equal_cases(python, rust, topic)
         found.append(("a doorbell that cannot be written", unwritable_spool(python, rust)))
-        for name, given, more in (
-            ("a tac with the node all", body(tac=PAIR, to=...), ""),
-            ("a tac with the node all, no program node", body(tac=PAIR, to=...), NO_PROGRAM),
-            ("everyone is the node all", body(broadcast=True), OTHERS_GONE),
+        for name, given, more, spread in (
+            ("a tac with the node all", body(tac=PAIR, to=...), "", []),
+            ("a tac with the node all, no program node", body(tac=PAIR, to=...), NO_PROGRAM, ["all", "b", "c", "d"]),
+            ("everyone is the node all", body(broadcast=True), OTHERS_GONE, []),
         ):
-            found.append((name, one_named_all(python, rust, given, more)))
+            found.append((name, one_named_all(python, rust, given, more, spread)))
         found.append(("a request without an id, sent again", sent_again(python, rust)))
         found.append(("one id at the same time", at_once(rust, "one id", [body()] * AT_ONCE, 1)))
         found.append(("one signature at the same time", at_once(rust, "one signature", [body(message_id=...)] * AT_ONCE, 1)))

@@ -5,13 +5,16 @@ use crate::clock;
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
 
-/// The years a stored time can have.
-const YEARS: std::ops::RangeInclusive<i64> = 1..=9999;
+/// Takes a time as `moment` reads it; returns it in UTC without its fraction, as the ledger writes
+/// times. `None` for any other text.
+pub fn in_utc(text: &str) -> Option<String> {
+    moment(text).map(clock::iso_utc)
+}
 
 /// Takes `YYYY-MM-DD`, `T` or a blank, `HH:MM` or `HH:MM:SS` with or without a fraction, and `Z`
-/// or `+HH:MM` or `-HH:MM`; returns that moment in UTC without its fraction, as the ledger
-/// writes times. `None` for any other text.
-pub fn in_utc(text: &str) -> Option<String> {
+/// or `+HH:MM` or `-HH:MM`; returns that moment in whole seconds since 1970. `None` for any
+/// other text, and for a year outside 1 to 9999.
+pub fn moment(text: &str) -> Option<i64> {
     let mut rest = text.as_bytes();
     let year = digits(&mut rest, 4)?;
     let month = after(&mut rest, b"-", 2)?;
@@ -40,8 +43,7 @@ pub fn in_utc(text: &str) -> Option<String> {
     let days = clock::days_of(year, month, day)?;
     (hour < 24 && minute < 60 && second < 60).then_some(())?;
     let moment = days * 24 * HOUR + hour * HOUR + minute * MINUTE + second - offset;
-    let (year, _, _) = clock::date_of(moment.div_euclid(24 * HOUR));
-    YEARS.contains(&year).then(|| clock::iso_utc(moment))
+    clock::is_writable(moment).then_some(moment)
 }
 
 /// Takes the next byte, which must be one of `marks`, and the number of `size` digits after it.

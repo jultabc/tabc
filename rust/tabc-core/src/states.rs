@@ -8,10 +8,29 @@ pub const UNOPENED: &[&str] = &[ACCEPTED, CLAIMED];
 
 /// The state of a new delivery, and of one that was handed out and not yet opened.
 pub const ACCEPTED: &str = "ACCEPTED";
-const CLAIMED: &str = "CLAIMED";
+pub const CLAIMED: &str = "CLAIMED";
 
 /// The state of a delivery that was opened and not yet marked read.
 pub const INJECTED: &str = "INJECTED";
+
+/// The states of a message that was dealt with: marked read, and then done.
+const READ: &str = "READ";
+const PROCESSED: &str = "PROCESSED";
+pub const SETTLED: &[&str] = &[READ, PROCESSED];
+
+/// The state of a delivery that is not handed out: too many tries, or a message with a fault.
+pub const DEAD: &str = "DEAD";
+pub const QUARANTINED: &str = "QUARANTINED";
+
+/// What an answer calls a settled message whose body was changed. No delivery is stored with it.
+pub const TAMPERED: &str = "TAMPERED";
+
+/// The states a node may set: each, the one state it follows, and the column of its time.
+pub const TRANSITIONS: &[(&str, &str, &str)] = &[
+    (INJECTED, CLAIMED, "injected_at"),
+    (READ, INJECTED, "read_at"),
+    (PROCESSED, READ, "processed_at"),
+];
 
 /// Takes states; returns them as the body of an SQL list: `'ACCEPTED','CLAIMED'`.
 pub fn sql_list(states: &[&str]) -> String {

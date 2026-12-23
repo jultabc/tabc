@@ -5,6 +5,7 @@ use crate::doorbell::Doorbell;
 use crate::gate;
 use crate::log;
 use crate::reads;
+use crate::receive;
 use crate::request::Request;
 use crate::send;
 use serde_json::json;
@@ -28,6 +29,12 @@ const SIGNED: &[(&str, &str, Handler)] = &[
     ("GET", "/sent", reads::sent),
     ("GET", "/thread", reads::thread),
     ("GET", "/who", reads::who),
+    ("GET", "/pull", receive::pull),
+    ("GET", "/mailbox", receive::mailbox),
+    ("POST", "/reopen", receive::reopen),
+    ("POST", "/ack", receive::ack),
+    ("POST", "/beat", receive::beat),
+    ("POST", "/snooze", receive::snooze),
     ("POST", "/send", send::send),
     ("POST", "/send_check", send::send_check),
 ];

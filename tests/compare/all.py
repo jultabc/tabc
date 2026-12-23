@@ -42,6 +42,7 @@ COMPARISONS = {
     "serve_compare.py": 600,
     "reads_compare.py": 600,
     "send_compare.py": 600,
+    "receive_compare.py": 600,
 }
 PARTS = (
     "all.py",
