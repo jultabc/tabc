@@ -22,6 +22,7 @@ mod ring;
 mod routes;
 mod send;
 mod serve;
+mod tacs;
 mod wake;
 
 use doorbell::Doorbell;
@@ -93,7 +94,15 @@ fn run(options: &Options) -> Result<(), NotStarted> {
     let snapshot = opened.snapshot()?;
     snapshot.checked_shape()?;
     snapshot.check_clauses()?;
+    let unfound = snapshot.tac_key_mismatches()?;
     drop(snapshot);
+    if !unfound.is_empty() {
+        log::line(format_args!(
+            "{} tac(s) have a stored key that is not the one of their name; \
+             tabc tac check lists them",
+            unfound.len()
+        ));
+    }
     let wake = Arc::new(Wake::new(&paths.dir, address.port(), &held.ledger).map_err(failed)?);
     wake.start().map_err(failed)?;
     log::line(format_args!(

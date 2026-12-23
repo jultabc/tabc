@@ -1,4 +1,4 @@
-//! Whether a node may send to a tac, and who its members are.
+//! What a tac id is, who the members of a tac are, and whether a node may send to it.
 
 use super::nodes::REMOVED;
 use crate::letter::tac_id_invalid;
@@ -13,8 +13,14 @@ pub const NOT_MEMBER: &str = "TAC_NOT_MEMBER";
 /// Lengths of the groups of a UUID.
 const UUID_GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
 
+/// The SQL condition that holds for a row of `tac_members` whose node is registered and not
+/// removed. Only such a node is a member.
+pub(super) fn active_member() -> String {
+    format!("(member_node_id IN (SELECT node_id FROM nodes) AND member_node_id NOT IN {REMOVED})")
+}
+
 /// Whether `text` is a UUID in lowercase with hyphens.
-fn is_uuid(text: &str) -> bool {
+pub(super) fn is_uuid(text: &str) -> bool {
     let groups: Vec<&str> = text.split('-').collect();
     groups.iter().map(|g| g.len()).eq(UUID_GROUPS)
         && groups
@@ -26,33 +32,13 @@ fn is_uuid(text: &str) -> bool {
 /// Refuses a tac that is not written as an id, that does not exist, that `sender` is no member
 /// of, or that is closed.
 pub(super) fn check(con: &Connection, sender: &str, tac: &str) -> Result<(), Stopped> {
-    if is_blank(tac) {
-        return Err(tac_id_invalid().into());
-    }
-    let closed_at: Option<Option<String>> = con
-        .query_row("SELECT closed_at FROM tacs WHERE tac_id = ?1", [tac], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    let Some(closed_at) = closed_at else {
-        return Err(if is_uuid(tac) {
-            missing(tac)
-        } else {
-            tac_id_invalid()
-        }
-        .into());
+    let Some(state) = state(con, tac)? else {
+        return Err(missing(tac).into());
     };
-    let member = con
-        .query_row(
-            "SELECT 1 FROM tac_members WHERE tac_id = ?1 AND member_node_id = ?2",
-            [tac, sender],
-            |_| Ok(()),
-        )
-        .optional()?;
-    if member.is_none() {
+    if !is_member(con, tac, sender)? {
         return Err(not_member(tac).into());
     }
-    match closed_at.filter(|at| !at.is_empty()) {
+    match state.closed_at.filter(|at| !at.is_empty()) {
         Some(at) => Err(Stopped::Sentence(format!(
             "tac '{tac}' was closed ({at}) and accepts no sends. Open a new tac and link it."
         ))),
@@ -60,11 +46,57 @@ pub(super) fn check(con: &Connection, sender: &str, tac: &str) -> Result<(), Sto
     }
 }
 
-/// The members of a tac that are not removed, ordered by name.
+/// The name of a tac, and when and how it was closed.
+pub(super) struct State {
+    pub name: Option<String>,
+    pub closed_at: Option<String>,
+    pub close_summary: Option<String>,
+}
+
+/// Takes the text a tac is named by; returns its state, or `None` for an id no tac has. Refuses
+/// text that is no id.
+pub(super) fn state(con: &Connection, tac: &str) -> Result<Option<State>, Stopped> {
+    if is_blank(tac) {
+        return Err(tac_id_invalid().into());
+    }
+    let found = con
+        .query_row(
+            "SELECT name, closed_at, close_summary FROM tacs WHERE tac_id = ?1",
+            [tac],
+            |r| {
+                Ok(State {
+                    name: r.get(0)?,
+                    closed_at: r.get(1)?,
+                    close_summary: r.get(2)?,
+                })
+            },
+        )
+        .optional()?;
+    if found.is_none() && !is_uuid(tac) {
+        return Err(tac_id_invalid().into());
+    }
+    Ok(found)
+}
+
+/// Whether `node` is a member of the tac with the id `tac`.
+pub(super) fn is_member(con: &Connection, tac: &str, node: &str) -> rusqlite::Result<bool> {
+    con.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM tac_members \
+              WHERE tac_id = ?1 AND member_node_id = ?2 AND {})",
+            active_member()
+        ),
+        [tac, node],
+        |r| r.get(0),
+    )
+}
+
+/// The members of a tac, only registered nodes that are not removed, ordered by name.
 pub(super) fn members(con: &Connection, tac: &str) -> rusqlite::Result<Vec<String>> {
     con.prepare(&format!(
         "SELECT member_node_id FROM tac_members WHERE tac_id = ?1 \
-          AND member_node_id NOT IN {REMOVED} ORDER BY member_node_id"
+          AND {} ORDER BY member_node_id",
+        active_member()
     ))?
     .query_map([tac], |r| r.get(0))?
     .collect()

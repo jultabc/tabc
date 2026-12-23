@@ -115,8 +115,8 @@ CASES = {
     "the directory of the port is a link": (port_as_link, ASK),
     "wake is open to others": (lambda w: as_directory(w, 0o777), ASK),
     "wake cannot be written": (lambda w: as_directory(w, 0o500), ASK),
-    **{f"from {ascii(name)[:24]}": (sender(name), ASK) for name in (
-        "new\nline", "tab\there", "right\u202eleft", "mark\u200e", "\u061c", "\u2066", "\x85", "\x7f", "line\u2028", "\ufeff", "한글 🐳", " ", "x" * 477, "x" * 478)},
+    **{f"from {ascii(name)[:24]}, {len(name)} long": (sender(name), ASK) for name in (
+        "new\nline", "tab\there", "right\u202eleft", "mark\u200e", "\u061c", "\u2066", "\x85", "\x7f", "line\u2028", "\ufeff", "한글 🐳", " ", "x" * 477, "x" * 478, "x" * 479)},
 }
 
 

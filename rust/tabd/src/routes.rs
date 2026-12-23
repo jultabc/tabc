@@ -8,6 +8,7 @@ use crate::reads;
 use crate::receive;
 use crate::request::Request;
 use crate::send;
+use crate::tacs;
 use crate::wake::Wake;
 use serde_json::json;
 use std::path::PathBuf;
@@ -34,6 +35,11 @@ const SIGNED: &[(&str, &str, Handler)] = &[
     ("GET", "/who", reads::who),
     ("GET", "/pull", receive::pull),
     ("GET", "/mailbox", receive::mailbox),
+    ("GET", "/tacs", tacs::list),
+    ("GET", "/tac_check", tacs::check),
+    ("GET", "/tac_lookup", tacs::lookup),
+    ("GET", "/tac_search", tacs::search),
+    ("GET", "/tac_messages", tacs::messages),
     ("POST", "/reopen", receive::reopen),
     ("POST", "/ack", receive::ack),
     ("POST", "/beat", receive::beat),

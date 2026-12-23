@@ -57,10 +57,8 @@ pub fn sent(server: &Server, request: &Request, node: &str) -> Result<Answer, An
         node,
         "a node may read only its own sent history",
     )?;
-    let limit = match query.get("limit") {
-        None => Some(SENT_DEFAULT),
-        Some(text) => query::whole_number(text).filter(|n| (1..=SENT_MOST).contains(n)),
-    };
+    let limit = query::limit(query.get("limit").copied(), SENT_DEFAULT)
+        .filter(|limit| (1..=SENT_MOST).contains(limit));
     let limit = limit.ok_or_else(|| {
         Answer::sentence(
             400,

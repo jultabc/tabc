@@ -37,12 +37,10 @@ fn own_mailbox(
 ) -> Result<i64, Answer> {
     let query = query::plain(request.query());
     query::own_node(query.get("node").copied(), node, other)?;
-    match query.get("limit") {
-        None => Some(default),
-        Some(text) => whole_number(text).filter(|limit| *limit >= 0),
-    }
-    .map(|limit| limit.min(most))
-    .ok_or_else(|| Answer::sentence(400, "limit must be an integer"))
+    query::limit(query.get("limit").copied(), default)
+        .filter(|limit| *limit >= 0)
+        .map(|limit| limit.min(most))
+        .ok_or_else(|| Answer::sentence(400, "limit must be an integer"))
 }
 
 /// Reads the fields of a request about the node that signed it; 403 when it names another.

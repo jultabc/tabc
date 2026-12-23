@@ -3,6 +3,7 @@
 //! Exit 0 = ok, 2 = refused or unreadable, 64 = bad usage, 75 = in use, try again.
 
 mod dump;
+mod names;
 mod settings;
 
 use std::collections::HashMap;
@@ -93,6 +94,10 @@ fn run(args: &[OsString]) -> Result<String, ExitCode> {
             Ok(ok.to_string())
         }
         "ledger-dump" => dump::ledger(need_path(&o, "--db")?).map_err(refused),
+        "name-keys" => names::keys(need_path(&o, "--names")?).map_err(|e| {
+            eprintln!("{e}");
+            ExitCode::from(EXIT_REFUSED)
+        }),
         "settings" => settings::read(need_path(&o, "--config")?).map_err(refused),
         "state-paths" => settings::state_paths().map_err(|e| {
             eprintln!("{e}");

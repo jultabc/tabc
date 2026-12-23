@@ -41,6 +41,7 @@ COMPARISONS = {
     "config_compare.py": 300,
     "serve_compare.py": 600,
     "reads_compare.py": 600,
+    "tacs_compare.py": 600,
     "send_compare.py": 600,
     "receive_compare.py": 600,
     "wake_compare.py": 600,

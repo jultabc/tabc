@@ -10,8 +10,11 @@ of one it has written to itself: going back to the Python server.
    to a search and to requests that go on writing, and the rows at the end must be the same, and
    SQLite must find both ledgers whole.
 
-Both servers read the machine's clock. A time after the start of a side is written as <start +
-minutes>, the process that opened a letter as <opener>, the mark of a server's start as <mark>.
+Both parts run on a ledger that is new and on one with the traces of older versions.
+
+Both servers read the machine's clock. A time while a side runs is written as <now>, one a known
+span later as <now + seconds>, the process that opened a letter as <opener>, the mark of a
+server's start as <mark>.
 
 Every ledger is made in a new temporary directory. Exit codes: 0 all hold, 1 one of them does
 not, 2 something could not be run.
@@ -35,7 +38,7 @@ import time
 
 import harness
 from cases_send import PREPARATION
-from reads_compare import STAMP, Side, ids_of, read_cases, summary
+from reads_compare import CLOCK_SLACK_SEC, STAMP, Side, ids_of, read_cases, summary
 from receive_compare import OPENED_AT, OPENER, mid
 from rust_probe import ROOT, program
 from serve_compare import exchange, request, signed
@@ -49,6 +52,16 @@ DIRECTLY = {
 }
 STEPS = ("INJECTED", "READ", "PROCESSED")  # what becomes of an opened letter, in turn
 STORED = range(1, 6)  # the letters the first requests store
+LEASE_SEC, SNOOZE_MIN = 120, 30
+SPANS = (0, LEASE_SEC, SNOOZE_MIN * 60)  # how much later than a request the times it writes are
+# {path: {status: how many}} the Python server answers in part 2 over the ledger it wrote.
+ANSWERS_AFTER = {
+    "/status": {200: 20, 400: 2, 401: 3, 403: 3}, "/status/": {404: 1}, "/statuses": {404: 1},
+    "/sent": {200: 26, 400: 18, 401: 2, 403: 2}, "/thread": {200: 55, 400: 22, 401: 2, 403: 2, 404: 37},
+    "/who": {200: 3, 401: 2}, "/mailbox": {200: 5}, "/tacs": {200: 1}, "/tac_check": {200: 1},
+    "/tac_search": {200: 2}, "/tac_lookup": {200: 2}, "/tac_messages": {200: 5, 403: 2}, "/pull": {200: 3}, "/reopen": {200: 4, 404: 1}, "/ack": {200: 12, 409: 3},
+    "/send": {200: 2, 400: 1}, "/snooze": {200: 1},
+}
 
 
 # A request of `node`, signed by `by` (the node itself, "" for no signature), `skew` seconds off.
@@ -80,6 +93,7 @@ def writes(ids):
         (letter("d", 4, "an answer", to=["c"], reply_to=ids["h0"]), 200),
         (letter("d", 5, "to all", broadcast=True), 200),
         (letter("d", 5, "to all", broadcast=True), 200),
+        (get("a", "/tac_messages", f"&tac={ids['topic']}&limit=1"), 200),
         (letter("a", 6, "has unread mail from b", to=["b"]), 400),
         (get("b", "/pull", "&limit=3"), 200),
         (get("c", "/pull", "&limit=50"), 200),
@@ -87,7 +101,7 @@ def writes(ids):
         *((post("c", "/ack", message_id=mid(4), state=state), 200) for state in STEPS),
         (get("c", "/mailbox"), 200),
         (post("d", "/beat"), 200),
-        (post("d", "/snooze", minutes=30), 200),
+        (post("d", "/snooze", minutes=SNOOZE_MIN), 200),
         (get("b", "/status", "&lean=1"), 200),
         (get("a", "/who"), 200),
     ]
@@ -99,9 +113,11 @@ def after_going_back(ids):
     for node in NODES:
         reads += [get(node, path) for path in ("/status", "/sent", "/mailbox")]
         reads += [get(node, "/thread", f"&id={mid(number)}") for number in STORED]
-    reads += [Ask("a", "GET", path) for path in ("/tacs", "/tac_check", "/tac_search?q=tac", "/tac_search?q=nothing")]
+    reads += [Ask("a", "GET", path) for path in ("/tacs", "/tac_check", "/tac_search?q=tac", "/tac_search?q=nothing", "/tac_lookup?name=topic", "/tac_lookup?name=o")]
+    reads += [Ask(node, "GET", f"/tac_messages?tac={ids['topic']}") for node in NODES]
     return [
         *reads,
+        *(get(node, "/tac_messages", f"&tac={ids['topic']}") for node in "ab"),
         *(get(node, "/pull", "&limit=50") for node in "abp"),  # those that have mail left
         *(post("b", "/reopen", message_id=mid(number)) for number in STORED),
         *(post("b", "/ack", message_id=mid(number), state=state) for number in STORED for state in STEPS),
@@ -116,21 +132,27 @@ def after_going_back(ids):
 class Written:
     """One copy of the ledger, first served by `build`, then by the Python server."""
 
-    def __init__(self, prepared, directory, build):
-        self.side = Side(prepared, directory, build, True)
+    def __init__(self, prepared, directory, build, old_traces):
+        self.side = Side(prepared, directory, build, True, old_traces)
         self.side.world.running = True
         self.side.world.epoch = int(time.time())
         with contextlib.closing(sqlite3.connect(self.side.world.db)) as con:
             con.create_function("sha256", 1, lambda body: hashlib.sha256(body.encode("utf-8")).hexdigest())
-            con.execute("UPDATE messages SET body_hash = sha256(body)")
+            con.execute("UPDATE messages SET body_hash = sha256(body), schema_version = 'tabus.v1'")
             con.commit()
 
     def plain(self, value):
-        """`value` with the times since this side's start and the openers written as words."""
+        """`value` with the times of this side's run and the openers written as words."""
+        ran = time.time() - self.side.began
+        if ran > LEASE_SEC - 2 * CLOCK_SLACK_SEC:
+            raise harness.Unmeasured(f"one side ran for {ran:.0f}s; its times cannot be told apart")
 
         def word(match):
             since = datetime.datetime.fromisoformat(match[0]).timestamp() - self.side.began
-            return f"<start + {round(since / 60)}>" if since > -2 else match[0]
+            for span in SPANS:
+                if -CLOCK_SLACK_SEC <= since - span <= ran + CLOCK_SLACK_SEC:
+                    return f"<now + {span}>" if span else "<now>"
+            return match[0]
 
         text = STAMP.sub(word, json.dumps(value, ensure_ascii=False))
         text = OPENED_AT.sub('"<opened>"', OPENER.sub('"claimed_by": "<opener>"', text))
@@ -171,8 +193,52 @@ def compared(part, names, ours, theirs):
     ]
 
 
+def compared_tables(part, ours, theirs):
+    """`compared` for the rows of the tables of two ledgers, which must have the same tables."""
+    names = (f"{part}: the names of the tables", "" if list(ours) == list(theirs) else f"python {list(ours)}\n      rust   {list(theirs)}")
+    return [names, *compared(part, ours, ours.values(), [theirs.get(name) for name in ours])]
+
+
+def answers_by_path(requests, answers):
+    """{path: {status: how many}}"""
+    found = collections.defaultdict(collections.Counter)
+    for asked, (status, _) in zip(requests, answers):
+        found[asked.target.split("?")[0]][status] += 1
+    return found
+
+
 def named(requests):
     return [f"{number} {asked.node} {asked.target[:70]}" for number, asked in enumerate(requests, 1)]
+
+
+def going_back(prepared, work, python, rust, old_traces):
+    """[(name, problem)] of both parts on one kind of ledger."""
+    tag = "old traces" if old_traces else "new"
+    sides = [Written(prepared, os.path.join(work, f"{build.name} {tag}"), build, old_traces) for build in (python, rust)]
+    ids = ids_of(sides[0].side.world.db) | {"topic": sides[0].topic()}
+
+    first = writes(ids)
+    requests = [asked for asked, _ in first]
+    answers = [side.run(requests) for side in sides]
+    for (asked, status), (got, body) in zip(first, answers[0]):
+        if got != status:
+            raise harness.Unmeasured(f"Python answers {asked} with {got}, not {status}: {summary(body)}")
+    caught_up = [body["marked_read"] for asked, (_, body) in zip(requests, answers[0]) if asked.target.startswith("/tac_messages")]
+    if caught_up != [1]:
+        raise harness.Unmeasured(f"the catch-up opened {caught_up} letters, not 1")
+    found = compared("written", named(requests), *answers)
+    found += compared_tables("rows written", *(side.rows() for side in sides))
+
+    requests = after_going_back(ids)
+    answers = [side.run(requests, python) for side in sides]
+    if (got := answers_by_path(requests, answers[0])) != ANSWERS_AFTER:
+        raise harness.Unmeasured(f"Python answers its own ledger with {got}, not {ANSWERS_AFTER}")
+    found += compared("back", named(requests), *answers)
+    found += compared_tables("rows at the end", *(side.rows() for side in sides))
+    said = [side.asked_directly() for side in sides]
+    found += compared("SQLite", DIRECTLY, *(one.values() for one in said))
+    found.append(("the ledger is whole", "" if said[1]["integrity"] == [("ok",)] else summary(said[1])))
+    return [(f"{tag}: {name}", problem) for name, problem in found]
 
 
 def main():
@@ -186,26 +252,7 @@ def main():
         python = harness.python_build("python", ROOT)
         rust = harness.Build("rust", (program("tabd"),), python.tabc, ROOT)
         prepared = harness.prepare(os.path.join(work, "prepared"), python, PREPARATION)
-        sides = [Written(prepared, os.path.join(work, build.name), build) for build in (python, rust)]
-        ids = ids_of(sides[0].side.world.db) | {"topic": sides[0].topic()}
-
-        first = writes(ids)
-        requests = [asked for asked, _ in first]
-        answers = [side.run(requests) for side in sides]
-        for (asked, status), (got, body) in zip(first, answers[0]):
-            if got != status:
-                raise harness.Unmeasured(f"Python answers {asked} with {got}, not {status}: {summary(body)}")
-        found = compared("written", named(requests), *answers)
-        rows = [side.rows() for side in sides]
-        found += compared("rows written", rows[0], *(one.values() for one in rows))
-
-        requests = after_going_back(ids)
-        found += compared("back", named(requests), *(side.run(requests, python) for side in sides))
-        rows = [side.rows() for side in sides]
-        found += compared("rows at the end", rows[0], *(one.values() for one in rows))
-        said = [side.asked_directly() for side in sides]
-        found += compared("SQLite", DIRECTLY, *(one.values() for one in said))
-        found.append(("the ledger is whole", "" if said[1]["integrity"] == [("ok",)] else summary(said[1])))
+        found = [one for old_traces in (False, True) for one in going_back(prepared, work, python, rust, old_traces)]
     wrong = [(name, problem) for name, problem in found if problem]
     for name, problem in wrong:
         print(f"WRONG  {name}: {problem}")

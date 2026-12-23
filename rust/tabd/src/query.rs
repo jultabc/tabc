@@ -95,6 +95,12 @@ pub fn whole_number(text: &str) -> Option<i64> {
     Some(if negative { -value } else { value })
 }
 
+/// Takes the value of a `limit` parameter; returns the whole number it writes, `default` when the
+/// parameter is missing, or `None` for text that is no number.
+pub fn limit(asked: Option<&str>, default: i64) -> Option<i64> {
+    asked.map_or(Some(default), whole_number)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,6 +6,7 @@ use crate::consts::LEDGER_BUSY_TIMEOUT;
 use crate::error::CoreError;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Transaction};
+use serde_json::{json, Map, Number, Value as Json};
 use std::path::Path;
 
 /// One stored value.
@@ -23,6 +24,51 @@ pub enum Value {
 pub struct Rows {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Value>>,
+}
+
+impl Rows {
+    /// Takes a SELECT and its parameters; returns every row it gives, in the order it gives them.
+    pub(super) fn of(con: &Connection, sql: &str, params: impl Params) -> rusqlite::Result<Rows> {
+        let mut statement = con.prepare(sql)?;
+        let columns: Vec<String> = statement.column_names().map(String::from).collect();
+        let rows = statement
+            .query_map(params, |row| {
+                (0..columns.len())
+                    .map(|i| value(i, row.get_ref(i)?))
+                    .collect()
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Rows { columns, rows })
+    }
+
+    /// Each row as a JSON object with every column. A value JSON cannot hold is an error.
+    pub(super) fn objects(self) -> Result<Vec<Json>, CoreError> {
+        let Rows { columns, rows } = self;
+        rows.into_iter()
+            .map(|row| {
+                columns
+                    .iter()
+                    .zip(row)
+                    .map(|(column, stored)| Ok((column.clone(), json_of(column, stored)?)))
+                    .collect::<Result<Map<String, Json>, CoreError>>()
+                    .map(Json::Object)
+            })
+            .collect()
+    }
+}
+
+/// Takes a stored value; returns it as JSON. A value JSON cannot hold is an error.
+fn json_of(column: &str, stored: Value) -> Result<Json, CoreError> {
+    let unfit = |what: &str| CoreError::LedgerUnreadable(format!("column {column} holds {what}"));
+    Ok(match stored {
+        Value::Null => Json::Null,
+        Value::Integer(n) => json!(n),
+        Value::Text(t) => json!(t),
+        Value::Real(x) => Number::from_f64(x)
+            .map(Json::Number)
+            .ok_or_else(|| unfit("a number"))?,
+        Value::Blob(_) => return Err(unfit("bytes")),
+    })
 }
 
 /// An open ledger file. It is never written.
@@ -133,16 +179,7 @@ impl Snapshot<'_> {
 
     /// Takes a SELECT and its parameters; returns every row it gives, in the order it gives them.
     pub(super) fn select(&self, sql: &str, params: impl Params) -> rusqlite::Result<Rows> {
-        let mut statement = self.tx.prepare(sql)?;
-        let columns: Vec<String> = statement.column_names().map(String::from).collect();
-        let rows = statement
-            .query_map(params, |row| {
-                (0..columns.len())
-                    .map(|i| value(i, row.get_ref(i)?))
-                    .collect()
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(Rows { columns, rows })
+        Rows::of(&self.tx, sql, params)
     }
 
     /// The connection the snapshot reads through.

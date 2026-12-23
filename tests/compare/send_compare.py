@@ -51,6 +51,7 @@ INSERT INTO nodes(node_id, last_heartbeat_at, registered_at) VALUES ('all', 'x',
 INSERT INTO tacs(tac_id, name, name_key, created_at) VALUES ('{PAIR}', 'pair', 'pair', 'x');
 INSERT INTO tac_members(tac_id, member_node_id, added_at) VALUES ('{PAIR}', 'a', 'x'), ('{PAIR}', 'all', 'x');
 """
+GHOST_OF = "INSERT INTO tac_members(tac_id, member_node_id, added_at) VALUES ('{tac}', 'ghost', 'x');"  # no row in nodes
 OTHERS_GONE = "INSERT INTO removed_nodes(node_id, removed_at) VALUES ('b', 'x'), ('c', 'x'), ('d', 'x');"
 SEED = f"""
 INSERT INTO tacs(tac_id, name, name_key, created_at, closed_at) VALUES
@@ -326,6 +327,19 @@ def one_named_all(python, rust, given, more, spread):
     return "" if good else f"python {seen[0]}, rust {seen[1]}"
 
 
+def no_node_but_the_sender(python, rust):
+    """Why a tac whose other members have no row in nodes is not refused with 400 and no change by
+    both, each with its own sentence, or ""."""
+    seen, given = [], body(tac=ALONE, to=...)
+    for sender in (python, rust):
+        observed = sender.observe((given,), more=GHOST_OF.format(tac=ALONE))
+        (checked, preview), (status, answer) = observed["check"], observed["answers"][0]
+        seen.append((checked, preview["would_send"], preview["error"], status, answer["error"], observed["clean"]))
+    said = ("no valid recipients", f"tac '{ALONE}': no valid members once the sender is excluded")
+    good = seen == [(200, False, text, 400, text, True) for text in said]
+    return "" if good else f"python {seen[0]}, rust {seen[1]}"
+
+
 def sent_again(python, rust):
     """Why one request without an id, sent twice, is not two letters to Python and one to Rust, or
     why the same letter signed a second later is not another one, or ""."""
@@ -454,6 +468,9 @@ def main():
             ("everyone is the node all", body(broadcast=True), OTHERS_GONE, []),
         ):
             found.append((name, one_named_all(python, rust, given, more, spread)))
+        found.append(("a tac whose other members are no nodes", no_node_but_the_sender(python, rust)))
+        ghost = GHOST_OF.format(tac=topic)
+        found.append(("a tac with a member that is no node", differing(*(b.observe((body(tac=topic, to=...),), more=ghost) for b in (python, rust)))))
         found.append(("a request without an id, sent again", sent_again(python, rust)))
         found.append(("clients that do not wait for the answer", without_waiting(python, rust)))
         found.append(("one id at the same time", at_once(rust, "one id", [body()] * AT_ONCE, 1)))
