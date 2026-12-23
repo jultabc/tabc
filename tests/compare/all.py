@@ -40,6 +40,7 @@ COMPARISONS = {
     "ledger_compare.py": 300,
     "config_compare.py": 300,
     "serve_compare.py": 600,
+    "reads_compare.py": 600,
 }
 PARTS = (
     "all.py",

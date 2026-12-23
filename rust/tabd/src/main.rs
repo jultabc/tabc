@@ -5,6 +5,7 @@
 //! it runs until a signal ends it.
 
 mod answer;
+mod clock;
 mod gate;
 mod home;
 mod length;
@@ -12,7 +13,11 @@ mod limits;
 mod lock;
 mod log;
 mod options;
+mod presence;
+mod query;
+mod reads;
 mod request;
+mod ring;
 mod routes;
 mod serve;
 

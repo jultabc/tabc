@@ -1,13 +1,25 @@
-//! Access to a ledger file (`tabus.db`): reading it, making a new one, and judging its shape.
+//! Access to a ledger file (`tabus.db`): reading and writing it, making a
+//! new one, and judging its shape.
 
 mod clauses;
 mod create;
+mod inbox;
+mod nodes;
 mod old_traces;
 mod read;
+mod reply_target;
+mod sent;
 pub mod shape;
+mod thread;
+mod write;
 
 pub use create::create;
+pub use inbox::UnreadSender;
 pub use read::{Ledger, Rows, Snapshot, Value};
+pub use reply_target::{Refusal, ThreadError};
+pub use sent::SENT_MOST;
+pub use thread::{thread_page, Page, ThreadRow, PAGE_MAX};
+pub use write::{Activity, Seen, Writer};
 
 use crate::error::CoreError;
 use rusqlite::ErrorCode;

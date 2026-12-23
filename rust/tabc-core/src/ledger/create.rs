@@ -10,22 +10,68 @@ use std::path::Path;
 
 /// Makes a ledger in a file that is missing, empty, or a database with nothing in it. In any
 /// other database only what a writer that was cut short left undone is taken back. Returns
-/// whether one was made. Every table is written in one transaction: a call that is cut short
-/// leaves a file the next call fills.
+/// whether one was made. Every table is written in one transaction, and the file is found empty
+/// again inside it: a call that is cut short leaves a file the next call fills, and a file that
+/// got tables in the meantime is left as it is.
 pub fn create(path: &Path) -> Result<bool, CoreError> {
     fill_blank(path).map_err(ledger_error)
+}
+
+/// Whether the database of this connection holds no table.
+fn has_no_tables(con: &Connection) -> rusqlite::Result<bool> {
+    con.query_row("SELECT count(*) = 0 FROM sqlite_schema", [], |r| r.get(0))
 }
 
 fn fill_blank(path: &Path) -> rusqlite::Result<bool> {
     let mut con = Connection::open(path)?;
     con.busy_timeout(LEDGER_BUSY_TIMEOUT)?;
     con.set_db_config(KEEP_WAL_ON_CLOSE, true)?;
-    if !con.query_row("SELECT count(*) = 0 FROM sqlite_schema", [], |r| r.get(0))? {
+    if !has_no_tables(&con)? {
         return Ok(false);
     }
     con.pragma_update(None, "journal_mode", "WAL")?;
     let tx = con.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !has_no_tables(&tx)? {
+        return Ok(false);
+    }
     tx.execute_batch(KNOWN)?;
     tx.commit()?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+    use std::thread;
+
+    #[test]
+    fn of_many_at_once_one_makes_the_ledger_and_the_others_are_only_told_to_wait() {
+        const AT_ONCE: usize = 8;
+        let dir = std::env::temp_dir().join(format!("tabc-core-create-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for round in 0..20 {
+            let path = dir.join(format!("{round}.db"));
+            let start = Barrier::new(AT_ONCE);
+            let made: Vec<_> = thread::scope(|s| {
+                let calls: Vec<_> = (0..AT_ONCE)
+                    .map(|_| {
+                        s.spawn(|| {
+                            start.wait();
+                            loop {
+                                match create(&path) {
+                                    Err(CoreError::LedgerBusy(_)) => {}
+                                    done => return done,
+                                }
+                            }
+                        })
+                    })
+                    .collect();
+                calls.into_iter().map(|c| c.join().unwrap()).collect()
+            });
+            let made: Vec<bool> = made.into_iter().map(Result::unwrap).collect();
+            assert_eq!(made.iter().filter(|m| **m).count(), 1, "round {round}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

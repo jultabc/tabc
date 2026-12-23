@@ -6,16 +6,16 @@ fn is_space(c: char) -> bool {
 }
 
 /// `s` without white space at its start.
-pub(crate) fn strip_start(s: &str) -> &str {
+pub fn strip_start(s: &str) -> &str {
     s.trim_start_matches(is_space)
 }
 
 /// `s` without white space at its end.
-pub(crate) fn strip_end(s: &str) -> &str {
+pub fn strip_end(s: &str) -> &str {
     s.trim_end_matches(is_space)
 }
 
 /// `s` without white space at both ends.
-pub(crate) fn strip(s: &str) -> &str {
+pub fn strip(s: &str) -> &str {
     strip_end(strip_start(s))
 }

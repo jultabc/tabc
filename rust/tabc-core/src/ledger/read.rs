@@ -5,7 +5,7 @@ use super::{clauses, ledger_error, old_traces};
 use crate::consts::LEDGER_BUSY_TIMEOUT;
 use crate::error::CoreError;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Transaction};
 use std::path::Path;
 
 /// One stored value.
@@ -128,18 +128,26 @@ impl Snapshot<'_> {
     }
 
     fn all(&self, table: &str) -> rusqlite::Result<Rows> {
-        let mut statement = self
-            .tx
-            .prepare(&format!("SELECT * FROM {}", shape::quoted(table)))?;
+        self.select(&format!("SELECT * FROM {}", shape::quoted(table)), [])
+    }
+
+    /// Takes a SELECT and its parameters; returns every row it gives, in the order it gives them.
+    pub(super) fn select(&self, sql: &str, params: impl Params) -> rusqlite::Result<Rows> {
+        let mut statement = self.tx.prepare(sql)?;
         let columns: Vec<String> = statement.column_names().map(String::from).collect();
         let rows = statement
-            .query_map([], |row| {
+            .query_map(params, |row| {
                 (0..columns.len())
                     .map(|i| value(i, row.get_ref(i)?))
                     .collect()
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Rows { columns, rows })
+    }
+
+    /// The connection the snapshot reads through.
+    pub(super) fn connection(&self) -> &Connection {
+        &self.tx
     }
 }
 

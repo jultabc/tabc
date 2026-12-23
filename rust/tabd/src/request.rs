@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 const METHODS: &[&str] = &["GET", "POST"];
 
-/// `target` is the path with its query, as it was sent. Header names are matched without case.
+/// `target` is the path with its query, as it was sent; it is ASCII. Header names are matched without case.
 #[derive(Debug)]
 pub struct Request {
     pub method: String,
@@ -50,6 +50,11 @@ impl Request {
             .map_or(&self.target, |(path, _)| path)
     }
 
+    /// The query after the path, without its `?`; "" when there is none.
+    pub fn query(&self) -> &str {
+        self.target.split_once('?').map_or("", |(_, query)| query)
+    }
+
     /// The first value of a header as text, each byte one character; "" when it is missing.
     pub fn header(&self, name: &str) -> String {
         let value = self.values(name).next().unwrap_or_default();
@@ -70,7 +75,7 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, NotRead> {
     let (mut request, rest) = read_head(stream)?;
     if !METHODS.contains(&request.method.as_str()) {
         let text = format!("Unsupported method ('{}')", request.method);
-        return Err(Answer::new(501, json!({"error": text})).into());
+        return Err(Answer::sentence(501, &text).into());
     }
     let declared = {
         let values: Vec<&[u8]> = request.values("Content-Length").collect();
@@ -134,7 +139,7 @@ impl Head {
                 _ => self.lines += 1,
             }
             if self.lines > 1 + MAX_HEADERS {
-                return Err(plain(431, "Too many headers").into());
+                return Err(Answer::sentence(431, "Too many headers").into());
             }
             self.looked_at = end;
             self.line_start = end;
@@ -149,8 +154,8 @@ impl Head {
     fn line_limit(&self, end: usize) -> Result<(), Answer> {
         match self.lines {
             _ if end - self.line_start <= MAX_LINE_BYTES => Ok(()),
-            0 => Err(plain(414, "Request-URI Too Long")),
-            _ => Err(plain(431, "Line too long")),
+            0 => Err(Answer::sentence(414, "Request-URI Too Long")),
+            _ => Err(Answer::sentence(431, "Line too long")),
         }
     }
 }
@@ -160,6 +165,9 @@ fn parse(head: &[u8]) -> Result<Request, Answer> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut found = httparse::Request::new(&mut headers);
     match found.parse(head) {
+        Ok(httparse::Status::Complete(_)) if !found.path.unwrap_or_default().is_ascii() => Err(
+            Answer::sentence(400, "Bad request syntax (target is not ASCII)"),
+        ),
         Ok(httparse::Status::Complete(_)) => Ok(Request {
             method: found.method.unwrap_or_default().to_string(),
             target: one_leading_slash(found.path.unwrap_or_default()),
@@ -170,13 +178,9 @@ fn parse(head: &[u8]) -> Result<Request, Answer> {
                 .collect(),
             body: Vec::new(),
         }),
-        Ok(httparse::Status::Partial) => Err(plain(400, "Bad request syntax")),
-        Err(e) => Err(plain(400, &format!("Bad request syntax ({e})"))),
+        Ok(httparse::Status::Partial) => Err(Answer::sentence(400, "Bad request syntax")),
+        Err(e) => Err(Answer::sentence(400, &format!("Bad request syntax ({e})"))),
     }
-}
-
-fn plain(status: u16, text: &str) -> Answer {
-    Answer::new(status, json!({"error": text}))
 }
 
 /// A target that starts with several slashes keeps one of them.

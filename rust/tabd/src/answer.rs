@@ -31,6 +31,11 @@ impl Answer {
         Answer { status, body }
     }
 
+    /// An answer that is one sentence.
+    pub fn sentence(status: u16, text: &str) -> Answer {
+        Answer::new(status, json!({"error": text}))
+    }
+
     /// A refusal: the sentence `error`, its code, a message, details, and `retry` ("never", or
     /// "as_is" when the same request may work later).
     pub fn refusal(
@@ -55,11 +60,11 @@ impl Answer {
 
     /// The answer to a request whose signature was not accepted. It names no reason.
     pub fn unauthorized() -> Answer {
-        Answer::new(401, json!({"error": "token"}))
+        Answer::sentence(401, "token")
     }
 
     pub fn not_found() -> Answer {
-        Answer::new(404, json!({"error": "not found"}))
+        Answer::sentence(404, "not found")
     }
 
     /// The answer when the server itself failed. Nothing was stored.

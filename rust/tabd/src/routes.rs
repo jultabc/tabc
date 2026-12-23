@@ -3,6 +3,7 @@
 use crate::answer::Answer;
 use crate::gate;
 use crate::log;
+use crate::reads;
 use crate::request::Request;
 use serde_json::json;
 use std::path::PathBuf;
@@ -19,7 +20,12 @@ pub struct Server {
 type Handler = fn(&Server, &Request, &str) -> Result<Answer, Answer>;
 
 /// The paths that need a signature.
-const SIGNED: &[(&str, &str, Handler)] = &[];
+const SIGNED: &[(&str, &str, Handler)] = &[
+    ("GET", "/status", reads::status),
+    ("GET", "/sent", reads::sent),
+    ("GET", "/thread", reads::thread),
+    ("GET", "/who", reads::who),
+];
 
 const HEALTH: (&str, &str) = ("GET", "/health");
 

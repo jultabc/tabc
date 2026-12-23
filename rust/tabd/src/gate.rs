@@ -1,10 +1,11 @@
 //! Deciding which node a request acts as, from its signature.
 
 use crate::answer::Answer;
+use crate::clock;
 use crate::limits::SIGNATURE_WINDOW_SEC;
 use crate::log;
 use crate::request::Request;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 use tabc_core::canonical::canonical_request;
 use tabc_core::ledger::Ledger;
 use tabc_core::verify::verify_b58;
@@ -27,7 +28,7 @@ pub fn acting_node(request: &Request, ledger: &Ledger) -> Result<String, Answer>
     let Ok(signed_at) = ts.parse::<i64>() else {
         return Err(deny("timestamp is not a number of seconds"));
     };
-    if !in_window(signed_at, now()) {
+    if !in_window(signed_at, clock::seconds(SystemTime::now())) {
         return Err(deny("timestamp outside the replay window (clock skew?)"));
     }
     let key = match ledger.node_key(&node)? {
@@ -41,14 +42,6 @@ pub fn acting_node(request: &Request, ledger: &Ledger) -> Result<String, Answer>
         Ok(node)
     } else {
         Err(deny("signature did not verify"))
-    }
-}
-
-/// Seconds since 1970 on this machine's clock; negative before that.
-fn now() -> i64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(since) => since.as_secs() as i64,
-        Err(before) => -(before.duration().as_secs() as i64),
     }
 }
 

@@ -64,6 +64,8 @@ INTENDED = {
     "a header that is not one": ((404, None), 400),
     "a header over two lines": ((404, None), 400),
     "a time written with _": ((404, None), 401),
+    "a target that is not ASCII": ((404, None), 400),
+    "a target in UTF-8": ((404, None), 400),
 }
 
 # (what is changed, table, its text, the text in its place, words the refusal must hold)
@@ -192,6 +194,8 @@ def cases(world):
         "two equal lengths": [sized("2", "02", body=b"{}")],
         "two lengths": [sized("2", "3", body=b"{}")],
         "a target with a letter past ASCII": [signed(world, "a", "POST", "/nowhere?a=%C3%A9")],
+        "a target that is not ASCII": [signed(world, "a", "POST", "/nowhere?a=\u00e9")],
+        "a target in UTF-8": [signed(world, "a", "POST", "/nowhere?a=" + "\u00e9".encode().decode("latin-1"))],
         "signed for another body": [other],
         "signed for another path": [good.replace(b"/nowhere", b"/elsewhere")],
         "signed with another key": [signed(world, "a", "POST", "/nowhere", by="b")],
@@ -447,7 +451,8 @@ def slow_head_problem(tabd, home, db):
 
 def killed_early_problem(base, tabd):
     """Kills servers at moments spread over their start in an empty directory; returns why one
-    started again on what is left does not serve, or ""."""
+    started again on what is left does not serve, or "". Raises Unmeasured when no kill left a file
+    without tables, or when every kill came on the same side of the moment the tables were there."""
     cut = half = 0
     for number in range(KILLS):
         home = os.path.join(base, f"killed{number}")
@@ -467,7 +472,9 @@ def killed_early_problem(base, tabd):
             if code is not None:
                 return f"killed {number * KILL_STEP_SEC * 1000:.1f} ms after its directory was there: exit {code}, {log}"
     if not 0 < half <= cut < KILLS:
-        return f"no measure: {cut} of {KILLS} killed before the tables were there, {half} with a file without tables"
+        raise harness.Unmeasured(
+            f"{cut} of {KILLS} killed before the tables were there, {half} with a file without tables"
+        )
     return ""
 
 

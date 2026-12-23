@@ -11,5 +11,6 @@ pub mod key;
 pub mod ledger;
 pub mod paths;
 pub mod sign;
-mod text;
+pub mod states;
+pub mod text;
 pub mod verify;
