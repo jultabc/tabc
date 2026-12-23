@@ -1,16 +1,16 @@
 //! Canonical request bytes that a node signature covers.
 
-use crate::consts::{CANONICAL_SEPARATOR, SHA256_HEX_LEN};
+use crate::consts::CANONICAL_SEPARATOR;
 use sha2::{Digest, Sha256};
 
-/// The SHA-256 of a text in lowercase hex.
+/// Bytes in lowercase hexadecimal.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The SHA-256 of a text in lowercase hexadecimal.
 pub fn hex_sha256(text: &str) -> String {
-    let digest = Sha256::digest(text.as_bytes());
-    let mut out = String::with_capacity(SHA256_HEX_LEN);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
+    hex(&Sha256::digest(text.as_bytes()))
 }
 
 /// Takes node, method, path, body (None = no body) and ts text; returns the

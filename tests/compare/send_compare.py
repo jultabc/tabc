@@ -21,7 +21,9 @@ import contextlib
 import json
 import os
 import shutil
+import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -35,8 +37,8 @@ from rust_probe import ROOT, program
 from serve_compare import OLD_TRACES, exchange, signed
 
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
-KILLS, KILL_STEP_SEC = 200, 0.0011
-AT_ONCE = 12
+KILLS = 200
+AT_ONCE, LEFT_ALONE, STORED_WITHIN_SEC = 12, 100, 10
 MID = "33333333-3333-4333-8333-333333333333"
 CLOSED, ALONE, WITH_PROGRAM, WAITING = (f"{n * 8}-0000-4000-8000-000000000000" for n in "5678")
 NO_TAC = "99999999-0000-4000-8000-000000000000"
@@ -340,6 +342,32 @@ def sent_again(python, rust):
     return "" if counts == [1, 2, 3, 3, 1, 1, 2, 2] else f"letters after each request, and lines: {counts}"
 
 
+def without_waiting(python, rust):
+    """Why letters of clients that reset the connection as soon as all is sent are lost by Rust
+    where Python stores them all, or "". Where Python loses some too, prints that they are not
+    compared and returns None."""
+    stored = []
+    for sender in (python, rust):
+        with sender.side() as side:
+            if sender.rust:
+                side.world.epoch = int(time.time())
+            before = len(side.table_rows()["messages"])
+            for n in range(LEFT_ALONE):
+                raw = signed(side.world, "a", "POST", "/send", body(message_id=f"{n:08x}-4444-4000-8000-000000000000"))
+                with socket.create_connection(("127.0.0.1", side.world.port)) as s:
+                    s.sendall(raw)
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            until = time.monotonic() + STORED_WITHIN_SEC
+            while (now := len(side.table_rows()["messages"]) - before) < LEFT_ALONE and time.monotonic() < until:
+                time.sleep(0.2)
+            stored.append(now)
+    counts = f"stored of {LEFT_ALONE}: python {stored[0]}, rust {stored[1]}"
+    if stored[0] != LEFT_ALONE:
+        print(f"NOT COMPARED  clients that do not wait for the answer: {counts}")
+        return None
+    return counts if stored[1] != LEFT_ALONE else ""
+
+
 def at_once(rust, name, texts, letters):
     """Sends texts at the same moment; returns why not exactly `letters` new messages came, or ""."""
     with rust.side() as side:
@@ -364,8 +392,10 @@ def at_once(rust, name, texts, letters):
 
 
 def killed(rust):
-    """Kills servers while they store letters; returns why a letter is there in part, or ""."""
+    """Kills servers while they store letters, but for the first, which shows how long a letter
+    takes; returns why a letter is there in part, or ""."""
     cut = whole = 0
+    took = None
     with rust.side() as side:
         world = side.world
     tabd = world.server.tabd
@@ -381,8 +411,13 @@ def killed(rust):
         text = body(message_id=mid, to=["b", "d"], body="word " * 12_000)
         answer = []
         sending = threading.Thread(target=lambda: answer.append(exchange(port, [signed(world, "a", "POST", "/send", text)])))
+        began = time.monotonic()
         sending.start()
-        time.sleep(number % 20 * KILL_STEP_SEC)
+        if took is None:
+            sending.join()
+            took = time.monotonic() - began
+        else:
+            time.sleep(harness.kill_after(took, number))
         process.kill()
         process.wait()
         process.stdout.close()
@@ -397,8 +432,8 @@ def killed(rust):
             return f"kill {number}: message {message}, {deliveries} deliveries, {searched} in the search of {whole}"
         if answer[0][0] == 200 and not message:
             return f"kill {number}: answered 200 and is not there"
-    if not cut or not whole:
-        raise harness.Unmeasured(f"of {KILLS} kills {cut} came before the letter was stored")
+    if not cut or whole < 2:
+        raise harness.Unmeasured(f"of {KILLS - 1} kills {cut} came before the letter was stored; one took {took:.4f} s")
     return ""
 
 
@@ -420,11 +455,13 @@ def main():
         ):
             found.append((name, one_named_all(python, rust, given, more, spread)))
         found.append(("a request without an id, sent again", sent_again(python, rust)))
+        found.append(("clients that do not wait for the answer", without_waiting(python, rust)))
         found.append(("one id at the same time", at_once(rust, "one id", [body()] * AT_ONCE, 1)))
         found.append(("one signature at the same time", at_once(rust, "one signature", [body(message_id=...)] * AT_ONCE, 1)))
         others = [body(message_id=f"{n:08x}-3333-4000-8000-000000000000") for n in range(AT_ONCE)]
         found.append(("many letters at the same time", at_once(rust, "many", others, AT_ONCE)))
         found.append(("a server killed while it stores", killed(rust)))
+    found = [(name, problem) for name, problem in found if problem is not None]
     wrong = [(name, problem) for name, problem in found if problem]
     for name, problem in wrong:
         print(f"WRONG  {name}: {problem}")

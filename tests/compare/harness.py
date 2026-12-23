@@ -67,6 +67,12 @@ class Build:
     pythonpath: str = ""
 
 
+def kill_after(took, number, steps=20):
+    """Seconds after which kill `number` comes: spread evenly from none to one and a half times
+    what an uncut request took on this machine."""
+    return took * 1.5 * (number % steps) / (steps - 1)
+
+
 def python_build(name, root):
     """The Python version whose source lies in root."""
     return Build(

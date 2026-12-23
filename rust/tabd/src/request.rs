@@ -2,37 +2,41 @@
 
 use crate::answer::Answer;
 use crate::length;
-use crate::limits::{
-    BODY_READ, DRAIN, DRAIN_MAX_BYTES, MAX_HEADERS, MAX_LINE_BYTES, READ_BYTES, SOCKET_IDLE,
-};
+use crate::limits::{BODY_READ, DRAIN, DRAIN_MAX_BYTES, MAX_HEADERS, MAX_LINE_BYTES, READ_BYTES};
 use serde_json::json;
 use std::io::{self, Read};
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 const METHODS: &[&str] = &["GET", "POST"];
 
-/// `target` is the path with its query, as it was sent; it is ASCII. Header names are matched without case.
+/// `target` is the path with its query, as it was sent; it is ASCII. Header names are matched
+/// without case. `from_loopback`: whether the other end of the connection is on this machine.
 #[derive(Debug)]
 pub struct Request {
     pub method: String,
     pub target: String,
     headers: Vec<(String, Vec<u8>)>,
     pub body: Vec<u8>,
+    pub from_loopback: bool,
 }
 
 /// Why there is no request to handle.
 #[derive(Debug)]
 pub enum NotRead {
-    /// The connection ended or stayed silent; nothing is answered.
-    Dropped,
+    /// The connection ended or stayed silent; nothing is answered. Says why; None is a connection
+    /// that the other end closed without sending anything.
+    Dropped(Option<String>),
     /// The request is refused with this answer.
     Refused(Answer),
 }
 
 impl From<io::Error> for NotRead {
-    fn from(_: io::Error) -> NotRead {
-        NotRead::Dropped
+    fn from(e: io::Error) -> NotRead {
+        NotRead::Dropped(Some(match waited(&e) {
+            true => "no more came in time".to_string(),
+            false => e.to_string(),
+        }))
     }
 }
 
@@ -69,10 +73,26 @@ impl Request {
     }
 }
 
-/// Reads one whole request: head, then a body of the declared length.
-pub fn read(stream: &mut TcpStream) -> Result<Request, NotRead> {
-    stream.set_read_timeout(Some(SOCKET_IDLE))?;
-    let (mut request, rest) = read_head(stream)?;
+/// Reads what comes within `limit`. Where that limit cannot be set, reads only what is already
+/// there, and fails at once when there is nothing.
+fn read_within(stream: &mut TcpStream, limit: Duration, chunk: &mut [u8]) -> io::Result<usize> {
+    let Err(unset) = stream.set_read_timeout(Some(limit)) else {
+        return stream.read(chunk);
+    };
+    stream.set_nonblocking(true)?;
+    let came = stream.read(chunk);
+    stream.set_nonblocking(false)?;
+    came.map_err(|e| match waited(&e) {
+        true => io::Error::other(format!("no more is there and no wait can be set: {unset}")),
+        false => e,
+    })
+}
+
+/// Takes a connection, the address of its other end and how long one read may wait; reads one
+/// whole request: head, then a body of the declared length.
+pub fn read(stream: &mut TcpStream, from: IpAddr, idle: Duration) -> Result<Request, NotRead> {
+    let (mut request, rest) = read_head(stream, idle)?;
+    request.from_loopback = from.is_loopback();
     if !METHODS.contains(&request.method.as_str()) {
         let text = format!("Unsupported method ('{}')", request.method);
         return Err(Answer::sentence(501, &text).into());
@@ -83,12 +103,12 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, NotRead> {
     };
     match declared {
         Ok(size) => {
-            request.body = read_body(stream, rest, size as usize)?;
+            request.body = read_body(stream, rest, size as usize, idle)?;
             Ok(request)
         }
         Err(refused) => {
             if let Some(size) = refused.declared.filter(|n| *n <= DRAIN_MAX_BYTES) {
-                discard(stream, size.saturating_sub(rest.len() as u64));
+                discard(stream, size.saturating_sub(rest.len() as u64), idle);
             }
             Err(refused.answer.into())
         }
@@ -97,13 +117,16 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, NotRead> {
 
 /// Reads up to the end of the headers; returns the request without a body, and the bytes that
 /// came after the headers.
-fn read_head(stream: &mut TcpStream) -> Result<(Request, Vec<u8>), NotRead> {
+fn read_head(stream: &mut TcpStream, idle: Duration) -> Result<(Request, Vec<u8>), NotRead> {
     let mut head = Head::default();
     let mut chunk = vec![0; READ_BYTES];
     let size = loop {
-        let n = stream.read(&mut chunk)?;
+        let n = read_within(stream, idle, &mut chunk)?;
         if n == 0 {
-            return Err(NotRead::Dropped);
+            let began = !head.bytes.is_empty();
+            return Err(NotRead::Dropped(
+                began.then(|| "it ended within its head".to_string()),
+            ));
         }
         if let Some(size) = head.add(&chunk[..n])? {
             break size;
@@ -134,7 +157,7 @@ impl Head {
             self.line_limit(end)?;
             let blank = matches!(&self.bytes[self.line_start..end], b"\n" | b"\r\n");
             match (blank, self.lines) {
-                (true, 0) => return Err(NotRead::Dropped),
+                (true, 0) => return Err(NotRead::Dropped(Some("no request line".to_string()))),
                 (true, _) => return Ok(Some(end)),
                 _ => self.lines += 1,
             }
@@ -177,6 +200,7 @@ fn parse(head: &[u8]) -> Result<Request, Answer> {
                 .map(|h| (h.name.to_string(), h.value.to_vec()))
                 .collect(),
             body: Vec::new(),
+            from_loopback: false,
         }),
         Ok(httparse::Status::Partial) => Err(Answer::sentence(400, "Bad request syntax")),
         Err(e) => Err(Answer::sentence(400, &format!("Bad request syntax ({e})"))),
@@ -193,21 +217,27 @@ fn one_leading_slash(target: &str) -> String {
 }
 
 /// Reads until the body has `size` bytes; `body` holds those that have already come.
-fn read_body(stream: &mut TcpStream, mut body: Vec<u8>, size: usize) -> Result<Vec<u8>, NotRead> {
+fn read_body(
+    stream: &mut TcpStream,
+    mut body: Vec<u8>,
+    size: usize,
+    idle: Duration,
+) -> Result<Vec<u8>, NotRead> {
     let deadline = Instant::now() + BODY_READ;
     let mut chunk = vec![0; READ_BYTES];
     body.truncate(size);
     while body.len() < size {
-        let Some(wait) = time_left(deadline) else {
+        let Some(wait) = time_left(deadline, idle) else {
             return Err(too_slow().into());
         };
-        stream.set_read_timeout(Some(wait))?;
         let most = (size - body.len()).min(READ_BYTES);
-        match stream.read(&mut chunk[..most]) {
+        match read_within(stream, wait, &mut chunk[..most]) {
             Ok(0) => return Err(short(body.len(), size).into()),
             Ok(n) => body.extend_from_slice(&chunk[..n]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) if waited(&e) && time_left(deadline).is_none() => return Err(too_slow().into()),
+            Err(e) if waited(&e) && time_left(deadline, idle).is_none() => {
+                return Err(too_slow().into())
+            }
             Err(e) => return Err(e.into()),
         }
     }
@@ -215,29 +245,26 @@ fn read_body(stream: &mut TcpStream, mut body: Vec<u8>, size: usize) -> Result<V
 }
 
 /// Reads and drops up to `left` bytes, for at most `DRAIN`.
-fn discard(stream: &mut TcpStream, mut left: u64) {
+fn discard(stream: &mut TcpStream, mut left: u64, idle: Duration) {
     let deadline = Instant::now() + DRAIN;
     let mut chunk = vec![0; READ_BYTES];
     while left > 0 {
-        let Some(wait) = time_left(deadline) else {
+        let Some(wait) = time_left(deadline, idle) else {
             return;
         };
-        if stream.set_read_timeout(Some(wait)).is_err() {
-            return;
-        }
         let most = left.min(READ_BYTES as u64) as usize;
-        match stream.read(&mut chunk[..most]) {
+        match read_within(stream, wait, &mut chunk[..most]) {
             Ok(0) | Err(_) => return,
             Ok(n) => left -= n as u64,
         }
     }
 }
 
-/// How long the next read may wait: `SOCKET_IDLE`, less when the deadline is nearer, `None`
-/// once it has passed.
-fn time_left(deadline: Instant) -> Option<Duration> {
+/// How long the next read may wait: `idle`, less when the deadline is nearer, `None` once it has
+/// passed.
+fn time_left(deadline: Instant, idle: Duration) -> Option<Duration> {
     let left = deadline.checked_duration_since(Instant::now())?;
-    (!left.is_zero()).then(|| left.min(SOCKET_IDLE))
+    (!left.is_zero()).then(|| left.min(idle))
 }
 
 fn waited(e: &io::Error) -> bool {
@@ -273,6 +300,9 @@ fn short(came: usize, declared: usize) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limits::SOCKET_IDLE;
+    use std::io::Write;
+    use std::net::TcpListener;
 
     /// What `Head` says of these bytes when they come in pieces of `size`.
     fn added(bytes: &[u8], size: usize) -> Result<Option<usize>, u16> {
@@ -282,7 +312,7 @@ mod tests {
                 Ok(None) => {}
                 Ok(end) => return Ok(end),
                 Err(NotRead::Refused(answer)) => return Err(answer.status),
-                Err(NotRead::Dropped) => return Err(0),
+                Err(NotRead::Dropped(_)) => return Err(0),
             }
         }
         Ok(None)
@@ -310,6 +340,52 @@ mod tests {
                 assert_eq!(added(&bytes, size), want, "{} in {size}", bytes.len());
             }
         }
+    }
+
+    /// What `read` says when no wait can be set (a wait of zero is refused) on a connection that
+    /// stays open after these bytes.
+    fn read_without_waiting(bytes: &str) -> Result<Request, NotRead> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut stream, from) = listener.accept().unwrap();
+        client.write_all(bytes.as_bytes()).unwrap();
+        let mut there = vec![0; bytes.len()];
+        while stream.peek(&mut there).unwrap() < bytes.len() {}
+        read(&mut stream, from.ip(), Duration::ZERO)
+    }
+
+    #[test]
+    fn what_is_there_is_read_where_no_wait_can_be_set() {
+        let head = |size: u64| format!("POST /send HTTP/1.1\r\nContent-Length: {size}\r\n\r\n");
+        let whole = read_without_waiting(&(head(4) + "body")).unwrap();
+        assert_eq!(
+            (whole.body.as_slice(), whole.from_loopback),
+            (&b"body"[..], true)
+        );
+
+        let began = Instant::now();
+        for part in ["POST /send HTTP/1.1\r\n".to_string(), head(4) + "bo"] {
+            match read_without_waiting(&part) {
+                Err(NotRead::Dropped(Some(why))) => {
+                    assert!(why.contains("no wait can be set"), "{why}")
+                }
+                other => panic!("{part:?}: {:?}", other.map(|r| r.body)),
+            }
+        }
+        let refused = read_without_waiting(&head(DRAIN_MAX_BYTES));
+        assert!(matches!(refused, Err(NotRead::Refused(answer)) if answer.status == 413));
+        assert!(began.elapsed() < SOCKET_IDLE);
+    }
+
+    #[test]
+    fn a_wait_that_ends_is_told_from_other_failures() {
+        let why = |kind| match NotRead::from(io::Error::from(kind)) {
+            NotRead::Dropped(why) => why.unwrap(),
+            NotRead::Refused(_) => panic!("refused"),
+        };
+        assert_eq!(why(io::ErrorKind::WouldBlock), "no more came in time");
+        assert_eq!(why(io::ErrorKind::TimedOut), "no more came in time");
+        assert_eq!(why(io::ErrorKind::ConnectionReset), "connection reset");
     }
 
     #[test]

@@ -1,10 +1,11 @@
 //! Taking connections: one thread and one request for each.
 
 use crate::answer::Answer;
+use crate::limits::SOCKET_IDLE;
 use crate::log;
 use crate::request::{self, NotRead};
 use crate::routes::{self, Server};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread;
@@ -17,9 +18,9 @@ const AFTER_FAILURE: Duration = Duration::from_millis(100);
 pub fn forever(listener: &TcpListener, server: Server) -> ! {
     let server = Arc::new(server);
     loop {
-        let taken = listener.accept().and_then(|(stream, _)| {
+        let taken = listener.accept().and_then(|(stream, from)| {
             let server = Arc::clone(&server);
-            thread::Builder::new().spawn(move || connection(stream, &server))
+            thread::Builder::new().spawn(move || connection(stream, from.ip(), &server))
         });
         if let Err(e) = taken {
             log::line(format_args!("connection not taken: {e}"));
@@ -28,12 +29,14 @@ pub fn forever(listener: &TcpListener, server: Server) -> ! {
     }
 }
 
-fn connection(mut stream: TcpStream, server: &Server) {
-    let from = stream
-        .peer_addr()
-        .map_or("-".to_string(), |a| a.ip().to_string());
-    let (asked, answer) = match request::read(&mut stream) {
-        Err(NotRead::Dropped) => return,
+fn connection(mut stream: TcpStream, from: IpAddr, server: &Server) {
+    let (asked, answer) = match request::read(&mut stream, from, SOCKET_IDLE) {
+        Err(NotRead::Dropped(why)) => {
+            if let Some(why) = why {
+                log::line(format_args!("{from} request not read: {why}"));
+            }
+            return;
+        }
         Err(NotRead::Refused(answer)) => ("-".to_string(), answer),
         Ok(request) => {
             let asked = format!("{} {}", request.method, request.path());

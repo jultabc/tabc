@@ -5,8 +5,10 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 
-const MODE: u32 = 0o700;
-const OF_OTHERS: u32 = 0o077;
+pub const MODE: u32 = 0o700;
+
+/// The bits of a mode that let others in.
+pub const OF_OTHERS: u32 = 0o077;
 
 /// Makes the directory when it is missing, and takes away what others may do in it.
 pub fn prepare(dir: &Path) -> io::Result<()> {

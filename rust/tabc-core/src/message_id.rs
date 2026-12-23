@@ -1,5 +1,6 @@
 //! The id of a message whose sender gave none.
 
+use crate::canonical::hex;
 use sha2::{Digest, Sha256};
 
 /// Places of the version and of the variant in the 32 hexadecimal digits of a UUID.
@@ -12,10 +13,9 @@ const GROUP_ENDS: [usize; 4] = [8, 12, 16, 20];
 /// Takes the signature of a request; returns an id made from its SHA-256, in the form of a UUID of
 /// version 8. The same signature gives the same id.
 pub fn from_signature(signature: &[u8]) -> String {
-    let digest = Sha256::digest(signature);
-    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    let digits = hex(&Sha256::digest(signature)[..16]);
     let mut id = String::with_capacity(36);
-    for (i, digit) in hex.chars().enumerate() {
+    for (i, digit) in digits.chars().enumerate() {
         if GROUP_ENDS.contains(&i) {
             id.push('-');
         }

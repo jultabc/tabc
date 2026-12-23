@@ -8,7 +8,10 @@ use crate::request::Request;
 use crate::ring::ring_text;
 use crate::routes::Server;
 use serde_json::{json, Value};
+use std::path::Path;
+use std::time::Instant;
 use tabc_core::clock;
+use tabc_core::error::CoreError;
 use tabc_core::ledger::{thread_page, Ledger, PAGE_MAX, SENT_MOST};
 use tabc_core::refusal::Stopped;
 
@@ -18,7 +21,20 @@ const SENT_DEFAULT: i64 = 20;
 /// Longest a `limit` of `/thread` may be written, in digits.
 const LIMIT_DIGITS_MAX: usize = 6;
 
-/// `GET /status`: the unread counts of the signing node, its doorbell line and the time.
+/// Takes the ledger and a node; returns its unread counts, its doorbell line and the time, from
+/// one snapshot.
+pub fn status_answer(ledger: &Path, node: &str) -> Result<Value, CoreError> {
+    let ledger = Ledger::open(ledger)?;
+    let snapshot = ledger.snapshot()?;
+    let mut answer = snapshot.inbox_status(node)?;
+    let ring = ring_text(&snapshot.unread_senders(node)?);
+    answer["ring"] = ring.map_or(Value::Null, Value::from);
+    answer["checked_at"] = json!(clock::now_iso());
+    Ok(answer)
+}
+
+/// `GET /status`: the unread counts of the signing node. With `lean=1` from this machine the node
+/// also gets a file that is kept up to date while it waits.
 pub fn status(server: &Server, request: &Request, node: &str) -> Result<Answer, Answer> {
     let query = query::plain(request.query());
     query::own_node(
@@ -26,12 +42,11 @@ pub fn status(server: &Server, request: &Request, node: &str) -> Result<Answer, 
         node,
         "a node may read only its own mailbox",
     )?;
-    let ledger = Ledger::open(&server.ledger)?;
-    let snapshot = ledger.snapshot()?;
-    let mut answer = snapshot.inbox_status(node)?;
-    let ring = ring_text(&snapshot.unread_senders(node)?);
-    answer["ring"] = ring.map_or(Value::Null, Value::from);
-    answer["checked_at"] = json!(clock::now_iso());
+    let answer = if query.get("lean") == Some(&"1") && request.from_loopback {
+        server.wake.status(node, Instant::now())?
+    } else {
+        status_answer(&server.ledger, node)?
+    };
     Ok(Answer::new(200, answer))
 }
 

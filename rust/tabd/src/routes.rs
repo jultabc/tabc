@@ -8,8 +8,10 @@ use crate::reads;
 use crate::receive;
 use crate::request::Request;
 use crate::send;
+use crate::wake::Wake;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tabc_core::ledger::Ledger;
 
 /// What every request of this server shares. `loopback` says whether the server's own address
@@ -18,6 +20,7 @@ pub struct Server {
     pub ledger: PathBuf,
     pub loopback: bool,
     pub doorbell: Doorbell,
+    pub wake: Arc<Wake>,
 }
 
 /// Takes the server, a request and the node it acts as.

@@ -22,18 +22,22 @@ mod ring;
 mod routes;
 mod send;
 mod serve;
+mod wake;
 
 use doorbell::Doorbell;
 use lock::NotHeld;
 use options::Options;
 use std::io;
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
+use std::panic;
 use std::process::ExitCode;
+use std::sync::Arc;
 use tabc_core::config::Config;
 use tabc_core::consts::{EXIT_REFUSED, EXIT_TRY_AGAIN};
 use tabc_core::environment;
 use tabc_core::error::CoreError;
 use tabc_core::ledger::{self, Ledger};
+use wake::Wake;
 
 const EXIT_FAILED: u8 = 1;
 
@@ -90,6 +94,8 @@ fn run(options: &Options) -> Result<(), NotStarted> {
     snapshot.checked_shape()?;
     snapshot.check_clauses()?;
     drop(snapshot);
+    let wake = Arc::new(Wake::new(&paths.dir, address.port(), &held.ledger).map_err(failed)?);
+    wake.start().map_err(failed)?;
     log::line(format_args!(
         "http://{}:{} listening. \
          Every request except GET /health is authenticated by node-key signature.",
@@ -102,6 +108,7 @@ fn run(options: &Options) -> Result<(), NotStarted> {
         doorbell: Doorbell {
             spool: environment::doorbell_spool(&paths.dir),
         },
+        wake,
     };
     serve::forever(&listener, server)
 }
@@ -123,7 +130,16 @@ fn listen(bind: &str, port: u16) -> Result<TcpListener, NotStarted> {
     })
 }
 
+/// Logs where a thread panicked, without what it was about.
+fn log_panics() {
+    panic::set_hook(Box::new(|info| {
+        let place = info.location().map_or("-".to_string(), |at| at.to_string());
+        log::line(format_args!("panic at {place}"));
+    }));
+}
+
 fn main() -> ExitCode {
+    log_panics();
     let args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())

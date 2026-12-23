@@ -41,7 +41,7 @@ from serve_compare import exchange, signed
 
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
 HOLD_SEC, SLACK_SEC, NEAR_SEC = 25, 4, 86_400 * 400
-KILLS, KILL_STEP_SEC = 100, 0.0009
+KILLS = 100
 PAST, FUTURE = "2020-01-01T00:00:00+00:00", "2099-01-01T00:00:00+00:00"
 OPENER = re.compile(r"\"claimed_by\": \"[^\":]+:pid\d+\"")
 OPENED_AT = re.compile(r"\"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\"")
@@ -407,10 +407,12 @@ def waiting_takes_no_lock(rust):
 
 
 def killed(rust):
-    """Kills servers while they lend; returns why a delivery is not whole, or does not come back."""
+    """Kills servers while they lend, but for the first, which shows how long that takes; returns
+    why a delivery is not whole, or does not come back."""
     with rust.side(lambda m: [m.letter(n) for n in range(50)]) as side:
         world = side.world
     cut = lent = 0
+    took = None
     for number in range(KILLS):
         world.port = harness.server_harness.free_port()
         process = subprocess.Popen([*world.server.tabd, "--port", str(world.port)], env=world._env(world.server, "server", {}), stdout=subprocess.PIPE, text=True)
@@ -419,8 +421,13 @@ def killed(rust):
                 raise harness.Unmeasured(f"the server did not start again after {number} kills")
         world.epoch, answer = int(time.time()), []
         asking = threading.Thread(target=lambda: answer.append(exchange(world.port, [signed(world, "d", "GET", "/pull?node=d&limit=50")])))
+        began = time.monotonic()
         asking.start()
-        time.sleep(number % 20 * KILL_STEP_SEC)
+        if took is None:
+            asking.join()
+            took = time.monotonic() - began
+        else:
+            time.sleep(harness.kill_after(took, number))
         process.kill()
         process.wait()
         process.stdout.close()
@@ -441,8 +448,8 @@ def killed(rust):
         with contextlib.closing(sqlite3.connect(world.db)) as con:
             con.execute("UPDATE deliveries SET state = 'ACCEPTED', attempts = 0, lease_until = NULL, claimed_by = NULL WHERE recipient_id = 'd'")
             con.commit()
-    if not cut or not lent:
-        raise harness.Unmeasured(f"of {KILLS} kills {cut} came before the letters were lent")
+    if not cut or lent < 2:
+        raise harness.Unmeasured(f"of {KILLS - 1} kills {cut} came before the letters were lent; one request took {took:.4f} s")
     return ""
 
 

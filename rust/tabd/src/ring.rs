@@ -1,7 +1,9 @@
 //! The doorbell line: one line built from a node's unread senders.
 
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 use tabc_core::ledger::UnreadSender;
+use tabc_core::text::is_blank;
 
 /// The line for mail that came to the node alone, and for mail that came through a tac.
 const RING: &str = "[dm] {unread} unread · from: {who}";
@@ -39,6 +41,36 @@ pub fn ring_text(senders: &[UnreadSender]) -> Option<String> {
         parts.push(part);
     }
     Some(parts.join(" / "))
+}
+
+/// The line for a node whose own line cannot be shown.
+const RING_FALLBACK: &str = "[dm/tac] {unread} unread";
+
+/// Most characters of a line that is shown.
+const SHOWN_MAX: usize = 500;
+
+/// The characters that end a line or change how the text around them is shown.
+const NOT_SHOWN: &[RangeInclusive<char>] = &[
+    '\u{0}'..='\u{1f}',
+    '\u{7f}'..='\u{9f}',
+    '\u{2028}'..='\u{2029}',
+    '\u{61c}'..='\u{61c}',
+    '\u{200e}'..='\u{200f}',
+    '\u{202a}'..='\u{202e}',
+    '\u{2066}'..='\u{2069}',
+];
+
+/// Takes the doorbell line of a node and how many letters it has not opened; returns the line when
+/// it can be shown as one line, else one that names the number alone.
+pub fn in_one_line(ring: Option<&str>, unopened: i64) -> String {
+    let hidden = |c: char| NOT_SHOWN.iter().any(|range| range.contains(&c));
+    ring.filter(|text| {
+        !is_blank(text) && text.chars().count() <= SHOWN_MAX && !text.contains(hidden)
+    })
+    .map_or_else(
+        || fill(RING_FALLBACK, &[("unread", &unopened.to_string())]),
+        String::from,
+    )
 }
 
 /// Takes a template and the values of its `{name}` places; returns the template with each place
@@ -98,6 +130,21 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_cannot_be_shown_is_replaced() {
+        let longest = "x".repeat(SHOWN_MAX);
+        for shown in ["x", "한글 🐳", "\u{feff}", &longest] {
+            assert_eq!(in_one_line(Some(shown), 2), shown);
+        }
+        for text in [
+            "", " ", "a\nb", "\u{85}", "\u{202e}", "\u{2028}", "\u{61c}", "\u{200f}",
+        ] {
+            assert_eq!(in_one_line(Some(text), 2), "[dm/tac] 2 unread", "{text:?}");
+        }
+        assert_eq!(in_one_line(Some(&(longest + "x")), 0), "[dm/tac] 0 unread");
+        assert_eq!(in_one_line(None, 0), "[dm/tac] 0 unread");
+    }
+
+    #[test]
     fn a_value_is_not_read_as_a_place() {
         assert_eq!(fill("{a} {b}", &[("a", "{b}"), ("b", "x")]), "{b} x");
         assert_eq!(fill("{c} {", &[("a", "1")]), "{c} {");
@@ -110,5 +157,6 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(catalogue["doorbell.ring"], RING);
         assert_eq!(catalogue["doorbell.ring_tac"], RING_TAC);
+        assert_eq!(catalogue["wait.ring_fallback"], RING_FALLBACK);
     }
 }

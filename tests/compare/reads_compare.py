@@ -318,8 +318,6 @@ def run_cases(prepared, work, python, rust, old_traces):
                 seen.setdefault(name, []).append(side.get(signer, target, by, skew))
             seen.setdefault("a POST to /status", []).append(side.post("b", "/status?node=b"))
             seen.setdefault("a POST to /who", []).append(side.post("a", "/who"))
-            lean = [side.get("b", "/status?node=b&lean=1"), side.get("b", "/status?node=b")]
-            seen.setdefault("lean=1 is an ordinary status", []).append(lean if is_rust else None)
             after = side.table_rows()
             changed = [t for t in after if after[t] != before[t]]
             seen.setdefault("the reading changes no row", []).append((not changed, changed))
@@ -337,10 +335,6 @@ def run_cases(prepared, work, python, rust, old_traces):
 def problem_of(name, pair):
     """Why the two answers of one case differ, or ""."""
     python, rust = pair
-    if name == "lean=1 is an ordinary status":
-        fresh, plain = rust
-        fresh, plain = (fresh[0], dict(fresh[1] or {}, checked_at=NOW)), (plain[0], dict(plain[1] or {}, checked_at=NOW))
-        return "" if fresh == plain and fresh[0] == 200 else f"rust lean {fresh}, rust plain {plain}"
     if name == "the log holds no query":
         return "" if python and rust else "a log holds a query"
     if name == "the reading changes no row":

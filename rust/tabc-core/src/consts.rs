@@ -34,9 +34,6 @@ pub const B58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghi
 /// Number base of base58 text: the alphabet length.
 pub const B58_BASE: u32 = B58_ALPHABET.len() as u32;
 
-/// Length of a sha256 digest written as lowercase hex.
-pub const SHA256_HEX_LEN: usize = 64;
-
 /// Length in bytes of a raw ed25519 private key file.
 pub const SECRET_KEY_LEN: usize = 32;
 
