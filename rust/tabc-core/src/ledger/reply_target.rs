@@ -1,11 +1,9 @@
 //! The message a reply target names: which messages a node may see, the shape of a target, and
 //! finding the one message a full or a short id stands for.
 
-use super::ledger_error;
-use super::read::Snapshot;
-use crate::error::CoreError;
-use rusqlite::{params, OptionalExtension};
-use serde_json::{json, Value};
+use crate::refusal::{never, Refusal, Stopped};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::json;
 
 /// Fewest and most characters of a message id a reply target may be written with.
 const TARGET_MIN: usize = 8;
@@ -24,44 +22,6 @@ pub(super) const VISIBLE: &str = "(m.sender_id = ?1 \
     OR (m.tac_id IS NOT NULL AND EXISTS (SELECT 1 FROM tac_members tm \
         WHERE tm.tac_id = m.tac_id AND tm.member_node_id = ?1)))";
 
-/// A refused request: the sentence, a code, a message, details and whether the same request may
-/// work later ("never" or "as_is"). `internal` says what the answer must not: for an
-/// unavailable target, whether the id is "unseen" by the node or "unknown" to the ledger.
-#[derive(Debug, PartialEq)]
-pub struct Refusal {
-    pub error: String,
-    pub code: &'static str,
-    pub message: String,
-    pub details: Value,
-    pub retry: &'static str,
-    pub internal: Option<&'static str>,
-}
-
-/// Why a thread could not be given.
-#[derive(Debug)]
-pub enum ThreadError {
-    Refused(Box<Refusal>),
-    Ledger(CoreError),
-}
-
-impl From<CoreError> for ThreadError {
-    fn from(e: CoreError) -> ThreadError {
-        ThreadError::Ledger(e)
-    }
-}
-
-impl From<Box<Refusal>> for ThreadError {
-    fn from(refusal: Box<Refusal>) -> ThreadError {
-        ThreadError::Refused(refusal)
-    }
-}
-
-impl From<rusqlite::Error> for ThreadError {
-    fn from(e: rusqlite::Error) -> ThreadError {
-        ThreadError::Ledger(ledger_error(e))
-    }
-}
-
 /// Takes a reply target; returns it in lower case, or the refusal for a target of another shape.
 /// Nothing is looked up.
 fn target_shape(target: &str) -> Result<String, Box<Refusal>> {
@@ -73,110 +33,116 @@ fn target_shape(target: &str) -> Result<String, Box<Refusal>> {
     } else {
         return Ok(target.to_lowercase());
     };
-    Err(Box::new(Refusal {
-        error: format!("reply target invalid: {why}"),
-        code: "REPLY_TARGET_INVALID",
-        message: why,
-        details: json!({"field": "reply_to", "min_length": TARGET_MIN, "max_length": TARGET_MAX}),
-        retry: "never",
-        internal: None,
-    }))
+    Err(invalid(&why))
+}
+
+fn invalid(why: &str) -> Box<Refusal> {
+    never(
+        format!("reply target invalid: {why}"),
+        "REPLY_TARGET_INVALID",
+        why,
+        json!({"field": "reply_to", "min_length": TARGET_MIN, "max_length": TARGET_MAX}),
+    )
+}
+
+/// The refusal of a reply target that is not text.
+pub(super) fn not_text() -> Box<Refusal> {
+    invalid("reply_to must be a string")
 }
 
 fn unavailable(target: &str, internal: &'static str) -> Box<Refusal> {
-    Box::new(Refusal {
-        error: format!("reply target unavailable: {target}"),
-        code: "REPLY_TARGET_UNAVAILABLE",
-        message: "no message with this id that the sender sent, received, or can read in one of \
-                  its tacs"
-            .to_string(),
-        details: json!({"field": "reply_to", "target": target}),
-        retry: "never",
-        internal: Some(internal),
-    })
+    let mut refusal = never(
+        format!("reply target unavailable: {target}"),
+        "REPLY_TARGET_UNAVAILABLE",
+        "no message with this id that the sender sent, received, or can read in one of its tacs",
+        json!({"field": "reply_to", "target": target}),
+    );
+    refusal.internal = Some(internal);
+    refusal
 }
 
-fn ambiguous(target: &str, candidates: Vec<String>, total: i64) -> Box<Refusal> {
-    let more = total - candidates.len() as i64;
-    Box::new(Refusal {
-        error: format!("reply target ambiguous: {target} matches {total} messages"),
-        code: "REPLY_TARGET_AMBIGUOUS",
-        message: "type more of the id".to_string(),
-        details: json!({
+fn ambiguous(target: &str, candidates: &[String], total: i64) -> Box<Refusal> {
+    never(
+        format!("reply target ambiguous: {target} matches {total} messages"),
+        "REPLY_TARGET_AMBIGUOUS",
+        "type more of the id",
+        json!({
             "field": "reply_to",
             "target": target,
             "candidates": candidates,
-            "more": more,
+            "more": total - candidates.len() as i64,
         }),
-        retry: "never",
-        internal: None,
+    )
+}
+
+/// The one message a target names.
+#[derive(Debug)]
+pub(super) struct Found {
+    pub id: String,
+    pub thread_id: String,
+}
+
+fn found(r: &Row<'_>) -> rusqlite::Result<Found> {
+    Ok(Found {
+        id: r.get(0)?,
+        thread_id: r.get(1)?,
     })
 }
 
-impl Snapshot<'_> {
-    /// Takes a node and a reply target (a message id or a prefix of one); returns the thread id of
-    /// the one message of that node's view it names.
-    pub(super) fn thread_of(&self, node: &str, target: &str) -> Result<String, ThreadError> {
-        let target = target_shape(target)?;
-        let con = self.connection();
-        let exact = con
-            .query_row(
-                &format!("SELECT m.thread_id FROM messages m WHERE m.id = ?2 AND {VISIBLE}"),
-                params![node, target],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?;
-        if let Some(thread_id) = exact {
-            return Ok(thread_id);
-        }
-        let size = target.chars().count() as i64;
-        let by_prefix = format!("substr(m.id, 1, ?2) = ?3 AND {VISIBLE}");
-        let mut statement = con.prepare(&format!(
-            "SELECT m.id, m.thread_id FROM messages m WHERE {by_prefix} \
-              ORDER BY m.accepted_at, m.id LIMIT {}",
-            CANDIDATES_MAX + 1
-        ))?;
-        let found = statement
-            .query_map(params![node, size, target], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        match found.len() {
-            0 => Err(unavailable(&target, self.why_not_visible(&target)?).into()),
-            1 => Ok(found
+/// Takes a node and a reply target (a message id or a prefix of one); returns the one message of
+/// that node's view it names.
+pub(super) fn find(con: &Connection, node: &str, target: &str) -> Result<Found, Stopped> {
+    let target = target_shape(target)?;
+    let exact = con
+        .query_row(
+            &format!("SELECT m.id, m.thread_id FROM messages m WHERE m.id = ?2 AND {VISIBLE}"),
+            params![node, target],
+            found,
+        )
+        .optional()?;
+    if let Some(exact) = exact {
+        return Ok(exact);
+    }
+    let by_prefix = format!("substr(m.id, 1, length(?2)) = ?2 AND {VISIBLE}");
+    let mut statement = con.prepare(&format!(
+        "SELECT m.id, m.thread_id FROM messages m WHERE {by_prefix} \
+          ORDER BY m.accepted_at, m.id LIMIT {}",
+        CANDIDATES_MAX + 1
+    ))?;
+    let mut alike = statement
+        .query_map([node, &target], found)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    match (alike.pop(), alike.is_empty()) {
+        (None, _) => Err(unavailable(&target, why_not_visible(con, &target)?).into()),
+        (Some(only), true) => Ok(only),
+        (Some(last), false) => {
+            alike.push(last);
+            let total = con.query_row(
+                &format!("SELECT count(*) FROM messages m WHERE {by_prefix}"),
+                [node, &target],
+                |r| r.get(0),
+            )?;
+            let ids: Vec<String> = alike
                 .into_iter()
-                .next()
-                .map(|(_, thread)| thread)
-                .unwrap_or_default()),
-            _ => {
-                let total: i64 = con.query_row(
-                    &format!("SELECT count(*) FROM messages m WHERE {by_prefix}"),
-                    params![node, size, target],
-                    |r| r.get(0),
-                )?;
-                let ids = found
-                    .into_iter()
-                    .take(CANDIDATES_MAX)
-                    .map(|(id, _)| id)
-                    .collect();
-                Err(ambiguous(&target, ids, total).into())
-            }
+                .take(CANDIDATES_MAX)
+                .map(|one| one.id)
+                .collect();
+            Err(ambiguous(&target, &ids, total).into())
         }
     }
+}
 
-    /// Takes a checked target no message of the node's view has; returns "unseen" when another
-    /// message has it, else "unknown".
-    fn why_not_visible(&self, target: &str) -> rusqlite::Result<&'static str> {
-        let found = self
-            .connection()
-            .query_row(
-                "SELECT 1 FROM messages WHERE substr(id, 1, length(?1)) = ?1 LIMIT 1",
-                [target],
-                |_| Ok(()),
-            )
-            .optional()?;
-        Ok(if found.is_some() { "unseen" } else { "unknown" })
-    }
+/// Takes a checked target no message of the node's view has; returns "unseen" when another
+/// message has it, else "unknown".
+fn why_not_visible(con: &Connection, target: &str) -> rusqlite::Result<&'static str> {
+    let found = con
+        .query_row(
+            "SELECT 1 FROM messages WHERE substr(id, 1, length(?1)) = ?1 LIMIT 1",
+            [target],
+            |_| Ok(()),
+        )
+        .optional()?;
+    Ok(if found.is_some() { "unseen" } else { "unknown" })
 }
 
 #[cfg(test)]

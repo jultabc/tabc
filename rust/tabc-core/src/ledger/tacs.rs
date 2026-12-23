@@ -1,0 +1,111 @@
+//! Whether a node may send to a tac, and who its members are.
+
+use crate::letter::tac_id_invalid;
+use crate::refusal::{never, Refusal, Stopped};
+use crate::text::is_blank;
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::json;
+
+/// The code of the refusal of a sender that is no member.
+pub const NOT_MEMBER: &str = "TAC_NOT_MEMBER";
+
+/// Lengths of the groups of a UUID.
+const UUID_GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+
+/// Whether `text` is a UUID in lowercase with hyphens.
+fn is_uuid(text: &str) -> bool {
+    let groups: Vec<&str> = text.split('-').collect();
+    groups.iter().map(|g| g.len()).eq(UUID_GROUPS)
+        && groups
+            .concat()
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Refuses a tac that is not written as an id, that does not exist, that `sender` is no member
+/// of, or that is closed.
+pub(super) fn check(con: &Connection, sender: &str, tac: &str) -> Result<(), Stopped> {
+    if is_blank(tac) {
+        return Err(tac_id_invalid().into());
+    }
+    let closed_at: Option<Option<String>> = con
+        .query_row("SELECT closed_at FROM tacs WHERE tac_id = ?1", [tac], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(closed_at) = closed_at else {
+        return Err(if is_uuid(tac) {
+            missing(tac)
+        } else {
+            tac_id_invalid()
+        }
+        .into());
+    };
+    let member = con
+        .query_row(
+            "SELECT 1 FROM tac_members WHERE tac_id = ?1 AND member_node_id = ?2",
+            [tac, sender],
+            |_| Ok(()),
+        )
+        .optional()?;
+    if member.is_none() {
+        return Err(not_member(tac).into());
+    }
+    match closed_at.filter(|at| !at.is_empty()) {
+        Some(at) => Err(Stopped::Sentence(format!(
+            "tac '{tac}' was closed ({at}) and accepts no sends. Open a new tac and link it."
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The members of a tac that are not removed, ordered by name.
+pub(super) fn members(con: &Connection, tac: &str) -> rusqlite::Result<Vec<String>> {
+    con.prepare(
+        "SELECT member_node_id FROM tac_members WHERE tac_id = ?1 \
+          AND member_node_id NOT IN (SELECT node_id FROM removed_nodes) ORDER BY member_node_id",
+    )?
+    .query_map([tac], |r| r.get(0))?
+    .collect()
+}
+
+fn missing(tac: &str) -> Box<Refusal> {
+    never(
+        format!("no such tac: {tac}"),
+        "TAC_NOT_FOUND",
+        "no tac carries this identifier, name or previous identifier",
+        json!({"field": "tac", "given": tac}),
+    )
+}
+
+fn not_member(tac: &str) -> Box<Refusal> {
+    Box::new(Refusal {
+        error: format!("not a member of tac {tac}"),
+        code: NOT_MEMBER,
+        message: "only a member may send to a tac; ask a member to add this node".to_string(),
+        details: json!({"field": "tac", "tac": tac}),
+        retry: "after_condition",
+        internal: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_canonical_spelling_is_a_uuid() {
+        assert!(is_uuid("0a1b2c3d-0000-4000-8000-0123456789ab"));
+        for text in [
+            "",
+            "topic",
+            "0A1B2C3D-0000-4000-8000-0123456789AB",
+            "0a1b2c3d000040008000 0123456789ab",
+            "0a1b2c3d-0000-4000-8000-0123456789a",
+            "{0a1b2c3d-0000-4000-8000-0123456789ab}",
+            "0a1b2c3g-0000-4000-8000-0123456789ab",
+        ] {
+            assert!(!is_uuid(text), "{text}");
+        }
+    }
+}

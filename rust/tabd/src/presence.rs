@@ -1,12 +1,8 @@
 //! What nodes are doing, read from the terminal and from the session files of an agent product,
 //! and written to the ledger before the roster is read.
 
-use crate::clock;
 use crate::log;
-use serde_json::error::Category;
-use serde_json::value::RawValue;
-use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, ErrorKind, Read};
 use std::path::Path;
@@ -14,7 +10,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
+use tabc_core::clock;
 use tabc_core::error::CoreError;
+use tabc_core::fields::{Field, Fields, NULL};
 use tabc_core::ledger::{Activity, Ledger, Seen, Writer};
 use tabc_core::text::strip;
 
@@ -280,22 +278,17 @@ fn session_readings() -> Vec<Reading> {
 /// Takes a session file; returns what it says, `None` when it is not about a working or idle
 /// node, or why the file cannot be used. Only the fields that are used are decoded.
 fn session_reading(path: &Path) -> Result<Option<Reading>, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("cannot be read: {}", e.kind()))?;
-    let fields: HashMap<String, Box<RawValue>> =
-        serde_json::from_str(&text).map_err(|e| match e.classify() {
-            Category::Data => "is not a JSON object",
-            _ => "is not JSON text",
-        })?;
-    let field = |name| fields.get(name).map_or("null", |raw| raw.get());
-    let node = match serde_json::from_str(field("name")) {
-        Ok(Value::Null) => return Ok(None),
-        Ok(Value::String(name)) if name.is_empty() => return Ok(None),
-        Ok(Value::String(name)) => name,
+    let bytes = fs::read(path).map_err(|e| format!("cannot be read: {}", e.kind()))?;
+    let fields = Fields::read(&bytes).map_err(|why| format!("is {why}"))?;
+    let node = match fields.get("name") {
+        Field::Absent | Field::Other(NULL) => return Ok(None),
+        Field::Text(name) if name.is_empty() => return Ok(None),
+        Field::Text(name) => name,
         _ => return Err("has a name that is not text".to_string()),
     };
-    let activity = match serde_json::from_str::<Value>(field("status")) {
-        Ok(status) if status == "busy" => Activity::Busy,
-        Ok(status) if status == "idle" => Activity::Idle,
+    let activity = match fields.get("status") {
+        Field::Text(status) if status == "busy" => Activity::Busy,
+        Field::Text(status) if status == "idle" => Activity::Idle,
         _ => return Ok(None),
     };
     let modified = fs::metadata(path)
@@ -305,19 +298,21 @@ fn session_reading(path: &Path) -> Result<Option<Reading>, String> {
         node,
         activity,
         at: clock::iso_utc(clock::seconds(modified)),
-        instance: Some(process_text(field("pid"))?),
+        instance: Some(process_text(&fields)?),
     }))
 }
 
-/// Takes the `pid` of a session file as it is written in JSON; returns a text decoded, a whole
-/// number but zero as it is written, "" for any other value.
-fn process_text(pid: &str) -> Result<String, String> {
-    if pid.starts_with('"') {
-        return serde_json::from_str(pid).map_err(|_| "has a pid that is not text".to_string());
-    }
-    let digits = pid.strip_prefix('-').unwrap_or(pid);
+/// Takes the fields of a session file; returns its `pid`: a text decoded, a whole number but zero
+/// as it is written, "" for any other value.
+fn process_text(fields: &Fields) -> Result<String, String> {
+    let written = match fields.get("pid") {
+        Field::Text(text) => return Ok(text),
+        Field::BrokenText => return Err("has a pid that is not text".to_string()),
+        _ => fields.written("pid"),
+    };
+    let digits = written.strip_prefix('-').unwrap_or(written);
     let whole = digits != "0" && digits.bytes().all(|b| b.is_ascii_digit());
-    Ok(if whole { pid } else { "" }.to_string())
+    Ok(if whole { written } else { "" }.to_string())
 }
 
 #[cfg(test)]
@@ -346,8 +341,11 @@ mod tests {
             ("1e3", ""),
             ("[1]", ""),
         ] {
-            assert_eq!(process_text(pid).unwrap(), want, "{pid}");
+            let fields = Fields::read(format!(r#"{{"pid": {pid}}}"#).as_bytes()).unwrap();
+            assert_eq!(process_text(&fields).unwrap(), want, "{pid}");
         }
-        assert!(process_text(r#""\ud83d""#).is_err());
+        assert_eq!(process_text(&Fields::default()).unwrap(), "");
+        let broken = Fields::read(br#"{"pid": "\ud83d"}"#).unwrap();
+        assert!(process_text(&broken).is_err());
     }
 }

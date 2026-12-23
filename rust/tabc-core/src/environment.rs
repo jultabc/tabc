@@ -4,13 +4,18 @@ use crate::consts::CONFIG_NAME;
 use crate::paths;
 use std::env;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const HOME: &str = "HOME";
 const STATE_DIR: &str = "TABC_HOME";
 const LEDGER: &str = "TABC_DB";
+const DOORBELL_SPOOL: &str = "TABC_DOORBELL_SPOOL";
+const DOORBELL_FAIL: &str = "TABC_DOORBELL_FAIL";
 pub const BUS_URL: &str = "TABC_BUS_URL";
 pub const DOORBELL_POLL_SEC: &str = "DOORBELL_POLL_SEC";
+
+/// Where doorbell lines go below the state directory.
+const DOORBELL_DIR: [&str; 2] = ["data", "doorbell"];
 
 /// Where one installation keeps its files. Nothing is created here.
 pub struct StatePaths {
@@ -33,4 +38,21 @@ pub fn state_paths() -> io::Result<StatePaths> {
         ledger: paths::ledger_path(env::var_os(LEDGER).as_deref(), &dir),
         dir,
     })
+}
+
+/// Takes the state directory; returns the directory doorbell lines are written to.
+pub fn doorbell_spool(state_dir: &Path) -> PathBuf {
+    env::var_os(DOORBELL_SPOOL).map_or_else(
+        || {
+            DOORBELL_DIR
+                .iter()
+                .fold(state_dir.into(), |dir, part| dir.join(part))
+        },
+        PathBuf::from,
+    )
+}
+
+/// The setting that makes every doorbell fail, as it is written, when it is on.
+pub fn doorbell_must_fail() -> Option<String> {
+    (env::var_os(DOORBELL_FAIL)? == "1").then(|| format!("{DOORBELL_FAIL}=1"))
 }

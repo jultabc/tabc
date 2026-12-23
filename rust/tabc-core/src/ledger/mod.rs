@@ -1,6 +1,7 @@
 //! Access to a ledger file (`tabus.db`): reading and writing it, making a
 //! new one, and judging its shape.
 
+mod blockers;
 mod clauses;
 mod create;
 mod inbox;
@@ -8,16 +9,19 @@ mod nodes;
 mod old_traces;
 mod read;
 mod reply_target;
+mod send;
 mod sent;
 pub mod shape;
+mod tacs;
 mod thread;
 mod write;
 
 pub use create::create;
 pub use inbox::UnreadSender;
 pub use read::{Ledger, Rows, Snapshot, Value};
-pub use reply_target::{Refusal, ThreadError};
+pub use send::Sent;
 pub use sent::SENT_MOST;
+pub use tacs::NOT_MEMBER;
 pub use thread::{thread_page, Page, ThreadRow, PAGE_MAX};
 pub use write::{Activity, Seen, Writer};
 
@@ -29,16 +33,21 @@ pub fn sqlite_version() -> &'static str {
     rusqlite::version()
 }
 
-/// Takes a SQLite error; returns `LedgerBusy` when another process held the ledger, else
-/// `LedgerUnreadable`.
 fn ledger_error(e: rusqlite::Error) -> CoreError {
-    match e.sqlite_error_code() {
-        Some(
-            ErrorCode::DatabaseBusy
-            | ErrorCode::DatabaseLocked
-            | ErrorCode::FileLockingProtocolFailed,
-        ) => CoreError::LedgerBusy(e.to_string()),
-        _ => CoreError::LedgerUnreadable(e.to_string()),
+    e.into()
+}
+
+impl From<rusqlite::Error> for CoreError {
+    /// `LedgerBusy` when another process held the ledger, else `LedgerUnreadable`.
+    fn from(e: rusqlite::Error) -> CoreError {
+        match e.sqlite_error_code() {
+            Some(
+                ErrorCode::DatabaseBusy
+                | ErrorCode::DatabaseLocked
+                | ErrorCode::FileLockingProtocolFailed,
+            ) => CoreError::LedgerBusy(e.to_string()),
+            _ => CoreError::LedgerUnreadable(e.to_string()),
+        }
     }
 }
 

@@ -6,5 +6,5 @@ publish = false
 
 [dependencies]
 httparse = "1.10"
-serde_json = { version = "1.0.157", features = ["preserve_order", "raw_value"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 tabc-core = { path = "../tabc-core" }

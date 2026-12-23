@@ -1,7 +1,8 @@
 //! One thread of messages as a node sees it, drawn as a tree, and a page of that tree.
 
 use super::read::Snapshot;
-use super::reply_target::{Refusal, ThreadError, VISIBLE};
+use super::reply_target::{self, VISIBLE};
+use crate::refusal::{never, Refusal, Stopped};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -34,23 +35,21 @@ pub struct Page {
 }
 
 fn page_invalid(why: &str) -> Box<Refusal> {
-    Box::new(Refusal {
-        error: format!("thread page invalid: {why}"),
-        code: "THREAD_PAGE_INVALID",
-        message: why.to_string(),
-        details: json!({"field": "limit/after", "max_limit": PAGE_MAX}),
-        retry: "never",
-        internal: None,
-    })
+    never(
+        format!("thread page invalid: {why}"),
+        "THREAD_PAGE_INVALID",
+        why,
+        json!({"field": "limit/after", "max_limit": PAGE_MAX}),
+    )
 }
 
 impl Snapshot<'_> {
     /// Takes a node and a reply target; returns the thread the target is in as the node sees it:
     /// oldest first within each branch, parents before their replies, each row with its depth.
     /// A reply to a message the node cannot see is drawn at depth 0.
-    pub fn thread_view(&self, node: &str, target: &str) -> Result<Vec<ThreadRow>, ThreadError> {
-        let thread_id = self.thread_of(node, target)?;
+    pub fn thread_view(&self, node: &str, target: &str) -> Result<Vec<ThreadRow>, Stopped> {
         let con = self.connection();
+        let thread_id = reply_target::find(con, node, target)?.thread_id;
         let mut statement = con.prepare(&format!(
             "SELECT m.id, m.sender_id, m.subject, m.accepted_at, m.reply_to, m.tac_id, m.broadcast \
                FROM messages m WHERE m.thread_id = ?2 AND {VISIBLE} ORDER BY m.accepted_at, m.id"
@@ -96,7 +95,7 @@ impl Snapshot<'_> {
         id: &str,
         tac_id: Option<&str>,
         broadcast: bool,
-    ) -> Result<Value, ThreadError> {
+    ) -> Result<Value, Stopped> {
         let con = self.connection();
         if let Some(tac_id) = tac_id.filter(|t| !t.is_empty()) {
             let named: Option<(Option<String>, Option<String>)> = con

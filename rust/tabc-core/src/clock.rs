@@ -1,5 +1,6 @@
 //! The time on this machine's clock, written as the ledger writes it.
 
+use crate::error::CoreError;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -23,13 +24,13 @@ pub fn iso_utc(seconds: i64) -> String {
         seconds.div_euclid(SECONDS_PER_DAY),
         seconds.rem_euclid(SECONDS_PER_DAY),
     );
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day) = date_of(days);
     let (hour, minute, second) = (rest / 3600, rest % 3600 / 60, rest % 60);
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}+00:00")
 }
 
 /// Takes days since 1970-01-01; returns the year, month and day of that date.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub fn date_of(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let day_of_era = z.rem_euclid(146_097);
@@ -46,6 +47,29 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year_of_era + era * 400 + i64::from(month <= 2), month, day)
 }
 
+/// Takes a year, a month and a day; returns the days from 1970-01-01 to that date, or `None` when
+/// there is no such date.
+pub fn days_of(year: i64, month: i64, day: i64) -> Option<i64> {
+    let shifted_year = year - i64::from(month <= 2);
+    let era = shifted_year.div_euclid(400);
+    let year_of_era = shifted_year.rem_euclid(400);
+    let shifted_month = (month + 9).rem_euclid(12);
+    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    (date_of(days) == (year, month, day)).then_some(days)
+}
+
+/// The date now in the time zone of this machine, as `YYYYMMDD`.
+pub fn local_day() -> Result<String, CoreError> {
+    let con = rusqlite::Connection::open_in_memory()?;
+    Ok(
+        con.query_row("SELECT strftime('%Y%m%d', 'now', 'localtime')", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,6 +84,17 @@ mod tests {
             (-1, "1969-12-31T23:59:59+00:00"),
         ] {
             assert_eq!(iso_utc(seconds), want, "{seconds}");
+        }
+    }
+
+    #[test]
+    fn a_date_and_its_days_lead_to_each_other() {
+        for days in (-800_000..3_000_000).step_by(97) {
+            let (year, month, day) = date_of(days);
+            assert_eq!(days_of(year, month, day), Some(days));
+        }
+        for (year, month, day) in [(2030, 2, 29), (2030, 13, 1), (2030, 0, 1), (2030, 1, 0)] {
+            assert_eq!(days_of(year, month, day), None);
         }
     }
 }

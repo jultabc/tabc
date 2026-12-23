@@ -1,10 +1,12 @@
 //! What each method and path does.
 
 use crate::answer::Answer;
+use crate::doorbell::Doorbell;
 use crate::gate;
 use crate::log;
 use crate::reads;
 use crate::request::Request;
+use crate::send;
 use serde_json::json;
 use std::path::PathBuf;
 use tabc_core::ledger::Ledger;
@@ -14,6 +16,7 @@ use tabc_core::ledger::Ledger;
 pub struct Server {
     pub ledger: PathBuf,
     pub loopback: bool,
+    pub doorbell: Doorbell,
 }
 
 /// Takes the server, a request and the node it acts as.
@@ -25,6 +28,8 @@ const SIGNED: &[(&str, &str, Handler)] = &[
     ("GET", "/sent", reads::sent),
     ("GET", "/thread", reads::thread),
     ("GET", "/who", reads::who),
+    ("POST", "/send", send::send),
+    ("POST", "/send_check", send::send_check),
 ];
 
 const HEALTH: (&str, &str) = ("GET", "/health");

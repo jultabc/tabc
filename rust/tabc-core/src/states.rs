@@ -1,10 +1,14 @@
 //! The delivery states, grouped by what they mean to a reader.
 
 /// The states counted as unread: listings, status and the doorbell.
-pub const UNREAD: &[&str] = &["ACCEPTED", "CLAIMED", INJECTED];
+pub const UNREAD: &[&str] = &[ACCEPTED, CLAIMED, INJECTED];
 
 /// The unread states not yet opened; they block a send and wake a waiting session.
-pub const UNOPENED: &[&str] = &["ACCEPTED", "CLAIMED"];
+pub const UNOPENED: &[&str] = &[ACCEPTED, CLAIMED];
+
+/// The state of a new delivery, and of one that was handed out and not yet opened.
+pub const ACCEPTED: &str = "ACCEPTED";
+const CLAIMED: &str = "CLAIMED";
 
 /// The state of a delivery that was opened and not yet marked read.
 pub const INJECTED: &str = "INJECTED";

@@ -4,12 +4,14 @@ use crate::log;
 use serde_json::{json, Value};
 use std::io::{self, Write};
 use tabc_core::error::CoreError;
+use tabc_core::refusal::Refusal;
 
 /// Reason phrases of the statuses this server answers with.
 const PHRASES: &[(u16, &str)] = &[
     (200, "OK"),
     (400, "Bad Request"),
     (401, "Unauthorized"),
+    (403, "Forbidden"),
     (404, "Not Found"),
     (408, "Request Timeout"),
     (413, "Request Entity Too Large"),
@@ -55,6 +57,18 @@ impl Answer {
                 "details": details,
                 "retry": retry,
             }),
+        )
+    }
+
+    /// The answer that carries a refusal, without what it keeps for the log.
+    pub fn refused(status: u16, refusal: &Refusal) -> Answer {
+        Answer::refusal(
+            status,
+            &refusal.error,
+            refusal.code,
+            &refusal.message,
+            refusal.details.clone(),
+            refusal.retry,
         )
     }
 

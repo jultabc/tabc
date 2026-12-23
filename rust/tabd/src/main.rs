@@ -5,7 +5,7 @@
 //! it runs until a signal ends it.
 
 mod answer;
-mod clock;
+mod doorbell;
 mod gate;
 mod home;
 mod length;
@@ -19,8 +19,10 @@ mod reads;
 mod request;
 mod ring;
 mod routes;
+mod send;
 mod serve;
 
+use doorbell::Doorbell;
 use lock::NotHeld;
 use options::Options;
 use std::io;
@@ -96,6 +98,9 @@ fn run(options: &Options) -> Result<(), NotStarted> {
     let server = routes::Server {
         ledger: held.ledger.clone(),
         loopback: address.ip().is_loopback(),
+        doorbell: Doorbell {
+            spool: environment::doorbell_spool(&paths.dir),
+        },
     };
     serve::forever(&listener, server)
 }

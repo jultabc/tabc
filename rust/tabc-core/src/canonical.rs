@@ -3,7 +3,8 @@
 use crate::consts::{CANONICAL_SEPARATOR, SHA256_HEX_LEN};
 use sha2::{Digest, Sha256};
 
-fn hex_sha256(text: &str) -> String {
+/// The SHA-256 of a text in lowercase hex.
+pub fn hex_sha256(text: &str) -> String {
     let digest = Sha256::digest(text.as_bytes());
     let mut out = String::with_capacity(SHA256_HEX_LEN);
     for b in digest {

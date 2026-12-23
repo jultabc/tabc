@@ -1,7 +1,6 @@
 //! The paths that only read: `/status`, `/sent`, `/thread` and `/who`.
 
 use crate::answer::Answer;
-use crate::clock;
 use crate::log;
 use crate::presence;
 use crate::query;
@@ -9,7 +8,9 @@ use crate::request::Request;
 use crate::ring::ring_text;
 use crate::routes::Server;
 use serde_json::{json, Value};
-use tabc_core::ledger::{thread_page, Ledger, Refusal, ThreadError, PAGE_MAX, SENT_MOST};
+use tabc_core::clock;
+use tabc_core::ledger::{thread_page, Ledger, PAGE_MAX, SENT_MOST};
+use tabc_core::refusal::Stopped;
 
 /// The messages `/sent` gives when no limit is asked for.
 const SENT_DEFAULT: i64 = 20;
@@ -27,17 +28,6 @@ fn own_node(asked: &str, signer: &str, other: &str) -> Result<(), Answer> {
     } else {
         Ok(())
     }
-}
-
-fn refused(status: u16, refusal: &Refusal) -> Answer {
-    Answer::refusal(
-        status,
-        &refusal.error,
-        refusal.code,
-        &refusal.message,
-        refusal.details.clone(),
-        refusal.retry,
-    )
 }
 
 /// `GET /status`: the unread counts of the signing node, its doorbell line and the time.
@@ -98,15 +88,11 @@ pub fn thread(server: &Server, request: &Request, node: &str) -> Result<Answer, 
     let ledger = Ledger::open(&server.ledger)?;
     let rows = match ledger.snapshot()?.thread_view(node, target) {
         Ok(rows) => rows,
-        Err(ThreadError::Ledger(e)) => return Err(e.into()),
-        Err(ThreadError::Refused(refusal)) => {
-            if let Some(reason) = refusal.internal {
-                let target = refusal.details["target"].as_str().unwrap_or_default();
-                log::line(format_args!(
-                    "reply target unavailable node={node} target='{target}' reason={reason}"
-                ));
-            }
-            return Err(refused(404, &refusal));
+        Err(Stopped::Ledger(e)) => return Err(e.into()),
+        Err(Stopped::Sentence(text)) => return Err(Answer::sentence(404, &text)),
+        Err(Stopped::Refused(refusal)) => {
+            log::unavailable_target(node, &refusal);
+            return Err(Answer::refused(404, &refusal));
         }
     };
     let limit = match first("limit") {
@@ -125,7 +111,7 @@ pub fn thread(server: &Server, request: &Request, node: &str) -> Result<Answer, 
                 "checked_at": clock::now_iso(),
             }),
         )),
-        Err(refusal) => Err(refused(400, &refusal)),
+        Err(refusal) => Err(Answer::refused(400, &refusal)),
     }
 }
 

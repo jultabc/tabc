@@ -34,11 +34,7 @@ impl Snapshot<'_> {
                 [],
             )
             .map_err(ledger_error)?;
-        let pending = self.by_node::<i64>(&format!(
-            "SELECT recipient_id, COUNT(*) FROM deliveries WHERE state IN ({}) \
-             GROUP BY recipient_id",
-            states::sql_list(UNREAD)
-        ))?;
+        let pending = self.unread_counts()?;
         let opened = self.by_node::<String>("SELECT node, opened_at FROM mailbox_opens")?;
         let mut out = Vec::new();
         for row in nodes.rows {
@@ -52,6 +48,15 @@ impl Snapshot<'_> {
             out.push(Value::Object(object));
         }
         Ok(out)
+    }
+
+    /// How many unread deliveries each node has; a node with none is left out.
+    pub fn unread_counts(&self) -> Result<HashMap<String, i64>, CoreError> {
+        self.by_node(&format!(
+            "SELECT recipient_id, COUNT(*) FROM deliveries WHERE state IN ({}) \
+             GROUP BY recipient_id",
+            states::sql_list(UNREAD)
+        ))
     }
 
     /// Takes a SELECT of a node id and a value; returns the values by node.

@@ -55,6 +55,11 @@ impl Writer {
         })
     }
 
+    /// The connection it writes through.
+    pub(super) fn connection(&mut self) -> &mut Connection {
+        &mut self.con
+    }
+
     /// Takes what was seen of nodes, in the order to apply it; sets each node's activity,
     /// activity time and heartbeat in one transaction that holds the write lock from its start.
     /// A node with no row is left alone.

@@ -49,7 +49,7 @@ impl Snapshot<'_> {
 
 /// Takes states; returns the FROM and WHERE of the deliveries to `?1` in them, each with its
 /// message `m` and its tac `t`.
-fn deliveries_in(states: &[&str]) -> String {
+pub(super) fn deliveries_in(states: &[&str]) -> String {
     format!(
         "FROM deliveries d JOIN messages m ON m.id = d.message_id \
          LEFT JOIN tacs t ON t.tac_id = m.tac_id \
@@ -57,6 +57,9 @@ fn deliveries_in(states: &[&str]) -> String {
         states::sql_list(states)
     )
 }
+
+/// The condition of a message sent to nodes by name.
+pub(super) const DIRECT: &str = "m.tac_id IS NULL AND m.broadcast = 0";
 
 /// The scope of a message, as a word.
 const KIND: &str = "CASE WHEN m.tac_id IS NOT NULL THEN 'tac' \
@@ -117,7 +120,7 @@ fn unread_by(
 /// The nodes whose unopened direct mail stops `node` from sending to them.
 fn blocking_senders(con: &Connection, node: &str) -> rusqlite::Result<Vec<Value>> {
     let mut statement = con.prepare(&format!(
-        "SELECT m.sender_id, COUNT(*) {} AND m.tac_id IS NULL AND m.broadcast = 0 \
+        "SELECT m.sender_id, COUNT(*) {} AND {DIRECT} \
           GROUP BY m.sender_id ORDER BY m.sender_id",
         deliveries_in(UNOPENED)
     ))?;
