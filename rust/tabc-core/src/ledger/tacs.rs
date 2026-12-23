@@ -1,5 +1,6 @@
 //! Whether a node may send to a tac, and who its members are.
 
+use super::nodes::REMOVED;
 use crate::letter::tac_id_invalid;
 use crate::refusal::{never, Refusal, Stopped};
 use crate::text::is_blank;
@@ -61,10 +62,10 @@ pub(super) fn check(con: &Connection, sender: &str, tac: &str) -> Result<(), Sto
 
 /// The members of a tac that are not removed, ordered by name.
 pub(super) fn members(con: &Connection, tac: &str) -> rusqlite::Result<Vec<String>> {
-    con.prepare(
+    con.prepare(&format!(
         "SELECT member_node_id FROM tac_members WHERE tac_id = ?1 \
-          AND member_node_id NOT IN (SELECT node_id FROM removed_nodes) ORDER BY member_node_id",
-    )?
+          AND member_node_id NOT IN {REMOVED} ORDER BY member_node_id"
+    ))?
     .query_map([tac], |r| r.get(0))?
     .collect()
 }

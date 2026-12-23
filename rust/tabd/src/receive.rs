@@ -4,6 +4,7 @@
 use crate::answer::Answer;
 use crate::limits::{PULL_HOLD, PULL_TICK};
 use crate::query::{self, whole_number};
+use crate::reads::OWN_MAILBOX_ONLY;
 use crate::request::Request;
 use crate::routes::Server;
 use serde_json::{json, Value};
@@ -83,8 +84,7 @@ pub fn pull(server: &Server, request: &Request, node: &str) -> Result<Answer, An
 
 /// `GET /mailbox`: the titles of the node's unread mail.
 pub fn mailbox(server: &Server, request: &Request, node: &str) -> Result<Answer, Answer> {
-    let other = "a node may read only its own mailbox";
-    let limit = own_mailbox(request, node, other, TITLES_DEFAULT, TITLES_MOST)?;
+    let limit = own_mailbox(request, node, OWN_MAILBOX_ONLY, TITLES_DEFAULT, TITLES_MOST)?;
     Writer::open(&server.ledger)?.mailbox_opened(node)?;
     let ledger = Ledger::open(&server.ledger)?;
     let titles = ledger.snapshot()?.titles(node, limit)?;

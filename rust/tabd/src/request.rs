@@ -177,7 +177,7 @@ impl Head {
     fn line_limit(&self, end: usize) -> Result<(), Answer> {
         match self.lines {
             _ if end - self.line_start <= MAX_LINE_BYTES => Ok(()),
-            0 => Err(Answer::sentence(414, "Request-URI Too Long")),
+            0 => Err(Answer::phrase(414)),
             _ => Err(Answer::sentence(431, "Line too long")),
         }
     }
@@ -350,7 +350,11 @@ mod tests {
         let (mut stream, from) = listener.accept().unwrap();
         client.write_all(bytes.as_bytes()).unwrap();
         let mut there = vec![0; bytes.len()];
-        while stream.peek(&mut there).unwrap() < bytes.len() {}
+        stream.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+        let began = Instant::now();
+        while stream.peek(&mut there).unwrap() < bytes.len() {
+            assert!(began.elapsed() < SOCKET_IDLE, "the bytes did not come");
+        }
         read(&mut stream, from.ip(), Duration::ZERO)
     }
 

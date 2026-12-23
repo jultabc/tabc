@@ -9,6 +9,9 @@ use rusqlite::OptionalExtension;
 use serde_json::{json, Map, Number, Value};
 use std::collections::HashMap;
 
+/// The ids of the removed nodes, for `IN` and `NOT IN`.
+pub(super) const REMOVED: &str = "(SELECT node_id FROM removed_nodes)";
+
 /// Takes a stored value; returns it as JSON. A value JSON cannot hold is an error.
 fn json_of(column: &str, stored: Stored) -> Result<Value, CoreError> {
     let unfit = |what: &str| CoreError::LedgerUnreadable(format!("column {column} holds {what}"));
@@ -29,8 +32,7 @@ impl Snapshot<'_> {
     pub fn roster(&self) -> Result<Vec<Value>, CoreError> {
         let nodes = self
             .select(
-                "SELECT * FROM nodes WHERE node_id NOT IN (SELECT node_id FROM removed_nodes) \
-                 ORDER BY node_id",
+                &format!("SELECT * FROM nodes WHERE node_id NOT IN {REMOVED} ORDER BY node_id"),
                 [],
             )
             .map_err(ledger_error)?;

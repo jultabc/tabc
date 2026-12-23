@@ -33,15 +33,14 @@ pub fn status_answer(ledger: &Path, node: &str) -> Result<Value, CoreError> {
     Ok(answer)
 }
 
+/// The refusal of a request that reads the mailbox of another node.
+pub const OWN_MAILBOX_ONLY: &str = "a node may read only its own mailbox";
+
 /// `GET /status`: the unread counts of the signing node. With `lean=1` from this machine the node
 /// also gets a file that is kept up to date while it waits.
 pub fn status(server: &Server, request: &Request, node: &str) -> Result<Answer, Answer> {
     let query = query::plain(request.query());
-    query::own_node(
-        query.get("node").copied(),
-        node,
-        "a node may read only its own mailbox",
-    )?;
+    query::own_node(query.get("node").copied(), node, OWN_MAILBOX_ONLY)?;
     let answer = if query.get("lean") == Some(&"1") && request.from_loopback {
         server.wake.status(node, Instant::now())?
     } else {

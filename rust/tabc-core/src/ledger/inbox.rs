@@ -29,7 +29,7 @@ impl Snapshot<'_> {
             "SELECT m.sender_id, m.tac_id, COALESCE(MAX(t.name), m.tac_id), COUNT(*) \
                {} GROUP BY m.sender_id, m.tac_id \
               ORDER BY MAX(d.created_at) DESC, MAX(d.id) DESC, COUNT(*) DESC",
-            deliveries_in(UNREAD)
+            deliveries_and_tacs_in(UNREAD)
         );
         let read = || -> rusqlite::Result<Vec<UnreadSender>> {
             let mut statement = self.connection().prepare(&sql)?;
@@ -48,11 +48,19 @@ impl Snapshot<'_> {
 }
 
 /// Takes states; returns the FROM and WHERE of the deliveries to `?1` in them, each with its
-/// message `m` and its tac `t`.
+/// message `m`.
 pub(super) fn deliveries_in(states: &[&str]) -> String {
+    joined("", states)
+}
+
+/// As `deliveries_in`, each also with the tac `t` of its message.
+fn deliveries_and_tacs_in(states: &[&str]) -> String {
+    joined("LEFT JOIN tacs t ON t.tac_id = m.tac_id", states)
+}
+
+fn joined(more: &str, states: &[&str]) -> String {
     format!(
-        "FROM deliveries d JOIN messages m ON m.id = d.message_id \
-         LEFT JOIN tacs t ON t.tac_id = m.tac_id \
+        "FROM deliveries d JOIN messages m ON m.id = d.message_id {more} \
          WHERE d.recipient_id = ?1 AND d.state IN ({})",
         states::sql_list(states)
     )
@@ -135,7 +143,7 @@ fn blocking_tacs(con: &Connection, node: &str) -> rusqlite::Result<Vec<Value>> {
     let mut statement = con.prepare(&format!(
         "SELECT m.tac_id, t.name, t.closed_at, COUNT(*) {} AND m.tac_id IS NOT NULL \
           GROUP BY m.tac_id ORDER BY m.tac_id",
-        deliveries_in(UNOPENED)
+        deliveries_and_tacs_in(UNOPENED)
     ))?;
     let rows = statement.query_map([node], |r| {
         let closed_at: Option<String> = r.get(2)?;
@@ -154,7 +162,7 @@ fn oldest(con: &Connection, node: &str, states: &[&str]) -> rusqlite::Result<Val
     let sql = format!(
         "SELECT m.id, m.sender_id, m.subject, m.accepted_at, m.tac_id, d.state, t.name \
            {} ORDER BY m.accepted_at, m.rowid LIMIT 1",
-        deliveries_in(states)
+        deliveries_and_tacs_in(states)
     );
     let found = con
         .query_row(&sql, [node], |r| {

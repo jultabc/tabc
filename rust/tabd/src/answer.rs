@@ -22,6 +22,12 @@ const PHRASES: &[(u16, &str)] = &[
     (503, "Service Unavailable"),
 ];
 
+/// The phrase of a status, or "" for one this server does not answer with.
+fn phrase(status: u16) -> &'static str {
+    let found = PHRASES.iter().find(|(known, _)| *known == status);
+    found.map_or("", |(_, phrase)| phrase)
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Answer {
     pub status: u16,
@@ -36,6 +42,11 @@ impl Answer {
     /// An answer that is one sentence.
     pub fn sentence(status: u16, text: &str) -> Answer {
         Answer::new(status, json!({"error": text}))
+    }
+
+    /// An answer that says only the phrase of its status.
+    pub fn phrase(status: u16) -> Answer {
+        Answer::sentence(status, phrase(status))
     }
 
     /// A refusal: the sentence `error`, its code, a message, details, and `retry` ("never", or
@@ -89,10 +100,7 @@ impl Answer {
 
     /// Writes the answer as HTTP/1.0.
     pub fn write_to(&self, out: &mut impl Write) -> io::Result<()> {
-        let phrase = PHRASES
-            .iter()
-            .find(|(status, _)| *status == self.status)
-            .map_or("", |(_, phrase)| phrase);
+        let phrase = phrase(self.status);
         let body = self.body.to_string();
         let head = format!(
             "HTTP/1.0 {} {phrase}\r\n\

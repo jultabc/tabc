@@ -1,5 +1,6 @@
 //! What a node says of itself: that it is there, that it wants quiet, that it opened its mailbox.
 
+use super::nodes::REMOVED;
 use super::{Snapshot, Writer};
 use crate::clock;
 use crate::error::CoreError;
@@ -10,8 +11,10 @@ impl Writer {
     /// Notes that a node is there now. False when it has no row or is removed.
     pub fn beat(&mut self, node: &str) -> Result<bool, CoreError> {
         let changed = self.connection().execute(
-            "UPDATE nodes SET last_heartbeat_at = ?1 WHERE node_id = ?2 \
-                AND node_id NOT IN (SELECT node_id FROM removed_nodes)",
+            &format!(
+                "UPDATE nodes SET last_heartbeat_at = ?1 \
+                  WHERE node_id = ?2 AND node_id NOT IN {REMOVED}"
+            ),
             [&clock::now_iso(), node],
         )?;
         Ok(changed > 0)

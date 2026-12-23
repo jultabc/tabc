@@ -1,5 +1,6 @@
 //! Sending a letter: whether the ledger lets it be sent, and storing it.
 
+use super::nodes::REMOVED;
 use super::reply_target::{self, Found};
 use super::{blockers, ledger_error, tacs, Snapshot, Writer};
 use crate::canonical::hex_sha256;
@@ -13,8 +14,6 @@ use serde_json::{json, Map, Value};
 
 /// The name in `to` that stands for every other node that is not removed.
 const ALL: &str = "all";
-
-const NOT_REMOVED: &str = "node_id NOT IN (SELECT node_id FROM removed_nodes)";
 
 /// Whom a letter goes to and what it answers.
 struct Judged {
@@ -109,7 +108,7 @@ fn judge(con: &Connection, letter: &Letter) -> Result<Judged, Stopped> {
     if !is_node(con, sender, "1")? {
         return refused(format!("unregistered sender: {sender}"));
     }
-    if !is_node(con, sender, NOT_REMOVED)? {
+    if !is_node(con, sender, &format!("node_id NOT IN {REMOVED}"))? {
         return refused(format!(
             "a removed node cannot send: {sender} (restore it first)"
         ));
@@ -131,7 +130,11 @@ fn judge(con: &Connection, letter: &Letter) -> Result<Judged, Stopped> {
 /// program, or when none is left.
 fn receiving(con: &Connection, named: Vec<String>) -> Result<Vec<String>, Stopped> {
     let can = |node: &String, condition: &str| {
-        is_node(con, node, &format!("{NOT_REMOVED} AND {condition}"))
+        is_node(
+            con,
+            node,
+            &format!("node_id NOT IN {REMOVED} AND {condition}"),
+        )
     };
     let refused = |text: String| Err(Stopped::Sentence(text));
     let mut programs = Vec::new();
@@ -197,8 +200,8 @@ fn is_node(con: &Connection, node: &str, condition: &str) -> rusqlite::Result<bo
 /// Every node but `sender` that is not removed and meets a condition, ordered by name.
 fn others(con: &Connection, sender: &str, condition: &str) -> rusqlite::Result<Vec<String>> {
     con.prepare(&format!(
-        "SELECT node_id FROM nodes WHERE node_id != ?1 AND {NOT_REMOVED} AND {condition} \
-          ORDER BY node_id"
+        "SELECT node_id FROM nodes WHERE node_id != ?1 AND node_id NOT IN {REMOVED} \
+          AND {condition} ORDER BY node_id"
     ))?
     .query_map([sender], |r| r.get(0))?
     .collect()
