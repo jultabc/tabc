@@ -7,6 +7,7 @@ use serde_json::json;
 use std::io::{self, Read};
 use std::net::{IpAddr, TcpStream};
 use std::time::{Duration, Instant};
+use tabc_core::fields::Fields;
 
 const METHODS: &[&str] = &["GET", "POST"];
 
@@ -57,6 +58,11 @@ impl Request {
     /// The query after the path, without its `?`; "" when there is none.
     pub fn query(&self) -> &str {
         self.target.split_once('?').map_or("", |(_, query)| query)
+    }
+
+    /// The fields of the body; none when it is no JSON object.
+    pub fn fields(&self) -> Fields {
+        Fields::read(&self.body).unwrap_or_default()
     }
 
     /// The first value of a header as text, each byte one character; "" when it is missing.

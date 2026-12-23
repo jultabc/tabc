@@ -7,7 +7,7 @@ use crate::routes::Server;
 use serde_json::{json, Value};
 use tabc_core::base58;
 use tabc_core::clock;
-use tabc_core::fields::{Field, Fields};
+use tabc_core::fields::Field;
 use tabc_core::ledger::{Ledger, Writer, NOT_MEMBER};
 use tabc_core::letter::{self, Letter};
 use tabc_core::message_id;
@@ -15,8 +15,7 @@ use tabc_core::refusal::Stopped;
 
 /// Reads the letter of a request; 403 when it is sent in the name of another node.
 fn letter_of(request: &Request, node: &str) -> Result<Result<Letter, Stopped>, Answer> {
-    // A body that is no JSON object names no sender.
-    let fields = Fields::read(&request.body).unwrap_or_default();
+    let fields = request.fields();
     if fields.get("from") != Field::Text(node.to_string()) {
         return Err(Answer::sentence(403, "a node may send only as itself"));
     }

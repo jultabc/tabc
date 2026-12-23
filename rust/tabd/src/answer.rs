@@ -14,6 +14,7 @@ const PHRASES: &[(u16, &str)] = &[
     (403, "Forbidden"),
     (404, "Not Found"),
     (408, "Request Timeout"),
+    (409, "Conflict"),
     (413, "Request Entity Too Large"),
     (414, "Request-URI Too Long"),
     (431, "Request Header Fields Too Large"),

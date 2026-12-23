@@ -3,8 +3,8 @@
 of one it has written to itself: going back to the Python server.
 
 1. Both servers run the same requests, each on its own copy of one ledger: letters to a node, to
-   a tac, to all and in answer to one, mail handed out, opened and marked, and what nodes say of
-   themselves. The answers must be the same.
+   a tac, to all and in answer to one, mail handed out, opened and marked, tacs made and changed,
+   and what nodes say of themselves. The answers must be the same.
 2. The Python server then serves both ledgers. Its answers to every reading request of
    reads_compare, those with no signature or a wrong one too, about the new letters and the tacs,
    to a search and to requests that go on writing, and the rows at the end must be the same, and
@@ -14,7 +14,7 @@ Both parts run on a ledger that is new and on one with the traces of older versi
 
 Both servers read the machine's clock. A time while a side runs is written as <now>, one a known
 span later as <now + seconds>, the process that opened a letter as <opener>, the mark of a
-server's start as <mark>.
+server's start as <mark>, the id of the tac that is made as <made>.
 
 Every ledger is made in a new temporary directory. Exit codes: 0 all hold, 1 one of them does
 not, 2 something could not be run.
@@ -38,19 +38,27 @@ import time
 
 import harness
 from cases_send import PREPARATION
-from reads_compare import CLOCK_SLACK_SEC, STAMP, Side, ids_of, read_cases, summary
+from reads_compare import CLOCK_SLACK_SEC, STAMP, Side, ids_of, read_cases, summary, uid
 from receive_compare import OPENED_AT, OPENER, mid
 from rust_probe import ROOT, program
 from serve_compare import exchange, request, signed
 
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
 NODES = "abcdp"
+UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 DIRECTLY = {
     "integrity": "PRAGMA integrity_check",
     "foreign keys": "PRAGMA foreign_key_check",
     "the search table": "SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'tac' ORDER BY rowid",
 }
 STEPS = ("INJECTED", "READ", "PROCESSED")  # what becomes of an opened letter, in turn
+MADE = "<made>"
+CLOSED = uid(1, "8")  # what the older tac `labeltac` is converted to
+# Tacs are made and renamed only in a ledger where each has a UUID, a name and its key.
+CONVERTED = "".join(
+    f"UPDATE {table} SET tac_id = '{uid(n, '8')}' WHERE tac_id = '{old}';"
+    for n, old in enumerate(("oldtac", "labeltac")) for table in ("tacs", "tac_members", "messages")
+) + "UPDATE tacs SET name = 'labelled', name_key = 'labelled' WHERE name IS NULL;"
 STORED = range(1, 6)  # the letters the first requests store
 LEASE_SEC, SNOOZE_MIN = 120, 30
 SPANS = (0, LEASE_SEC, SNOOZE_MIN * 60)  # how much later than a request the times it writes are
@@ -59,8 +67,9 @@ ANSWERS_AFTER = {
     "/status": {200: 20, 400: 2, 401: 3, 403: 3}, "/status/": {404: 1}, "/statuses": {404: 1},
     "/sent": {200: 26, 400: 18, 401: 2, 403: 2}, "/thread": {200: 55, 400: 22, 401: 2, 403: 2, 404: 37},
     "/who": {200: 3, 401: 2}, "/mailbox": {200: 5}, "/tacs": {200: 1}, "/tac_check": {200: 1},
-    "/tac_search": {200: 2}, "/tac_lookup": {200: 2}, "/tac_messages": {200: 5, 403: 2}, "/pull": {200: 3}, "/reopen": {200: 4, 404: 1}, "/ack": {200: 12, 409: 3},
-    "/send": {200: 2, 400: 1}, "/snooze": {200: 1},
+    "/tac_search": {200: 2}, "/tac_lookup": {200: 5}, "/tac_messages": {200: 7, 403: 5}, "/pull": {200: 3}, "/reopen": {200: 4, 404: 1}, "/ack": {200: 12, 409: 3},
+    "/send": {200: 3, 400: 1}, "/snooze": {200: 1}, "/tac_create": {200: 1, 400: 1}, "/tac_add": {200: 1},
+    "/tac_rename": {200: 1}, "/tac_link": {200: 1}, "/tac_close": {200: 1, 409: 1},
 }
 
 
@@ -68,8 +77,8 @@ ANSWERS_AFTER = {
 Ask = collections.namedtuple("Ask", "node method target text by skew", defaults=("", None, 0))
 
 
-def post(node, path, **fields):
-    return Ask(node, "POST", path, json.dumps({"node": node, **fields}, ensure_ascii=False))
+def post(node, path, /, **fields):
+    return Ask(node, "POST", path, json.dumps({"node": node} | fields, ensure_ascii=False))
 
 
 def get(node, path, query=""):
@@ -94,6 +103,14 @@ def writes(ids):
         (letter("d", 5, "to all", broadcast=True), 200),
         (letter("d", 5, "to all", broadcast=True), 200),
         (get("a", "/tac_messages", f"&tac={ids['topic']}&limit=1"), 200),
+        (post("d", "/tac_create", tac="Straße 🐳", label="for this", by="d"), 200),
+        *((post("d", "/tac_add", tac=MADE, node=node, by="d"), 200) for node in "dbc"),  # Rust has made d a member
+        (post("b", "/tac_rename", tac=MADE, name="Neue STRASSE", by="b"), 200),
+        (post("a", "/tac_add", tac=ids["topic"], node="d", by="a"), 200),
+        (post("d", "/tac_link", child=MADE, parent=ids["topic"], by="d"), 200),
+        (post("b", "/tac_remove", tac=MADE, node="c", by="b"), 200),
+        (letter("d", 9, "to the tac that was made", tac=MADE), 200),
+        (post("a", "/tac_close", tac=CLOSED, summary="끝", by="a"), 200),
         (letter("a", 6, "has unread mail from b", to=["b"]), 400),
         (get("b", "/pull", "&limit=3"), 200),
         (get("c", "/pull", "&limit=50"), 200),
@@ -114,7 +131,8 @@ def after_going_back(ids):
         reads += [get(node, path) for path in ("/status", "/sent", "/mailbox")]
         reads += [get(node, "/thread", f"&id={mid(number)}") for number in STORED]
     reads += [Ask("a", "GET", path) for path in ("/tacs", "/tac_check", "/tac_search?q=tac", "/tac_search?q=nothing", "/tac_lookup?name=topic", "/tac_lookup?name=o")]
-    reads += [Ask(node, "GET", f"/tac_messages?tac={ids['topic']}") for node in NODES]
+    reads += [Ask(node, "GET", f"/tac_messages?tac={tac}") for tac in (ids["topic"], MADE) for node in NODES]
+    reads += [Ask("a", "GET", f"/tac_lookup?name={name}") for name in ("neue%20stra%C3%9Fe", "Stra%C3%9Fe", "neue")]
     return [
         *reads,
         *(get(node, "/tac_messages", f"&tac={ids['topic']}") for node in "ab"),
@@ -124,6 +142,14 @@ def after_going_back(ids):
         letter("d", 1, "another text under a stored id", to=["b"]),
         letter("d", 7, "an answer to a stored letter", to=["c"], reply_to=mid(4)),
         letter("d", 8, "to the tac again", tac=ids["topic"]),
+        letter("d", 10, "to the made tac again", tac=MADE),
+        post("d", "/tac_create", tac="NEUE STRASSE", by="d"),
+        post("d", "/tac_create", tac="Straße 🐳", by="d"),
+        post("d", "/tac_add", tac=MADE, node="a", by="d"),
+        post("d", "/tac_rename", tac=MADE, name="again", by="d"),
+        post("d", "/tac_link", child=MADE, parent=ids["topic"], by="d"),
+        post("a", "/tac_close", tac=CLOSED, by="a"),
+        post("d", "/tac_close", tac=MADE, summary="done", by="d"),
         post("d", "/snooze"),
         *(get(node, "/status") for node in NODES),
     ]
@@ -134,11 +160,12 @@ class Written:
 
     def __init__(self, prepared, directory, build, old_traces):
         self.side = Side(prepared, directory, build, True, old_traces)
-        self.side.world.running = True
+        self.side.world.running, self.made = True, []
         self.side.world.epoch = int(time.time())
         with contextlib.closing(sqlite3.connect(self.side.world.db)) as con:
             con.create_function("sha256", 1, lambda body: hashlib.sha256(body.encode("utf-8")).hexdigest())
             con.execute("UPDATE messages SET body_hash = sha256(body), schema_version = 'tabus.v1'")
+            con.executescript(CONVERTED)
             con.commit()
 
     def plain(self, value):
@@ -155,6 +182,8 @@ class Written:
             return match[0]
 
         text = STAMP.sub(word, json.dumps(value, ensure_ascii=False))
+        for number, made in enumerate(self.made):
+            text = text.replace(made, MADE + "again" * number)
         text = OPENED_AT.sub('"<opened>"', OPENER.sub('"claimed_by": "<opener>"', text))
         text = re.sub(r'"remain_sec": \d+', '"remain_sec": 0', text)
         return json.loads(re.sub(r'"boot": "[0-9a-f]{16}"', '"boot": "<mark>"', text))
@@ -163,8 +192,17 @@ class Written:
         if asked.target == "/send":
             time.sleep(1 - time.time() % 1)  # each letter gets a second of its own
         self.side.world.epoch = int(time.time())
+        if self.made:
+            asked = asked._replace(target=asked.target.replace(MADE, self.made[0]), text=asked.text.replace(MADE, self.made[0]))
         raw = request(asked.method, asked.target) if asked.by == "" else signed(self.side.world, *asked[:4], by=asked.by, skew=asked.skew)
-        return self.plain(list(exchange(self.side.world.port, [raw])))
+        status, body = exchange(self.side.world.port, [raw])
+        if asked.target == "/tac_create" and status == 200:
+            self.made.append(UUID.search(body["msg"])[0])
+        body = self.plain(body)
+        for by_id in ((body or {}).get("tacs"), ((body or {}).get("blocking") or {}).get("tac")):
+            if by_id:  # an id each server chose decides the order
+                by_id.sort(key=json.dumps)
+        return [status, body]
 
     def run(self, requests, server=None):
         """The answers of `server`, or of the one this copy was made for."""

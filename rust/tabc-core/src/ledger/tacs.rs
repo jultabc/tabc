@@ -7,7 +7,7 @@ use crate::text::is_blank;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 
-/// The code of the refusal of a sender that is no member.
+/// The code of the refusal of a node that is no member.
 pub const NOT_MEMBER: &str = "TAC_NOT_MEMBER";
 
 /// Lengths of the groups of a UUID.
@@ -33,10 +33,10 @@ pub(super) fn is_uuid(text: &str) -> bool {
 /// of, or that is closed.
 pub(super) fn check(con: &Connection, sender: &str, tac: &str) -> Result<(), Stopped> {
     let Some(state) = state(con, tac)? else {
-        return Err(missing(tac).into());
+        return Err(missing(tac, format!("no such tac: {tac}")).into());
     };
     if !is_member(con, tac, sender)? {
-        return Err(not_member(tac).into());
+        return Err(not_member(tac, "send to").into());
     }
     match state.closed_at.filter(|at| !at.is_empty()) {
         Some(at) => Err(Stopped::Sentence(format!(
@@ -102,20 +102,22 @@ pub(super) fn members(con: &Connection, tac: &str) -> rusqlite::Result<Vec<Strin
     .collect()
 }
 
-fn missing(tac: &str) -> Box<Refusal> {
+/// The refusal of an id no tac has, with its sentence.
+pub(super) fn missing(tac: &str, sentence: String) -> Box<Refusal> {
     never(
-        format!("no such tac: {tac}"),
+        sentence,
         "TAC_NOT_FOUND",
         "no tac carries this identifier, name or previous identifier",
         json!({"field": "tac", "given": tac}),
     )
 }
 
-fn not_member(tac: &str) -> Box<Refusal> {
+/// The refusal of a node that is no member of a tac and wanted to `act` it.
+pub(super) fn not_member(tac: &str, act: &str) -> Box<Refusal> {
     Box::new(Refusal {
         error: format!("not a member of tac {tac}"),
         code: NOT_MEMBER,
-        message: "only a member may send to a tac; ask a member to add this node".to_string(),
+        message: format!("only a member may {act} a tac; ask a member to add this node"),
         details: json!({"field": "tac", "tac": tac}),
         retry: "after_condition",
         internal: None,

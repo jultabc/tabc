@@ -52,6 +52,7 @@ INSERT INTO tacs(tac_id, name, name_key, created_at) VALUES ('{PAIR}', 'pair', '
 INSERT INTO tac_members(tac_id, member_node_id, added_at) VALUES ('{PAIR}', 'a', 'x'), ('{PAIR}', 'all', 'x');
 """
 GHOST_OF = "INSERT INTO tac_members(tac_id, member_node_id, added_at) VALUES ('{tac}', 'ghost', 'x');"  # no row in nodes
+WITH_OTHERS = f"INSERT INTO tac_members(tac_id, member_node_id, added_at) VALUES ('{WITH_PROGRAM}', 'b', 'x'), ('{WITH_PROGRAM}', 'd', 'x');"
 OTHERS_GONE = "INSERT INTO removed_nodes(node_id, removed_at) VALUES ('b', 'x'), ('c', 'x'), ('d', 'x');"
 SEED = f"""
 INSERT INTO tacs(tac_id, name, name_key, created_at, closed_at) VALUES
@@ -114,7 +115,7 @@ def cases(topic):
         "a reply, ambiguous": body(**{"from": "b"}, to=["a"], reply_to="0000000"  + "0"), "a tac": body(tac=topic), "a tac, to not looked at": body(tac=topic, to=5),
         "a tac, null": body(tac=None), "a tac by its name": body(tac="topic"), "a tac, blank": body(tac=" "), "a tac that is none": body(tac=NO_TAC),
         "a tac, upper case": body(tac=topic.upper() + "A"), "a tac that is closed": body(tac=CLOSED), "a tac of its own": body(tac=ALONE),
-        "a tac with a program": body(tac=WITH_PROGRAM), "a tac that waits": body(tac=WAITING), "a tac, a number": body(tac=5),
+        "a tac that waits": body(tac=WAITING), "a tac, a number": body(tac=5),
         "everyone": body(broadcast=True), "everyone, to not looked at": body(broadcast=True, to={"b": 1}), "not everyone": body(broadcast=False),
         "everyone, null": body(broadcast=None), "everyone and a tac": body(broadcast=True, tac=topic),
         "everyone from d": body(**{"from": "d"}, broadcast=True), "everyone from a program": body(**{"from": "p"}, broadcast=True),
@@ -171,6 +172,7 @@ def intended(topic):
     """{name: (body, code, status of /send)}. The tac cases of a sender that is no member are here too."""
     found = {f"{field} is {raw}": (body(f'"{field}": {raw}'), code, 400) for field, raw, code in INTENDED}
     found["no member of the tac"] = (body(**{"from": "c"}, tac=topic), "TAC_NOT_MEMBER", 403)
+    found["a tac with a program alone"] = (body(tac=WITH_PROGRAM), f"tac '{WITH_PROGRAM}': no valid members once the sender is excluded", 400)
     found["no member of a closed tac"] = (body(**{"from": "c"}, tac=CLOSED), "TAC_NOT_MEMBER", 403)
     found["tac empty and everyone"] = (body('"tac": ""', broadcast=True), TAC_ID, 400)
     found["NaN unused"] = (body('"other": NaN'), "a node may send only as itself", 403)
@@ -181,7 +183,7 @@ def intended(topic):
 def spool_lines(world):
     lines = []
     for name in sorted(os.listdir(world.spool)) if os.path.isdir(world.spool) else []:
-        if name != time.strftime("%Y%m%d") + ".jsonl":
+        if name != time.strftime("%Y%m%d", time.gmtime()) + ".jsonl":  # the servers run with TZ=UTC
             raise harness.Unmeasured(f"unexpected doorbell file: {name}")
         with open(os.path.join(world.spool, name), encoding="utf-8") as fh:
             lines += [json.loads(line) for line in fh]
@@ -327,6 +329,20 @@ def one_named_all(python, rust, given, more, spread):
     return "" if good else f"python {seen[0]}, rust {seen[1]}"
 
 
+def past_a_program(python, rust):
+    """Why a letter to a tac with a program node does not go to the other members alone from Rust,
+    or why Python does not refuse it, or ""."""
+    seen = []
+    for sender in (python, rust):
+        observed = sender.observe((body(tac=WITH_PROGRAM, to=...),), more=WITH_OTHERS)
+        (checked, preview), (status, answer) = observed["check"], observed["answers"][0]
+        to = sorted(d["recipient_id"] for d in observed["rows"]["deliveries"] if d["message_id"] == MID)
+        rung = [line["recipient"] for line in observed["rings"]]
+        seen.append((checked, preview["would_send"], preview.get("recipients"), status, answer.get("info", {}).get("recipients"), to, rung, observed["clean"]))
+    good = seen == [(200, False, None, 400, None, [], [], True), (200, True, ["b", "d"], 200, ["b", "d"], ["b", "d"], ["b,d"], True)]
+    return "" if good else f"python {seen[0]}, rust {seen[1]}"
+
+
 def no_node_but_the_sender(python, rust):
     """Why a tac whose other members have no row in nodes is not refused with 400 and no change by
     both, each with its own sentence, or ""."""
@@ -468,6 +484,7 @@ def main():
             ("everyone is the node all", body(broadcast=True), OTHERS_GONE, []),
         ):
             found.append((name, one_named_all(python, rust, given, more, spread)))
+        found.append(("a tac with a program among others", past_a_program(python, rust)))
         found.append(("a tac whose other members are no nodes", no_node_but_the_sender(python, rust)))
         ghost = GHOST_OF.format(tac=topic)
         found.append(("a tac with a member that is no node", differing(*(b.observe((body(tac=topic, to=...),), more=ghost) for b in (python, rust)))))

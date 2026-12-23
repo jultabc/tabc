@@ -45,8 +45,7 @@ fn own_mailbox(
 
 /// Reads the fields of a request about the node that signed it; 403 when it names another.
 fn own_fields(request: &Request, node: &str) -> Result<Fields, Answer> {
-    // A body that is no JSON object names no node.
-    let fields = Fields::read(&request.body).unwrap_or_default();
+    let fields = request.fields();
     if fields.get("node") == Field::Text(node.to_string()) {
         Ok(fields)
     } else {

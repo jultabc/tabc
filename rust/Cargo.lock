@@ -626,6 +626,7 @@ dependencies = [
  "ed25519-dalek",
  "icu_casemap",
  "icu_normalizer",
+ "icu_properties",
  "rusqlite",
  "serde",
  "serde_json",

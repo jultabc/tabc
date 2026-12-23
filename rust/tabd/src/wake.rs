@@ -2,19 +2,20 @@
 
 use crate::home::{MODE as DIR_MODE, OF_OTHERS};
 use crate::log;
+use crate::random;
 use crate::reads::status_answer;
 use crate::ring;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
-use tabc_core::canonical::{hex, hex_sha256};
+use tabc_core::canonical::hex_sha256;
 use tabc_core::error::CoreError;
 use tabc_core::states::UNOPENED;
 
@@ -35,8 +36,6 @@ const TMP_BYTES: usize = 4;
 /// How often every file is written, and how long after a request its node is written.
 const EVERY: Duration = Duration::from_secs(2);
 const KEPT: Duration = Duration::from_secs(600);
-
-const RANDOM: &str = "/dev/urandom";
 
 /// Counts the mail of a node: takes the ledger and the node, returns its `/status` answer.
 type Count = fn(&Path, &str) -> Result<Value, CoreError>;
@@ -75,7 +74,7 @@ impl Wake {
             port_dir: wake_dir.join(port.to_string()),
             shown_dir: format!("{DIR_NAME}/{port}"),
             wake_dir,
-            boot: random_hex(BOOT_BYTES)?,
+            boot: random::hexadecimal::<BOOT_BYTES>()?,
             owner: owner_of_new_files(state_dir)?,
             count: status_answer,
             nodes: Mutex::new(HashMap::new()),
@@ -177,7 +176,7 @@ impl Wake {
             }
         }
         let name = &hex_sha256(node)[..NAME_CHARS];
-        random_hex(TMP_BYTES)
+        random::hexadecimal::<TMP_BYTES>()
             .and_then(|random| {
                 let new = self.port_dir.join(format!("{name}.{random}.tmp"));
                 replace(&new, &self.port_dir.join(name), line)
@@ -227,17 +226,13 @@ fn replace(new: &Path, target: &Path, text: &str) -> io::Result<()> {
 
 /// The user id that a file made in this directory gets.
 fn owner_of_new_files(dir: &Path) -> io::Result<u32> {
-    let path = dir.join(format!("{DIR_NAME}.{}.tmp", random_hex(TMP_BYTES)?));
+    let path = dir.join(format!(
+        "{DIR_NAME}.{}.tmp",
+        random::hexadecimal::<TMP_BYTES>()?
+    ));
     let owner = new_file(&path)?.metadata().map(|made| made.uid());
     fs::remove_file(&path)?;
     owner
-}
-
-/// So many random bytes, in lowercase hexadecimal.
-fn random_hex(size: usize) -> io::Result<String> {
-    let mut bytes = vec![0; size];
-    File::open(RANDOM)?.read_exact(&mut bytes)?;
-    Ok(hex(&bytes))
 }
 
 #[cfg(test)]

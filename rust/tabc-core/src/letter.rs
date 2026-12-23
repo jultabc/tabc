@@ -1,7 +1,7 @@
 //! A letter as a sender asks for it to be sent, and the checks that need no ledger.
 
 use crate::expiry;
-use crate::fields::{Field, Fields, BOOLEAN, NULL};
+use crate::fields::{not_utf8, wrong_type, Field, Fields, Wanted, A_TEXT, BOOLEAN, NULL};
 use crate::refusal::{never, Refusal, Stopped};
 use crate::text::is_blank;
 use serde_json::json;
@@ -16,9 +16,6 @@ const PRIORITY_DEFAULT: &str = "next";
 /// The sentence of a body that is missing and of one that is too large.
 const BODY_MISSING_OR_TOO_LARGE: &str = "body is missing or too large";
 
-/// What a field must be: in the sentence of a refusal, and in its message.
-type Wanted = (&'static str, &'static str);
-const A_TEXT: Wanted = ("a string", "a JSON string");
 const TRUE_OR_FALSE: Wanted = ("true or false", "JSON true or false");
 const TEXTS: Wanted = (
     "a string or a list of strings",
@@ -63,9 +60,9 @@ pub struct Letter {
 /// Takes the sender and the fields of its request; returns the letter, or the first refusal.
 pub fn read(sender: &str, fields: &Fields) -> Result<Letter, Stopped> {
     let (subject, body) = subject_and_body(fields)?;
-    let message_id = optional_text(fields, "message_id")?;
-    let thread_id = optional_text(fields, "thread_id")?;
-    let expires_at = optional_text(fields, "expires_at")?;
+    let message_id = fields.optional_text("message_id")?;
+    let thread_id = fields.optional_text("thread_id")?;
+    let expires_at = fields.optional_text("expires_at")?;
     let audience = audience(fields)?;
     let priority = priority(fields)?;
     let expires_at = match expires_at {
@@ -155,7 +152,7 @@ fn audience(fields: &Fields) -> Result<Audience, Box<Refusal>> {
     let everyone = match fields.get("broadcast") {
         Field::Absent | Field::Other(NULL) => false,
         Field::Other(BOOLEAN) => fields.is_true("broadcast"),
-        other => return Err(wrong_type("broadcast", TRUE_OR_FALSE, name_of(&other))),
+        other => return Err(wrong_type("broadcast", TRUE_OR_FALSE, other.type_name())),
     };
     let tac = match fields.get("tac") {
         Field::Absent | Field::Other(NULL) => None,
@@ -177,14 +174,14 @@ fn nodes(fields: &Fields) -> Result<Vec<String>, Box<Refusal>> {
             .into_iter()
             .map(|item| match item {
                 Field::Text(node) => Ok(node),
-                other => Err(wrong_type("to", TEXTS, name_of(&other))),
+                other => Err(wrong_type("to", TEXTS, other.type_name())),
             })
             .collect();
     }
     match fields.get("to") {
         Field::Absent => Ok(Vec::new()),
         Field::Text(names) => Ok(names.chars().map(String::from).collect()),
-        other => Err(wrong_type("to", TEXTS, name_of(&other))),
+        other => Err(wrong_type("to", TEXTS, other.type_name())),
     }
 }
 
@@ -197,46 +194,8 @@ fn priority(fields: &Fields) -> Result<String, Box<Refusal>> {
             let details = json!({"field": "priority", "allowed": PRIORITIES});
             Err(never(text.clone(), "FIELD_VALUE_INVALID", text, details))
         }
-        other => Err(wrong_type("priority", A_TEXT, name_of(&other))),
+        other => Err(wrong_type("priority", A_TEXT, other.type_name())),
     }
-}
-
-fn optional_text(fields: &Fields, name: &str) -> Result<Option<String>, Box<Refusal>> {
-    match fields.get(name) {
-        Field::Absent | Field::Other(NULL) => Ok(None),
-        Field::Text(text) => Ok(Some(text)),
-        other => Err(wrong_type(name, A_TEXT, name_of(&other))),
-    }
-}
-
-/// The name of the JSON type of a field.
-fn name_of(field: &Field) -> &'static str {
-    match field {
-        Field::Absent => NULL,
-        Field::Text(_) | Field::BrokenText => "string",
-        Field::Other(name) => name,
-    }
-}
-
-fn wrong_type(field: &str, wanted: Wanted, received: &str) -> Box<Refusal> {
-    never(
-        format!("{field} must be {}", wanted.0),
-        "FIELD_TYPE_INVALID",
-        format!("{field} must be {}; received {received}", wanted.1),
-        json!({"field": field, "received": received}),
-    )
-}
-
-fn not_utf8(field: &str) -> Box<Refusal> {
-    never(
-        format!("{field} is not valid UTF-8 text"),
-        "FIELD_ENCODING_INVALID",
-        format!(
-            "{field} contains characters that cannot be encoded as UTF-8, such as an unpaired \
-             surrogate"
-        ),
-        json!({"field": field}),
-    )
 }
 
 fn blank(field: &str, code: &'static str) -> Box<Refusal> {

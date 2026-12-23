@@ -8,6 +8,7 @@ use crate::reads;
 use crate::receive;
 use crate::request::Request;
 use crate::send;
+use crate::tac_changes;
 use crate::tacs;
 use crate::wake::Wake;
 use serde_json::json;
@@ -46,6 +47,12 @@ const SIGNED: &[(&str, &str, Handler)] = &[
     ("POST", "/snooze", receive::snooze),
     ("POST", "/send", send::send),
     ("POST", "/send_check", send::send_check),
+    ("POST", "/tac_create", tac_changes::create),
+    ("POST", "/tac_add", tac_changes::add),
+    ("POST", "/tac_remove", tac_changes::remove),
+    ("POST", "/tac_rename", tac_changes::rename),
+    ("POST", "/tac_close", tac_changes::close),
+    ("POST", "/tac_link", tac_changes::link),
 ];
 
 const HEALTH: (&str, &str) = ("GET", "/health");

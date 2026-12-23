@@ -1,6 +1,6 @@
 //! Sending a letter: whether the ledger lets it be sent, and storing it.
 
-use super::nodes::REMOVED;
+use super::nodes::{standing, Standing, REMOVED};
 use super::reply_target::{self, Found};
 use super::{blockers, ledger_error, tacs, Snapshot, Writer};
 use crate::canonical::hex_sha256;
@@ -105,13 +105,14 @@ impl Row {
 fn judge(con: &Connection, letter: &Letter) -> Result<Judged, Stopped> {
     let sender = letter.sender.as_str();
     let refused = |text: String| Err(Stopped::Sentence(text));
-    if !is_node(con, sender, "1")? {
-        return refused(format!("unregistered sender: {sender}"));
-    }
-    if !is_node(con, sender, &format!("node_id NOT IN {REMOVED}"))? {
-        return refused(format!(
-            "a removed node cannot send: {sender} (restore it first)"
-        ));
+    match standing(con, sender)? {
+        Standing::Unregistered => return refused(format!("unregistered sender: {sender}")),
+        Standing::Removed => {
+            return refused(format!(
+                "a removed node cannot send: {sender} (restore it first)"
+            ))
+        }
+        Standing::Active => {}
     }
     let parent = match &letter.reply_to {
         ReplyTo::Nothing => None,
@@ -158,7 +159,8 @@ fn receiving(con: &Connection, named: Vec<String>) -> Result<Vec<String>, Stoppe
     Ok(recipients)
 }
 
-/// The nodes a letter names, those that cannot receive included.
+/// The nodes a letter names, those that cannot receive included. A tac names its members but the
+/// sender and the program nodes.
 fn named(con: &Connection, letter: &Letter) -> Result<Vec<String>, Stopped> {
     let sender = letter.sender.as_str();
     match &letter.audience {
@@ -171,8 +173,12 @@ fn named(con: &Connection, letter: &Letter) -> Result<Vec<String>, Stopped> {
         Audience::Tac(tac) => {
             tacs::check(con, sender, tac)?;
             blockers::check_tac(con, sender, tac)?;
-            let mut members = tacs::members(con, tac)?;
-            members.retain(|member| member != sender);
+            let mut members = Vec::new();
+            for member in tacs::members(con, tac)? {
+                if member != sender && !is_node(con, &member, "is_program = 1")? {
+                    members.push(member);
+                }
+            }
             if members.is_empty() {
                 return Err(Stopped::Sentence(format!(
                     "tac '{tac}': no valid members once the sender is excluded"

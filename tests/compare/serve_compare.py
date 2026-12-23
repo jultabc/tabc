@@ -98,8 +98,9 @@ CREATE UNIQUE INDEX ux_tab_routes_target_active ON tab_routes(target) WHERE revo
 
 def exchange(port, chunks, end=False, all_sent=False):
     """Sends the chunks (bytes, or seconds to wait); returns (status, JSON or None) of the
-    answer, or NO_ANSWER when none came. `end`: nothing more will be sent after them. `all_sent`:
-    an answer counts only when every chunk could be sent, as for a client that sends first."""
+    answer, or NO_ANSWER when none came or its status has no words after it. `end`: nothing more
+    will be sent after them. `all_sent`: an answer counts only when every chunk could be sent, as
+    for a client that sends first."""
     got = b""
     with contextlib.suppress(OSError):
         with socket.create_connection(("127.0.0.1", port), ANSWER_LIMIT_SEC) as s:
@@ -114,7 +115,7 @@ def exchange(port, chunks, end=False, all_sent=False):
             while more := s.recv(65536):
                 got += more
     head, _, body = got.partition(b"\r\n\r\n")
-    status = re.match(rb"HTTP/1\.0 (\d{3}) ", head)
+    status = re.match(rb"HTTP/1\.0 (\d{3}) [A-Z]", head)
     if not status:
         return NO_ANSWER
     try:

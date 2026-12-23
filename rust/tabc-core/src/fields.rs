@@ -1,6 +1,9 @@
-//! The fields of a JSON object, each decoded only when it is asked for.
+//! The fields of a JSON object, each decoded only when it is asked for, and the refusals of a field
+//! that holds another type than it must.
 
+use crate::refusal::{never, Refusal};
 use serde_json::error::Category;
+use serde_json::json;
 use serde_json::value::RawValue;
 use std::collections::HashMap;
 use std::fmt;
@@ -15,6 +18,21 @@ pub enum Field {
     /// A value of another JSON type, by the name of that type.
     Other(&'static str),
 }
+
+impl Field {
+    /// The name of the JSON type of the field; of one that is absent, that of null.
+    pub(crate) fn type_name(&self) -> &'static str {
+        match self {
+            Field::Absent => NULL,
+            Field::Text(_) | Field::BrokenText => "string",
+            Field::Other(name) => name,
+        }
+    }
+}
+
+/// What a field must be: in the sentence of a refusal, and in its message.
+pub(crate) type Wanted = (&'static str, &'static str);
+pub(crate) const A_TEXT: Wanted = ("a string", "a JSON string");
 
 pub const NULL: &str = "null";
 pub const BOOLEAN: &str = "boolean";
@@ -68,6 +86,16 @@ impl Fields {
             .map_or(Field::Absent, |raw| decoded(raw.get()))
     }
 
+    /// The text of a field; `None` when it is absent or null. Refuses any other value.
+    pub fn optional_text(&self, name: &str) -> Result<Option<String>, Box<Refusal>> {
+        match self.get(name) {
+            Field::Absent | Field::Other(NULL) => Ok(None),
+            Field::Text(text) => Ok(Some(text)),
+            Field::BrokenText => Err(not_utf8(name)),
+            other => Err(wrong_type(name, A_TEXT, other.type_name())),
+        }
+    }
+
     /// The value of a field as it is written in JSON; "" when it is absent.
     pub fn written(&self, name: &str) -> &str {
         self.0.get(name).map_or("", |raw| raw.get())
@@ -84,6 +112,27 @@ impl Fields {
         let items: Vec<Box<RawValue>> = serde_json::from_str(raw).ok()?;
         Some(items.iter().map(|item| decoded(item.get())).collect())
     }
+}
+
+pub(crate) fn wrong_type(field: &str, wanted: Wanted, received: &str) -> Box<Refusal> {
+    never(
+        format!("{field} must be {}", wanted.0),
+        "FIELD_TYPE_INVALID",
+        format!("{field} must be {}; received {received}", wanted.1),
+        json!({"field": field, "received": received}),
+    )
+}
+
+pub(crate) fn not_utf8(field: &str) -> Box<Refusal> {
+    never(
+        format!("{field} is not valid UTF-8 text"),
+        "FIELD_ENCODING_INVALID",
+        format!(
+            "{field} contains characters that cannot be encoded as UTF-8, such as an unpaired \
+             surrogate"
+        ),
+        json!({"field": field}),
+    )
 }
 
 /// Takes one JSON value as it is written.

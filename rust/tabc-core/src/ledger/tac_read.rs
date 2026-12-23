@@ -37,6 +37,24 @@ struct Identity {
     key: Option<String>,
 }
 
+fn identities(con: &Connection) -> rusqlite::Result<Vec<Identity>> {
+    con.prepare("SELECT tac_id, name, name_key FROM tacs")?
+        .query_map([], |r| {
+            Ok(Identity {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                key: r.get(2)?,
+            })
+        })?
+        .collect()
+}
+
+/// How many tacs lack a name, its key or an id that is a UUID.
+pub(super) fn not_converted(con: &Connection) -> rusqlite::Result<usize> {
+    let whole = |tac: &Identity| tac.name.is_some() && tac.key.is_some() && tacs::is_uuid(&tac.id);
+    Ok(identities(con)?.iter().filter(|t| !whole(t)).count())
+}
+
 impl Snapshot<'_> {
     /// Every tac with the number of its members, ordered by id, as JSON objects.
     pub fn tacs(&self) -> Result<Vec<Value>, CoreError> {
@@ -55,9 +73,7 @@ impl Snapshot<'_> {
 
     /// How many tacs lack a name, its key or an id that is a UUID.
     pub fn tacs_not_converted(&self) -> Result<usize, CoreError> {
-        let whole =
-            |tac: &Identity| tac.name.is_some() && tac.key.is_some() && tacs::is_uuid(&tac.id);
-        Ok(self.identities()?.iter().filter(|t| !whole(t)).count())
+        Ok(not_converted(self.connection())?)
     }
 
     /// The tacs whose stored key is not the one of their name, as JSON objects. Their own name
@@ -68,23 +84,10 @@ impl Snapshot<'_> {
             (tac.key.as_ref() != Some(&tac_name::key(&name)))
                 .then(|| json!({"tac_id": tac.id, "name": name, "stored_key": tac.key}))
         };
-        Ok(self.identities()?.into_iter().filter_map(wrong).collect())
-    }
-
-    fn identities(&self) -> Result<Vec<Identity>, CoreError> {
-        let read = || -> rusqlite::Result<Vec<Identity>> {
-            self.connection()
-                .prepare("SELECT tac_id, name, name_key FROM tacs")?
-                .query_map([], |r| {
-                    Ok(Identity {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        key: r.get(2)?,
-                    })
-                })?
-                .collect()
-        };
-        Ok(read()?)
+        Ok(identities(self.connection())?
+            .into_iter()
+            .filter_map(wrong)
+            .collect())
     }
 
     /// Takes text; returns the tac whose name it is, and up to `SIMILAR_MOST` others whose name

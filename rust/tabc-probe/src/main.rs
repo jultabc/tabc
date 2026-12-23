@@ -78,6 +78,12 @@ fn refused(e: CoreError) -> ExitCode {
     })
 }
 
+/// Prints why something could not be read; returns the exit code for it.
+fn unreadable(why: impl std::fmt::Display) -> ExitCode {
+    eprintln!("{why}");
+    ExitCode::from(EXIT_REFUSED)
+}
+
 fn secret_from(o: &Opts) -> Result<[u8; tabc_core::consts::SECRET_KEY_LEN], ExitCode> {
     key::read_secret(need_path(o, "--home")?, need(o, "--node")?).map_err(refused)
 }
@@ -94,15 +100,10 @@ fn run(args: &[OsString]) -> Result<String, ExitCode> {
             Ok(ok.to_string())
         }
         "ledger-dump" => dump::ledger(need_path(&o, "--db")?).map_err(refused),
-        "name-keys" => names::keys(need_path(&o, "--names")?).map_err(|e| {
-            eprintln!("{e}");
-            ExitCode::from(EXIT_REFUSED)
-        }),
+        "name-keys" => names::keys(need_path(&o, "--names")?).map_err(unreadable),
+        "name-refusals" => names::refusals(need_path(&o, "--names")?).map_err(unreadable),
         "settings" => settings::read(need_path(&o, "--config")?).map_err(refused),
-        "state-paths" => settings::state_paths().map_err(|e| {
-            eprintln!("{e}");
-            ExitCode::from(EXIT_REFUSED)
-        }),
+        "state-paths" => settings::state_paths().map_err(unreadable),
         _ => Err(ExitCode::from(EXIT_USAGE)),
     }
 }

@@ -15,6 +15,7 @@ mod log;
 mod options;
 mod presence;
 mod query;
+mod random;
 mod reads;
 mod receive;
 mod request;
@@ -22,6 +23,7 @@ mod ring;
 mod routes;
 mod send;
 mod serve;
+mod tac_changes;
 mod tacs;
 mod wake;
 

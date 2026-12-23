@@ -5,12 +5,35 @@ use super::read::Snapshot;
 use crate::error::CoreError;
 use crate::states::{self, UNREAD};
 use rusqlite::types::FromSql;
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 /// The ids of the removed nodes, for `IN` and `NOT IN`.
 pub(super) const REMOVED: &str = "(SELECT node_id FROM removed_nodes)";
+
+/// What the ledger has under the name of a node.
+#[derive(Debug, PartialEq)]
+pub(super) enum Standing {
+    Unregistered,
+    Removed,
+    Active,
+}
+
+pub(super) fn standing(con: &Connection, node: &str) -> rusqlite::Result<Standing> {
+    let removed = con
+        .query_row(
+            &format!("SELECT node_id IN {REMOVED} FROM nodes WHERE node_id = ?1"),
+            [node],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match removed {
+        None => Standing::Unregistered,
+        Some(true) => Standing::Removed,
+        Some(false) => Standing::Active,
+    })
+}
 
 impl Snapshot<'_> {
     /// Returns the nodes that are not removed, ordered by id, as JSON objects with every column
