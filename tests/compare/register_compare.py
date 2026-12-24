@@ -5,8 +5,8 @@
    refusal changes none.
 2. INTENDED: what Rust refuses on purpose where Python registers the node or drops the
    connection. It changes no row, and its log says why a key was refused.
-3. What Rust registers otherwise: a kind that is null, and a name that was a member before. And
-   what the log says of a body without fields.
+3. What Rust registers otherwise: a kind that is null, a name that was a member before, and the
+   text of the capabilities, which `/who` tells too. And what the log says of a body without fields.
 4. The `register` command of the client, against both servers.
 5. Many registrations at the same time, and a server killed while it registers.
 
@@ -194,10 +194,14 @@ def intended():
 
 def capabilities_kept(sides):
     """[(name, problem)] of capabilities: Rust keeps the JSON text it was sent, and Python the same value
-    in its own spelling, or {} for a value that is empty."""
+    in its own spelling, or {} for a value that is empty. `/who` tells every node the text that is kept."""
     def kept(side, text):
         status, answer, _ = side.ask(ask("cap", f'"capabilities": {text}'))
         return [status, answer], next(n["capabilities"] for n in side.rows()["nodes"] if n["node_id"] == "cap")
+
+    def told(side):
+        _, body = side.side.get("b", "/who")
+        return next(n["capabilities"] for n in body["nodes"] if n["node_id"] == "cap")
 
     found = []
     for text in capabilities():
@@ -205,9 +209,11 @@ def capabilities_kept(sides):
         problem = "" if python == rust and rust[0] == 200 else f"python {summary(python)}, rust {summary(rust)}"
         same = repr(json.loads(ours) or {}) == repr(json.loads(theirs))
         found.append((f"capabilities {text[:40]}", problem or ("" if ours == text.strip() and same else f"kept {ours[:80]!r}, Python {theirs[:80]!r}")))
+        shown = [told(side) for side in sides]
+        found.append((f"capabilities {text[:40]} in /who", "" if shown == [theirs, ours] else f"{shown}"[:200]))
     far = "[" * FAR_TOO_DEEP + "]" * FAR_TOO_DEEP
     answer, ours = kept(sides[1], far)
-    found.append(("capabilities nested very deeply", "" if answer[0] == 200 and ours == far else f"{summary(answer)}, kept {len(ours)} characters"))
+    found.append(("capabilities nested very deeply", "" if answer[0] == 200 and ours == far == told(sides[1]) else f"{summary(answer)}, kept {len(ours)} characters"))
     return found
 
 

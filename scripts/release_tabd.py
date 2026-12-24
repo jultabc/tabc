@@ -1,19 +1,33 @@
 #!/usr/bin/env python3
-"""Builds tabd for release, without the paths of this machine in it, and prints where it is.
+"""Builds tabd for release and prints where the program is that this build made.
 
-Exit codes: 0 built, 1 the build failed or a path of this machine is still in the program.
+The program holds none of five paths: the home directory, the compiler, the home of cargo, rust/ of
+this checkout and the build directory. No other path is looked for.
+Exit codes: 0 built, 1 the build failed, named no program, or one of the five is in it.
 """
 import json
 import os
 import subprocess
 import sys
 
-RUST = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "rust")
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tests", "compare"))
+
+from all import built_program  # noqa: E402
+
+RUST = os.path.join(ROOT, "rust")
 SEPARATOR = "\x1f"  # between the flags in CARGO_ENCODED_RUSTFLAGS
 
 
 def output(*command):
     return subprocess.run(command, cwd=RUST, check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+def built(flags):
+    """Builds tabd; the program cargo says it made or found fresh, or None."""
+    command = ["cargo", "build", "--release", "--locked", "--package", "tabd", "--message-format=json-render-diagnostics"]
+    done = subprocess.run(command, cwd=RUST, env={**os.environ, **flags}, stdout=subprocess.PIPE, text=True)
+    return built_program(done.stdout.splitlines(), "tabd") if done.returncode == 0 else None
 
 
 def main():
@@ -31,12 +45,13 @@ def main():
         "CARGO_ENCODED_RUSTFLAGS": SEPARATOR.join(f"--remap-path-prefix={path}={name}" for path, name in names.items()),
         "CFLAGS": " ".join(f"-ffile-prefix-map={path}={name}" for path, name in names.items()),
     }
-    if subprocess.run(["cargo", "build", "--release", "--locked", "--package", "tabd"], cwd=RUST, env={**os.environ, **flags}).returncode:
+    program = built(flags)
+    if not program:
+        print("failed: cargo built no tabd", file=sys.stderr)
         return 1
-    program = os.path.join(target, "release", "tabd")
     with open(program, "rb") as fh:
-        built = fh.read()
-    left = [path for path in names if os.fsencode(path) in built]
+        content = fh.read()
+    left = [path for path in names if os.fsencode(path) in content]
     if left:
         print(f"failed: {program} holds {', '.join(left)}", file=sys.stderr)
         return 1

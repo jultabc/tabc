@@ -11,6 +11,8 @@ of the turn before. Then several senders store letters until the server is kille
    -wal; the Python server only when it is killed during a request.
 3. What a turn registered and made is of use in all later ones.
 
+Only a process is killed here; a machine that loses its power is not looked at.
+
 The ledger is made in a new temporary directory. Exit codes: 0 all hold, 1 one of them does not, 2
 something could not be run.
 
