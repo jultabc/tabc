@@ -12,14 +12,12 @@ use std::sync::OnceLock;
 use tabc_core::clock;
 use tabc_core::fields::{Field, Fields, BOOLEAN};
 use tabc_core::ledger::{Ledger, NotRegistered, Registered, Registration, Route, Writer};
-use tabc_core::python_json;
 use tabc_core::refusal::Refusal;
 
 /// The kind of a node that names none.
 const KIND: &str = "generic";
 
-/// What `capabilities` may hold that says nothing, as Python writes it, and what is stored then.
-const NOTHING: &[&str] = &["null", "false", "0", "0.0", "-0.0", "\"\"", "[]"];
+/// What is stored of a node that names no `capabilities`.
 const NO_CAPABILITIES: &str = "{}";
 
 /// The environment variable that names the session an instance belongs to.
@@ -78,7 +76,10 @@ pub fn register(server: &Server, request: &Request) -> Result<Answer, Answer> {
         &fields,
         ["revoke_adapter", "revoke_target", "revoke_host_id"],
     )?;
-    let capabilities = capabilities(&fields)?;
+    let capabilities = match fields.written("capabilities") {
+        "" => NO_CAPABILITIES,
+        written => written,
+    };
     let boot = named(&boot).map_or_else(
         || format!("{}-{}", process::id(), clock::now()),
         String::from,
@@ -90,7 +91,7 @@ pub fn register(server: &Server, request: &Request) -> Result<Answer, Answer> {
         kind: kind.as_deref().unwrap_or(KIND),
         instance: named(&instance).unwrap_or_else(|| this_instance()),
         boot: &boot,
-        capabilities: &capabilities,
+        capabilities,
         email: email.as_deref(),
         program: flags.program,
         route: as_route(&route),
@@ -154,32 +155,6 @@ fn flag(fields: &Fields, name: &str) -> Result<Option<bool>, Answer> {
             "{name} must be a JSON boolean (true or false)"
         ))),
     }
-}
-
-fn capabilities(fields: &Fields) -> Result<String, Answer> {
-    if fields.get("capabilities") == Field::Absent {
-        return Ok(NO_CAPABILITIES.to_string());
-    }
-    let written = python_json::dumps(fields.written("capabilities")).ok_or_else(|| {
-        let most = python_json::DEEPEST;
-        refused(
-            400,
-            &Refusal {
-                error: "capabilities is nested too deeply".to_string(),
-                code: "FIELD_TOO_DEEP",
-                message: format!(
-                    "capabilities may hold at most {most} levels of lists and objects"
-                ),
-                details: json!({"field": "capabilities", "most": most}),
-                retry: "never",
-                internal: None,
-            },
-        )
-    })?;
-    Ok(match NOTHING.contains(&written.as_str()) {
-        true => NO_CAPABILITIES.to_string(),
-        false => written,
-    })
 }
 
 /// A text that is not empty.

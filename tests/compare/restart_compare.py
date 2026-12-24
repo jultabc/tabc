@@ -120,7 +120,7 @@ class Starts:
                 for beside, what in zip(BESIDE, comes):
                     for lock in ("as it was",) if mark == "the mark" else ("empty", "gone"):
                         if what != "-":
-                            self.one(f"{there}, {beside}, the lock file {lock}", what, *self.left_with(there, beside, lock))
+                            self.one(f"{there}, {beside}, the lock file {lock}", what, beside.split()[-1], *self.left_with(there, beside, lock))
 
     def left_with(self, there, beside, lock):
         """A server that is not running and what is left of its files, and the rows of the ledger there."""
@@ -141,14 +141,16 @@ class Starts:
             os.truncate(server.lock, 0)
         return server, rows
 
-    def one(self, name, what, server, rows):
+    def one(self, name, what, end, server, rows):
+        """Expects what a letter of STARTS says; end is that of the file beside the ledger."""
         if what == "s":
             self.goes_on(name, server, rows)
         elif what == "n":
             code, log = start(server)
             self.expect(name, code is None and "new ledger" in log and whole(server.lock), (code, log))
         else:
-            self.refused(name, server, {"g": GONE, "l": LEFT, "m": MIXED}[what], f"remove {server.lock}")
+            named = () if what == "g" else (f"{server.db}{end} may", f"move {server.db}{end} ")
+            self.refused(name, server, {"g": GONE, "l": LEFT, "m": MIXED}[what], f"remove {server.lock}", *named)
 
     def left(self):
         """No ledger, and the letters of the one that was there only in its -wal."""

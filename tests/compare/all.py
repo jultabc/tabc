@@ -51,6 +51,7 @@ COMPARISONS = {
     "receive_compare.py": 600,
     "wake_compare.py": 600,
     "back_compare.py": 600,
+    "turns_compare.py": 300,
 }
 PARTS = (
     "all.py",

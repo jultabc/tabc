@@ -17,6 +17,9 @@ const SIMILAR_MOST: usize = 20;
 /// The SQL function that is `tac_name::key`; of NULL it is "".
 const FOLD: &str = "tabc_fold";
 
+/// The order of the hits of a search.
+const NEWEST_FIRST: &str = "at DESC, tac_id, kind, id";
+
 /// The tac with a name, and those whose name holds that text.
 pub struct Named {
     pub exact: Option<Value>,
@@ -47,6 +50,19 @@ fn identities(con: &Connection) -> rusqlite::Result<Vec<Identity>> {
             })
         })?
         .collect()
+}
+
+/// Makes `FOLD` known to the SQL of this connection.
+fn add_fold(con: &Connection) -> rusqlite::Result<()> {
+    con.create_scalar_function(
+        FOLD,
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |call| {
+            let text: Option<String> = call.get(0)?;
+            Ok(tac_name::key(&text.unwrap_or_default()))
+        },
+    )
 }
 
 /// How many tacs lack a name, its key or an id that is a UUID.
@@ -117,15 +133,7 @@ impl Snapshot<'_> {
     pub fn search_tacs(&self, node: &str, wanted: &TacSearch) -> Result<Vec<Value>, CoreError> {
         let con = self.connection();
         let member = active_member();
-        con.create_scalar_function(
-            FOLD,
-            1,
-            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-            |call| {
-                let text: Option<String> = call.get(0)?;
-                Ok(tac_name::key(&text.unwrap_or_default()))
-            },
-        )?;
+        add_fold(con)?;
         self.select(
             &format!(
                 "WITH visible AS ( \
@@ -136,7 +144,7 @@ impl Snapshot<'_> {
                              AND {member})), \
                  hits AS ( \
                    SELECT 'tac' AS kind, tac_id, NULL AS id, \
-                          coalesce(label, name, tac_id) AS subject, close_summary AS body, \
+                          coalesce(label, name, tac_id) AS subject, \
                           coalesce(closed_at, created_at) AS at \
                      FROM visible \
                     WHERE instr({FOLD}(tac_id), :text) > 0 \
@@ -144,11 +152,18 @@ impl Snapshot<'_> {
                        OR instr({FOLD}(label), :text) > 0 \
                        OR instr({FOLD}(close_summary), :text) > 0 \
                    UNION ALL \
-                   SELECT 'message', m.tac_id, m.id, m.subject, m.body, m.accepted_at \
+                   SELECT 'message', m.tac_id, m.id, m.subject, m.accepted_at \
                      FROM messages m JOIN visible t ON t.tac_id = m.tac_id \
                     WHERE instr({FOLD}(m.subject), :text) > 0 \
-                       OR instr({FOLD}(m.body), :text) > 0) \
-                 SELECT * FROM hits ORDER BY at DESC, tac_id, kind, id LIMIT :limit"
+                       OR instr({FOLD}(m.body), :text) > 0), \
+                 newest AS (SELECT * FROM hits ORDER BY {NEWEST_FIRST} LIMIT :limit) \
+                 SELECT kind, tac_id, id, subject, \
+                        CASE kind \
+                          WHEN 'tac' THEN (SELECT close_summary FROM tacs t \
+                                            WHERE t.tac_id = newest.tac_id) \
+                          ELSE (SELECT body FROM messages m WHERE m.id = newest.id) \
+                        END AS body, at \
+                   FROM newest ORDER BY {NEWEST_FIRST}"
             ),
             named_params! {
                 ":tac": wanted.tac,

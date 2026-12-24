@@ -44,7 +44,7 @@ RACED = tuple(f"key{n}" for n in range(AT_ONCE))
 CUT = tuple(f"cut{n}" for n in range(KILLS))
 TEXTS = ("kind", "instance_id", "boot_id", "email", "adapter", "target", "host_id", "revoke_adapter", "revoke_target", "revoke_host_id", "pubkey")
 FLAGS = ("program", "auto_enter", "take_route", "revoke_route", "route_verified", "release_terminal_route")
-DEEP, TOO_DEEP = 500, 501  # how deep Rust lets capabilities be nested
+DEEP, FAR_TOO_DEEP = 400, 100_000  # how deep capabilities are nested; the second only for Rust, which reads them no further
 ONE_PER_TARGET = """
 DROP INDEX ux_tab_routes_target_active;
 CREATE UNIQUE INDEX ux_tab_routes_target_active ON tab_routes(target) WHERE revoked_at IS NULL;
@@ -101,7 +101,7 @@ def capabilities():
         "null", "false", "true", "0", "0.0", "-0", "-0.0", "1", '""', '"x"', "[]", "{}", "[0]", '{"a": 1}', ' { "b" : [ 1 , 2.50 ] , "a" : null } ',
         '{"a": 1, "b": 2, "a": 3}', '{"a": 1, "\\u0061": 2}', '{"": "", "é🐳": "\\u00e9\\ud83d\\udc33 / \\/ \\b\\f\\n\\r\\t \x7f\u2028 \\u0000"}', '["\\ud83d", "\\udc33\\ud83d"]',
         "[1e5, 1E+5, 1e15, 1e16, 123456789012345678, 1234567890123456789012345678901234567890, 0.0001, 0.00001, 1.5e-7, 5e-324, 1.7976931348623157e308, 1e999, -1e999, 0.1, 100.0, 1.0e22, 0e9]",
-        "[" * (DEEP - 100) + "]" * (DEEP - 100),
+        "[" * DEEP + "]" * DEEP,
     )
 
 
@@ -160,7 +160,6 @@ def equal():
     found |= {f"{flag} is {raw}": ask("a", f'"{flag}": {raw}') for flag in FLAGS for raw in ("null", "1", '"true"', "[]", "{}", "0")}
     found |= {f"release_host_id is {raw}": ask("a", f'"release_host_id": {raw}') for raw in ("null", "1", "true", "[]", "{}")}
     found |= {f"the name {node!a}": ask(node) for node in ODD if all(ord(c) < 128 for c in node)}
-    found |= {f"capabilities {text[:40]}": ask("cap", f'"capabilities": {text}') for text in capabilities()}
     return found
 
 
@@ -171,16 +170,12 @@ def local_only():
 def intended():
     """{name: (request, status, answer)} of what Rust refuses."""
     token, own = {"error": "token"}, {"error": "a node may act only on its own node"}
-    deep = {"ok": False, "msg": "capabilities is nested too deeply", "code": "FIELD_TOO_DEEP", "message": f"capabilities may hold at most {DEEP} levels of lists and objects",
-            "details": {"field": "capabilities", "most": DEEP}, "retry": "never"}
     other_host = {"ok": False, "msg": "this ledger allows one node per terminal target, and a node of another host has it: b"}
     found = {
         "a node without a key": (ask("nokey"), 401, token),
         "a target of another host": (ask("a", **on("old")), 409, other_host),
         "a target of another host, a new node": (ask("n1", **on("old")), 409, other_host),
         "a target of another host, take": (ask("a", **on("old", take_route=True)), 409, other_host),
-        "capabilities too deep": (ask("a", f'"capabilities": {"[" * TOO_DEEP + "]" * TOO_DEEP}'), 400, deep),
-        "capabilities far too deep": (ask("a", f'"capabilities": {"[" * 100_000 + "]" * 100_000}'), 400, deep),
         "NaN, a known node": (ask("a", '"capabilities": NaN'), 403, own),
         "NaN, a new node": (ask("n2", '"other": NaN'), 401, token),
         "a list, a new node": (("n2", REGISTER, "[1]", None), 401, token),
@@ -194,6 +189,25 @@ def intended():
         found |= {f"{field} is {raw}": (ask("a", f'"{field}": {raw}'), 400, no_text(field, received)) for raw, received in RAW}
         found[f"{field} is half a pair"] = (ask("a", f'"{field}": "\\ud83d"'), 400, no_text(field, None))
     found["release_host_id is half a pair"] = (ask("a", '"release_terminal_route": true, "release_host_id": "\\ud83d"'), 400, no_text("release_host_id", None))
+    return found
+
+
+def capabilities_kept(sides):
+    """[(name, problem)] of capabilities: Rust keeps the JSON text it was sent, and Python the same value
+    in its own spelling, or {} for a value that is empty."""
+    def kept(side, text):
+        status, answer, _ = side.ask(ask("cap", f'"capabilities": {text}'))
+        return [status, answer], next(n["capabilities"] for n in side.rows()["nodes"] if n["node_id"] == "cap")
+
+    found = []
+    for text in capabilities():
+        (python, theirs), (rust, ours) = (kept(side, text) for side in sides)
+        problem = "" if python == rust and rust[0] == 200 else f"python {summary(python)}, rust {summary(rust)}"
+        same = repr(json.loads(ours) or {}) == repr(json.loads(theirs))
+        found.append((f"capabilities {text[:40]}", problem or ("" if ours == text.strip() and same else f"kept {ours[:80]!r}, Python {theirs[:80]!r}")))
+    far = "[" * FAR_TOO_DEEP + "]" * FAR_TOO_DEEP
+    answer, ours = kept(sides[1], far)
+    found.append(("capabilities nested very deeply", "" if answer[0] == 200 and ours == far else f"{summary(answer)}, kept {len(ours)} characters"))
     return found
 
 
@@ -337,7 +351,7 @@ def main():
         with pair[0].side.serving(), pair[1].side.serving():
             found += intended_cases(pair, intended())
             found.append(("the log says why a key was refused", reasons(pair[1])))
-        for part in (otherwise, unread_bodies, commands):
+        for part in (otherwise, capabilities_kept, unread_bodies, commands):
             pair = sides(part.__name__)
             with pair[0].side.serving(), pair[1].side.serving():
                 found += part(pair)
