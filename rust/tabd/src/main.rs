@@ -5,6 +5,7 @@
 //! it runs until a signal ends it.
 
 mod answer;
+mod changes;
 mod doorbell;
 mod gate;
 mod home;
@@ -18,6 +19,7 @@ mod query;
 mod random;
 mod reads;
 mod receive;
+mod registering;
 mod request;
 mod ring;
 mod routes;

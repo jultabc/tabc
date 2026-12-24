@@ -2,6 +2,7 @@
 //! `/beat` and `/snooze`.
 
 use crate::answer::Answer;
+use crate::changes::own_fields;
 use crate::limits::{PULL_HOLD, PULL_TICK};
 use crate::query::{self, whole_number};
 use crate::reads::OWN_MAILBOX_ONLY;
@@ -41,16 +42,6 @@ fn own_mailbox(
         .filter(|limit| *limit >= 0)
         .map(|limit| limit.min(most))
         .ok_or_else(|| Answer::sentence(400, "limit must be an integer"))
-}
-
-/// Reads the fields of a request about the node that signed it; 403 when it names another.
-fn own_fields(request: &Request, node: &str) -> Result<Fields, Answer> {
-    let fields = request.fields();
-    if fields.get("node") == Field::Text(node.to_string()) {
-        Ok(fields)
-    } else {
-        Err(Answer::sentence(403, "a node may act only on its own node"))
-    }
 }
 
 /// `GET /pull`: lends the node its next messages, and waits for one when there is none.

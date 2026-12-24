@@ -3,6 +3,7 @@
 use crate::answer::Answer;
 use crate::length;
 use crate::limits::{BODY_READ, DRAIN, DRAIN_MAX_BYTES, MAX_HEADERS, MAX_LINE_BYTES, READ_BYTES};
+use crate::log;
 use serde_json::json;
 use std::io::{self, Read};
 use std::net::{IpAddr, TcpStream};
@@ -60,9 +61,19 @@ impl Request {
         self.target.split_once('?').map_or("", |(_, query)| query)
     }
 
-    /// The fields of the body; none when it is no JSON object.
+    /// The fields of the body; none when it is no JSON object, which the log notes unless the
+    /// body is empty.
     pub fn fields(&self) -> Fields {
-        Fields::read(&self.body).unwrap_or_default()
+        Fields::read(&self.body).unwrap_or_else(|why| {
+            if !self.body.is_empty() {
+                log::line(format_args!(
+                    "{} {}: the body is {why}; no field was read",
+                    self.method,
+                    self.path()
+                ));
+            }
+            Fields::default()
+        })
     }
 
     /// The first value of a header as text, each byte one character; "" when it is missing.

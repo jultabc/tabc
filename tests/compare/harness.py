@@ -279,10 +279,11 @@ def _base58(data):
     return "1" * (len(data) - len(data.lstrip(b"\0"))) + text
 
 
-def sign(home, node, method, path, body, stamp):
-    """The X-Node-Sig value: Ed25519 over the SHA-256 of node, method, path, body and time,
-    one hexadecimal line each. Written here, so that it does not follow a build's own code."""
-    with open(os.path.join(home, f".node_key.{node}"), "rb") as fh:
+def sign(home, node, method, path, body, stamp, key_of=None):
+    """The X-Node-Sig value, made with the key of `key_of` (the node itself): Ed25519 over the
+    SHA-256 of node, method, path, body and time, one hexadecimal line each. Written here, so
+    that it does not follow a build's own code."""
+    with open(os.path.join(home, f".node_key.{key_of or node}"), "rb") as fh:
         key = Ed25519PrivateKey.from_private_bytes(fh.read())
     parts = (node, method, path, body, stamp)
     lines = "\n".join(hashlib.sha256(p.encode("utf-8")).hexdigest() for p in parts)

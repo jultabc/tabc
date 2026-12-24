@@ -2,38 +2,15 @@
 //! `/tac_close` and `/tac_link`.
 
 use crate::answer::Answer;
+use crate::changes::{self, texts};
 use crate::log;
 use crate::random;
 use crate::request::Request;
 use crate::routes::Server;
 use serde_json::json;
-use tabc_core::fields::{Field, Fields};
+use tabc_core::fields::Field;
 use tabc_core::ledger::{NewTac, Writer, NOT_MEMBER};
-use tabc_core::refusal::{Refusal, Stopped};
-
-/// The answer that refuses a change with a code: 403 to a node that is no member, else 400. Its
-/// sentence is in `msg`, as in the answer to a change that was made.
-fn refused(refusal: &Refusal) -> Answer {
-    let status = if refusal.code == NOT_MEMBER { 403 } else { 400 };
-    let mut answer = Answer::refused(status, refusal);
-    let sentence = answer.body["error"].take();
-    if let Some(fields) = answer.body.as_object_mut() {
-        fields.remove("error");
-        fields.insert("ok".to_string(), json!(false));
-        fields.insert("msg".to_string(), sentence);
-    }
-    answer
-}
-
-/// The texts of these fields, `None` for one that is absent or null; 400 when one holds another
-/// type.
-fn texts<const N: usize>(fields: &Fields, names: [&str; N]) -> Result<[Option<String>; N], Answer> {
-    let mut texts = [const { None }; N];
-    for (text, name) in texts.iter_mut().zip(names) {
-        *text = fields.optional_text(name).map_err(|why| refused(&why))?;
-    }
-    Ok(texts)
-}
+use tabc_core::refusal::Stopped;
 
 /// Takes what became of a change that `node` signed; notes one that was made in the log, with what
 /// the request `said`.
@@ -48,8 +25,11 @@ fn answered(
             log::tac_change(request.path(), node, said);
             Ok(Answer::new(200, json!({"ok": true, "msg": sentence})))
         }
-        Err(Stopped::Sentence(why)) => Err(Answer::new(409, json!({"ok": false, "msg": why}))),
-        Err(Stopped::Refused(refusal)) => Err(refused(&refusal)),
+        Err(Stopped::Sentence(why)) => Err(changes::not_done(&why)),
+        Err(Stopped::Refused(refusal)) => {
+            let status = if refusal.code == NOT_MEMBER { 403 } else { 400 };
+            Err(changes::refused(status, &refusal))
+        }
         Err(Stopped::Ledger(e)) => Err(e.into()),
     }
 }

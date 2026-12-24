@@ -6,6 +6,7 @@ use crate::gate;
 use crate::log;
 use crate::reads;
 use crate::receive;
+use crate::registering;
 use crate::request::Request;
 use crate::send;
 use crate::tac_changes;
@@ -53,9 +54,12 @@ const SIGNED: &[(&str, &str, Handler)] = &[
     ("POST", "/tac_rename", tac_changes::rename),
     ("POST", "/tac_close", tac_changes::close),
     ("POST", "/tac_link", tac_changes::link),
+    ("POST", "/remove", registering::only_local),
+    ("POST", "/restore", registering::only_local),
 ];
 
 const HEALTH: (&str, &str) = ("GET", "/health");
+const REGISTER: (&str, &str) = ("POST", "/register");
 
 /// Takes a request; returns its answer. An unknown GET is 404 without a signature, an unknown
 /// POST only after one.
@@ -63,6 +67,9 @@ pub fn answer(server: &Server, request: &Request) -> Answer {
     let asked = (request.method.as_str(), request.path());
     if asked == HEALTH && server.loopback {
         return health(server);
+    }
+    if asked == REGISTER {
+        return registering::register(server, request).unwrap_or_else(|refused| refused);
     }
     let handler = SIGNED
         .iter()

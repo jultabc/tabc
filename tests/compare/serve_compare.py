@@ -132,7 +132,7 @@ def request(method, target, headers=(), body=b""):
 def signed(world, node, method, target, body="", skew=0, written=None, by=None):
     """A request signed with the key of `by` (default: the node itself)."""
     stamp = written or str(world.epoch + skew)
-    sig = harness.sign(world.home, by or node, method, target, body, stamp)
+    sig = harness.sign(world.home, node, method, target, body, stamp, by)
     raw = body.encode("utf-8")
     headers = [("X-Node", node), ("X-Node-Ts", stamp), ("X-Node-Sig", sig)]
     return request(method, target, [*headers, ("Content-Length", len(raw))], raw)

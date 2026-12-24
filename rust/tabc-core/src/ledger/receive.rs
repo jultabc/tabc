@@ -70,7 +70,7 @@ pub enum Opened {
 }
 
 /// Whether a node is removed.
-fn is_removed(con: &Connection, node: &str) -> rusqlite::Result<bool> {
+pub(super) fn is_removed(con: &Connection, node: &str) -> rusqlite::Result<bool> {
     let found = con
         .query_row(
             "SELECT 1 FROM removed_nodes WHERE node_id = ?1",

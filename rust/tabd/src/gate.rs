@@ -7,21 +7,66 @@ use crate::request::Request;
 use std::time::SystemTime;
 use tabc_core::canonical::canonical_request;
 use tabc_core::clock;
+use tabc_core::fields::Field;
 use tabc_core::ledger::Ledger;
 use tabc_core::verify::verify_b58;
 
+const NOT_REGISTERED: &str = "node is not registered";
+
+/// A node, and the public key that its request was verified with.
+pub struct Signer {
+    pub node: String,
+    pub key: String,
+}
+
+/// Notes in the log why a signature was refused; returns the answer, which does not say it.
+pub fn deny(request: &Request, reason: &str) -> Answer {
+    log::line(format_args!(
+        "refused {} {} node={:?}: {reason}",
+        request.method,
+        request.path(),
+        request.header("X-Node")
+    ));
+    Answer::unauthorized()
+}
+
 /// Takes a request and the ledger; returns the node whose key signed it, or the answer that
-/// refuses it. The reason of a refused signature goes to the log only.
+/// refuses it.
 pub fn acting_node(request: &Request, ledger: &Ledger) -> Result<String, Answer> {
+    let signer = signer(request, |node| {
+        Ok(match ledger.node_key(node)? {
+            None => Err(NOT_REGISTERED),
+            Some(None) => Err("node is registered but has no key"),
+            Some(Some(key)) => Ok(key),
+        })
+    })?;
+    Ok(signer.node)
+}
+
+/// The same for a request to register: a node without a row signs with the key it asks to be
+/// known by.
+pub fn registering_node(request: &Request, ledger: &Ledger) -> Result<Signer, Answer> {
+    signer(request, |node| {
+        Ok(match ledger.node_key(node)? {
+            None => match request.fields().get("pubkey") {
+                Field::Text(key) => Ok(key),
+                _ => Err(NOT_REGISTERED),
+            },
+            Some(None) => {
+                Err("node is registered but has no key; give it one with `tabd admin rotate-key`")
+            }
+            Some(Some(key)) => Ok(key),
+        })
+    })
+}
+
+/// Takes a request and what finds the key of a node, or says why it has none.
+fn signer(
+    request: &Request,
+    key_of: impl FnOnce(&str) -> Result<Result<String, &'static str>, Answer>,
+) -> Result<Signer, Answer> {
     let [node, ts, sig] = ["X-Node", "X-Node-Ts", "X-Node-Sig"].map(|h| request.header(h));
-    let deny = |reason: &str| {
-        log::line(format_args!(
-            "refused {} {} node={node:?}: {reason}",
-            request.method,
-            request.path()
-        ));
-        Answer::unauthorized()
-    };
+    let deny = |reason: &str| deny(request, reason);
     if node.is_empty() || ts.is_empty() || sig.is_empty() {
         return Err(deny("missing X-Node / X-Node-Ts / X-Node-Sig header"));
     }
@@ -31,15 +76,11 @@ pub fn acting_node(request: &Request, ledger: &Ledger) -> Result<String, Answer>
     if !in_window(signed_at, clock::seconds(SystemTime::now())) {
         return Err(deny("timestamp outside the replay window (clock skew?)"));
     }
-    let key = match ledger.node_key(&node)? {
-        None => return Err(deny("node is not registered")),
-        Some(None) => return Err(deny("node is registered but has no key")),
-        Some(Some(key)) => key,
-    };
+    let key = key_of(&node)?.map_err(deny)?;
     let body = String::from_utf8_lossy(&request.body);
     let signed = canonical_request(&node, &request.method, &request.target, Some(&body), &ts);
     if verify_b58(&key, &sig, &signed) {
-        Ok(node)
+        Ok(Signer { node, key })
     } else {
         Err(deny("signature did not verify"))
     }

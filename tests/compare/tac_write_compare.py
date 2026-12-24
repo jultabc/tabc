@@ -42,7 +42,7 @@ from serve_compare import exchange, signed
 
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
 UNICODE_OF_NAMES = "14.0.0"  # the version whose characters a name may hold
-AT_ONCE, KILLS = 20, 60
+AT_ONCE, KILLS = 20, 100
 SAID_MOST = 200  # how many characters of what a request says of its maker the log keeps
 OPEN, SHUT, OTHER, THIRD, BARE, FOURTH = (f"{n * 8}-0000-4000-8000-000000000000" for n in "567abc")
 MISSING = "99999999-0000-4000-8000-000000000000"
@@ -209,6 +209,7 @@ def intended():
         "create by a removed node, empty": (ask("x", CREATE, tac=""), 409, GONE),
         "link by a removed member": (ask("x", LINK, child=THIRD, parent=SHUT), 409, GONE),
         **{f"{path} by a removed member": (ask("x", path, **fields), 409, GONE) for path, fields in changes.items()},
+        "create, NaN in a field it does not use": (("a", CREATE, '{"tac": "not a number", "other": NaN}'), 409, {"ok": False, "msg": "tac_id is required"}),
         "by a removed node, a number": (ask("x", CLOSE, tac=5), 400, no_text("tac", "number")),
     }
     every = {CREATE: {"tac": "typed", "label": "l"}, **changes, CLOSE: {"tac": THIRD, "summary": "s"}, LINK: {"child": THIRD, "parent": SHUT}}
@@ -235,11 +236,12 @@ class Changes:
                 con.executescript(script)
             con.commit()
 
-    def post(self, node, path, text):
+    def post(self, node, path, text, by=None):
+        """(status, JSON) of a request of `node`, signed with the key of `by` (the node itself)."""
         world = self.side.world
         if self.side.rust:
             world.epoch = int(time.time())
-        return exchange(world.port, [signed(world, node, "POST", path, text)])
+        return exchange(world.port, [signed(world, node, "POST", path, text, by=by)])
 
     def rows(self):
         return self.side.table_rows()
@@ -282,10 +284,10 @@ def equal_cases(sides, cases):
     return found
 
 
-def intended_cases(sides):
-    """[(name, problem)] of part 3."""
+def intended_cases(sides, cases):
+    """[(name, problem)] of part 3; `cases` as `intended` gives them."""
     found = []
-    for name, (request, status, wanted) in intended().items():
+    for name, (request, status, wanted) in cases.items():
         python, (got, answer, changed) = (side.ask(request) for side in sides)
         problem = "" if (got, answer, changed) == (status, wanted, {}) else f"wanted {status} {summary(wanted)}: {got} {summary(answer)}, changed {list(changed)}"
         found.append((name, problem or ("Python gives the same answer: not a difference" if python[:2] == [got, answer] else "")))
@@ -354,7 +356,7 @@ def at_once(rust, requests):
     """The statuses of requests sent at the same moment."""
     world = rust.side.world
     world.epoch = int(time.time())
-    raw = [signed(world, node, "POST", path, text) for node, path, text in requests]
+    raw = [signed(world, node, "POST", path, text, by=by[0] if by else None) for node, path, text, *by in requests]
     start, answers = threading.Barrier(len(raw)), []
 
     def one(request):
@@ -395,12 +397,31 @@ def races(rust):
         if any(m["tac_id"] == OPEN and m["member_node_id"] == "b" for m in rows["tac_members"]) or to not in ([], ["b"]) or bool(to) != any(m["id"] == mid for m in rows["messages"]):
             found.append(("a member removed while a letter is sent", f"round {n}: recipients {to}"))
             break
+    late = json.dumps({"from": "b", "tac": OPEN, "subject": "s", "body": "b", "message_id": "dddddddd-1111-4000-8000-000000000000"})
+    expect("a letter of the member that was removed", rust.post("b", "/send", late)[0], 403)
     return found
 
 
-def killed(rust):
-    """Kills servers while they create a tac or rename one, but for the first, which shows how
-    long that takes; returns why a change is there in part, or ""."""
+def created_or_renamed(number):
+    """A request to create a tac, or to rename one."""
+    name = f"killed {number}"
+    return ask("a", CREATE, tac=name) if number % 2 else ask("a", RENAME, tac=OPEN, name=name)
+
+
+def whole_tac(rows, number):
+    """Whether the change of `created_or_renamed` is there, and why it is there in part, or ""."""
+    name = f"killed {number}"
+    made = [row["tac_id"] for row in rows["tacs"] if row["name"] == name]
+    beside = [m for m in rows["tac_members"] if made and m["tac_id"] == made[0]] if number % 2 else [c for c in rows["tac_name_changes"] if c["new_name"] == name]
+    if len(made) != len(beside) or (number % 2 and len(rows["tacs"]) != len({m["tac_id"] for m in rows["tac_members"]} - {LOST} | {BARE})):
+        return bool(made), f"the tac {made}, beside it {beside}"
+    return bool(made), ""
+
+
+def killed(rust, asked, seen):
+    """Kills servers while they make a change, but for the first, which shows how long that takes.
+    `asked` gives the request of a number; `seen` takes the rows and the number, and says whether
+    the change is there and why it is there in part. Returns that reason, or ""."""
     world, took, cut, whole = rust.side.world, None, 0, 0
     for number in range(KILLS):
         world.port = harness.server_harness.free_port()
@@ -408,8 +429,7 @@ def killed(rust):
         while "listening" not in (line := process.stdout.readline()):
             if not line:
                 raise harness.Unmeasured(f"the server did not start again after {number} kills")
-        name, answers = f"killed {number}", []
-        request = ask("a", CREATE, tac=name) if number % 2 else ask("a", RENAME, tac=OPEN, name=name)
+        request, answers = asked(number), []
         sending = threading.Thread(target=lambda: answers.append(rust.post(*request)))
         began = time.monotonic()
         sending.start()
@@ -422,14 +442,10 @@ def killed(rust):
         process.wait()
         process.stdout.close()
         sending.join()
-        rows = rust.rows()
-        made = [row["tac_id"] for row in rows["tacs"] if row["name"] == name]
-        beside = [m for m in rows["tac_members"] if made and m["tac_id"] == made[0]] if number % 2 else [c for c in rows["tac_name_changes"] if c["new_name"] == name]
-        if len(made) != len(beside) or (number % 2 and len(rows["tacs"]) != len({m["tac_id"] for m in rows["tac_members"]} - {LOST} | {BARE})):
-            return f"kill {number}: the tac {made}, beside it {beside}"
-        if answers[0][0] == 200 and not made:
-            return f"kill {number}: answered 200 and is not there"
-        whole, cut = whole + bool(made), cut + (not made)
+        made, problem = seen(rust.rows(), number)
+        if problem or (answers[0][0] == 200 and not made):
+            return f"kill {number}: {problem or 'answered 200 and is not there'}"
+        whole, cut = whole + made, cut + (not made)
     if not cut or whole < 2:
         raise harness.Unmeasured(f"of {KILLS - 1} kills {cut} came before the change was stored; one took {took:.4f} s")
     return ""
@@ -450,16 +466,18 @@ def main():
             pair = sides(f"equal {older}", older=older)
             with pair[0].side.serving(), pair[1].side.serving():
                 found += [(what + name, problem) for name, problem in equal_cases(pair, cases)]
-        for part in (intended_cases, commands):
-            pair = sides(part.__name__)
-            with pair[0].side.serving(), pair[1].side.serving():
-                found += part(pair)
+        pair = sides("intended")
+        with pair[0].side.serving(), pair[1].side.serving():
+            found += intended_cases(pair, intended())
+        pair = sides("commands")
+        with pair[0].side.serving(), pair[1].side.serving():
+            found += commands(pair)
         for part in (audit_problem, races):
             rust = sides(part.__name__)[1]
             with rust.side.serving():
                 got = part(rust)
             found += got if isinstance(got, list) else [("who made a change", got)]
-        found.append(("a server killed while it changes a tac", killed(sides("killed")[1])))
+        found.append(("a server killed while it changes a tac", killed(sides("killed")[1], created_or_renamed, whole_tac)))
     found = [(name, problem) for name, problem in found if problem is not None]
     wrong = [(name, problem) for name, problem in found if problem]
     for name, problem in wrong:

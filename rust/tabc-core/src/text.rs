@@ -54,9 +54,44 @@ pub fn one_line(text: &str, most: usize) -> String {
     line
 }
 
+/// Takes text of characters up to U+00FF; returns it as Python's `repr` writes it.
+pub fn python_repr(text: &str) -> String {
+    let quote = match text.contains('\'') && !text.contains('"') {
+        true => '"',
+        false => '\'',
+    };
+    let mut written = String::from(quote);
+    for c in text.chars() {
+        match c {
+            '\n' => written.push_str("\\n"),
+            '\r' => written.push_str("\\r"),
+            '\t' => written.push_str("\\t"),
+            c if c == '\\' || c == quote => written.extend(['\\', c]),
+            c if c.is_control() || matches!(c, '\u{a0}' | '\u{ad}') => {
+                written.push_str(&format!("\\x{:02x}", u32::from(c)))
+            }
+            c => written.push(c),
+        }
+    }
+    written.push(quote);
+    written
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repr_of_python() {
+        for (text, want) in [
+            ("a b", "'a b'"),
+            ("it's", "\"it's\""),
+            ("'\"", "'\\'\"'"),
+            ("\\\t\u{1}\u{a0}é", "'\\\\\\t\\x01\\xa0é'"),
+        ] {
+            assert_eq!(python_repr(text), want);
+        }
+    }
 
     #[test]
     fn a_line_shows_what_is_hidden_and_where_it_was_cut() {
