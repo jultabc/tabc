@@ -290,6 +290,20 @@ def sign(home, node, method, path, body, stamp, key_of=None):
     return _base58(key.sign(lines.encode("ascii")))
 
 
+def use_fake_tools(work, osascript):
+    """Makes an empty home directory, and one with a script in the place of `osascript`; what is
+    started after this uses both. Returns (the directory of the script, the home)."""
+    tools, home = os.path.join(work, "fake"), os.path.join(work, "home")
+    os.makedirs(tools)
+    os.makedirs(home)
+    script = os.path.join(tools, "osascript")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(osascript)
+    os.chmod(script, 0o755)
+    os.environ.update(HOME=home, PATH=tools + os.pathsep + os.environ["PATH"])
+    return tools, home
+
+
 def prepare(directory, build, steps):
     """A state directory made with one build's own commands. Every step must succeed."""
     world = World(directory, build, build)

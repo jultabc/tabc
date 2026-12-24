@@ -6,7 +6,7 @@ use super::{tac_read, tacs, Writer};
 use crate::clock;
 use crate::refusal::{never, Refusal, Stopped};
 use crate::tac_name;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::json;
 
 /// What a node that is no member may not do, in the message of its refusal.
@@ -19,7 +19,7 @@ pub struct NewTac<'a> {
     pub label: Option<&'a str>,
 }
 
-fn sentence<T>(text: impl Into<String>) -> Result<T, Stopped> {
+pub(super) fn sentence<T>(text: impl Into<String>) -> Result<T, Stopped> {
     Err(Stopped::Sentence(text.into()))
 }
 
@@ -31,9 +31,7 @@ impl Writer {
         signer: &str,
         change: impl FnOnce(&Connection) -> Result<String, Stopped>,
     ) -> Result<String, Stopped> {
-        let tx = self
-            .connection()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.begin()?;
         match standing(&tx, signer)? {
             Standing::Unregistered => return sentence(format!("unregistered node: {signer}")),
             Standing::Removed => {
@@ -86,15 +84,8 @@ impl Writer {
                 return Err(tacs::missing(tac, text).into());
             }
             member(con, tac, signer)?;
-            match standing(con, node)? {
-                Standing::Unregistered => return sentence(format!("unregistered node: {node}")),
-                Standing::Removed => {
-                    return sentence(format!(
-                        "a removed node cannot be added: {node} (restore it first)"
-                    ))
-                }
-                Standing::Active => add(con, tac, node, signer)?,
-            }
+            addable(con, node)?;
+            add(con, tac, node, signer)?;
             Ok(format!("{tac} ← {node}"))
         })
     }
@@ -222,7 +213,7 @@ impl Writer {
     }
 }
 
-fn exists(con: &Connection, tac: &str) -> rusqlite::Result<bool> {
+pub(super) fn exists(con: &Connection, tac: &str) -> rusqlite::Result<bool> {
     con.query_row(
         "SELECT EXISTS (SELECT 1 FROM tacs WHERE tac_id = ?1)",
         [tac],
@@ -238,13 +229,24 @@ fn member(con: &Connection, tac: &str, node: &str) -> Result<(), Stopped> {
     }
 }
 
-fn add(con: &Connection, tac: &str, node: &str, by: &str) -> rusqlite::Result<()> {
+pub(super) fn add(con: &Connection, tac: &str, node: &str, by: &str) -> rusqlite::Result<()> {
     con.execute(
         "INSERT INTO tac_members (tac_id, member_node_id, added_at, added_by) \
          VALUES (?1, ?2, ?3, ?4) ON CONFLICT (tac_id, member_node_id) DO NOTHING",
         params![tac, node, clock::now_iso(), by],
     )?;
     Ok(())
+}
+
+/// Refuses a node that cannot be made a member.
+pub(super) fn addable(con: &Connection, node: &str) -> Result<(), Stopped> {
+    match standing(con, node)? {
+        Standing::Unregistered => sentence(format!("unregistered node: {node}")),
+        Standing::Removed => sentence(format!(
+            "a removed node cannot be added: {node} (restore it first)"
+        )),
+        Standing::Active => Ok(()),
+    }
 }
 
 /// Takes the name asked for; returns it as it is stored.

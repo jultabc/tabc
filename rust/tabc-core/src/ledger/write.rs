@@ -1,9 +1,10 @@
 //! Writing to a ledger that exists: one connection, and the changes a request may make.
 
 use super::ledger_error;
+use super::place::{self, Place};
 use crate::consts::LEDGER_BUSY_TIMEOUT;
 use crate::error::CoreError;
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::path::Path;
 
 /// Whether a node's terminal tab or session is working.
@@ -36,12 +37,14 @@ pub struct Seen {
 #[derive(Debug)]
 pub struct Writer {
     con: Connection,
+    place: Place,
 }
 
 impl Writer {
     /// Opens an existing ledger for writing: foreign keys on, `synchronous=NORMAL`, waiting up to
     /// `LEDGER_BUSY_TIMEOUT` for another writer.
-    pub fn open(path: &Path) -> Result<Writer, CoreError> {
+    pub fn open(place: &Place) -> Result<Writer, CoreError> {
+        let path: &Path = place.as_ref();
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let open = || -> rusqlite::Result<Connection> {
             let con = Connection::open_with_flags(path, flags)?;
@@ -51,39 +54,40 @@ impl Writer {
             Ok(con)
         };
         Ok(Writer {
-            con: open().map_err(ledger_error)?,
+            con: open().map_err(|e| place::not_opened(path, ledger_error(e)))?,
+            place: place.clone(),
         })
     }
 
-    /// The connection it writes through.
-    pub(super) fn connection(&mut self) -> &mut Connection {
-        &mut self.con
+    /// Starts a transaction that holds the write lock. Every change goes through here: it stops
+    /// when the ledger or its lock file was moved.
+    pub(super) fn begin(&mut self) -> Result<Transaction<'_>, CoreError> {
+        let tx = self
+            .con
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.place.check()?;
+        Ok(tx)
     }
 
     /// Takes what was seen of nodes, in the order to apply it; sets each node's activity,
     /// activity time and heartbeat in one transaction that holds the write lock from its start.
     /// A node with no row is left alone.
     pub fn record_activity(&mut self, seen: &[Seen]) -> Result<(), CoreError> {
-        let mut write = || -> rusqlite::Result<()> {
-            let tx = self
-                .con
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            for one in seen {
-                tx.execute(
-                    "UPDATE nodes SET activity_status = ?1, activity_updated_at = ?2, \
-                     last_heartbeat_at = ?2, instance_id = COALESCE(instance_id, ?3) \
-                     WHERE node_id = ?4",
-                    params![
-                        one.activity.word(),
-                        one.at,
-                        one.instance.as_deref(),
-                        one.node
-                    ],
-                )?;
-            }
-            tx.commit()
-        };
-        write().map_err(ledger_error)
+        let tx = self.begin()?;
+        for one in seen {
+            tx.execute(
+                "UPDATE nodes SET activity_status = ?1, activity_updated_at = ?2, \
+                 last_heartbeat_at = ?2, instance_id = COALESCE(instance_id, ?3) \
+                 WHERE node_id = ?4",
+                params![
+                    one.activity.word(),
+                    one.at,
+                    one.instance.as_deref(),
+                    one.node
+                ],
+            )?;
+        }
+        Ok(tx.commit()?)
     }
 }
 
@@ -106,8 +110,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tabc-core-write-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("tabus.db");
-        assert!(Writer::open(&path).is_err());
-        assert!(!path.exists());
 
         assert!(create(&path).unwrap());
         let setup = Connection::open(&path).unwrap();
@@ -117,7 +119,8 @@ mod tests {
                      VALUES ('a', 't', 't', 'kept'), ('b', 't', 't', NULL);",
             )
             .unwrap();
-        let mut writer = Writer::open(&path).unwrap();
+        let place = place::tests::of(&path);
+        let mut writer = Writer::open(&place).unwrap();
         writer
             .record_activity(&[
                 seen("a", Activity::Busy, Some("new")),
@@ -154,6 +157,12 @@ mod tests {
         assert_eq!(registered, ["b"]);
 
         drop((setup, writer, ledger));
+        std::fs::rename(&path, dir.join("moved.db")).unwrap();
+        assert!(matches!(
+            Writer::open(&place),
+            Err(CoreError::LedgerMoved(_))
+        ));
+        assert!(!path.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

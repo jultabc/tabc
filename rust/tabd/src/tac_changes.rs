@@ -7,9 +7,8 @@ use crate::log;
 use crate::random;
 use crate::request::Request;
 use crate::routes::Server;
-use serde_json::json;
 use tabc_core::fields::Field;
-use tabc_core::ledger::{NewTac, Writer, NOT_MEMBER};
+use tabc_core::ledger::{NewTac, Writer};
 use tabc_core::refusal::Stopped;
 
 /// Takes what became of a change that `node` signed; notes one that was made in the log, with what
@@ -20,18 +19,9 @@ fn answered(
     said: &[(&str, Option<&str>)],
     done: Result<String, Stopped>,
 ) -> Result<Answer, Answer> {
-    match done {
-        Ok(sentence) => {
-            log::tac_change(request.path(), node, said);
-            Ok(Answer::new(200, json!({"ok": true, "msg": sentence})))
-        }
-        Err(Stopped::Sentence(why)) => Err(changes::not_done(&why)),
-        Err(Stopped::Refused(refusal)) => {
-            let status = if refusal.code == NOT_MEMBER { 403 } else { 400 };
-            Err(changes::refused(status, &refusal))
-        }
-        Err(Stopped::Ledger(e)) => Err(e.into()),
-    }
+    let answer = changes::answered(done)?;
+    log::change(request.path(), node, said);
+    Ok(answer)
 }
 
 /// `POST /tac_create`: makes a tac named `tac`; the node that signed is its first member.

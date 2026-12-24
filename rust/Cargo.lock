@@ -646,6 +646,7 @@ name = "tabd"
 version = "0.0.0"
 dependencies = [
  "httparse",
+ "libc",
  "serde_json",
  "tabc-core",
 ]

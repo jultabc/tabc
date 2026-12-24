@@ -7,7 +7,7 @@ use super::{Snapshot, Writer};
 use crate::clock;
 use crate::error::CoreError;
 use crate::states::{self, ACCEPTED, CLAIMED, DEAD, QUARANTINED, SETTLED, TRANSITIONS, UNREAD};
-use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::{json, Value};
 
 /// How long a message that was handed out stays with the one who took it.
@@ -138,9 +138,7 @@ impl Writer {
     /// what was handed out too often, and lends the node its next messages, in one transaction.
     /// When that gives anything, the mailbox counts as opened.
     pub fn claim(&mut self, node: &str, limit: i64) -> Result<Claimed, CoreError> {
-        let tx = self
-            .connection()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.begin()?;
         let mut claimed = Claimed::default();
         if is_removed(&tx, node)? {
             return Ok(claimed);
@@ -182,9 +180,7 @@ impl Writer {
     /// Takes a node, the full id of a message and who opens it; lends a waiting delivery and
     /// shows the message, or says why it cannot be shown.
     pub fn open_message(&mut self, node: &str, id: &str, taker: &str) -> Result<Opened, CoreError> {
-        let tx = self
-            .connection()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.begin()?;
         let Some(Stored {
             delivery,
             mut state,
@@ -235,9 +231,7 @@ impl Writer {
         let Some((_, from, column)) = TRANSITIONS.iter().find(|(to, _, _)| *to == state) else {
             return Ok(Err(format!("unknown state {state}")));
         };
-        let tx = self
-            .connection()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.begin()?;
         let current: Option<String> = tx
             .query_row(
                 "SELECT state FROM deliveries WHERE recipient_id = ?1 AND message_id = ?2",

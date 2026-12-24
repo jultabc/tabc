@@ -5,6 +5,8 @@ use crate::log;
 use crate::random;
 use crate::reads::status_answer;
 use crate::ring;
+use crate::serve;
+use crate::user;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
@@ -75,7 +77,7 @@ impl Wake {
             shown_dir: format!("{DIR_NAME}/{port}"),
             wake_dir,
             boot: random::hexadecimal::<BOOT_BYTES>()?,
-            owner: owner_of_new_files(state_dir)?,
+            owner: user::own(),
             count: status_answer,
             nodes: Mutex::new(HashMap::new()),
         })
@@ -131,6 +133,10 @@ impl Wake {
                 match nodes.get_mut(&node) {
                     Some(waiting) => match self.record(&node, waiting) {
                         Ok(counted) => counted.lean.err(),
+                        Err(e @ CoreError::LedgerMoved(_)) => {
+                            log::line(format_args!("wake marker round: {e}"));
+                            serve::end_moved()
+                        }
                         Err(e) => Some(format!("count failed ({e})")),
                     },
                     None => None,
@@ -222,17 +228,6 @@ fn replace(new: &Path, target: &Path, text: &str) -> io::Result<()> {
         let _ = fs::remove_file(new);
     }
     done
-}
-
-/// The user id that a file made in this directory gets.
-fn owner_of_new_files(dir: &Path) -> io::Result<u32> {
-    let path = dir.join(format!(
-        "{DIR_NAME}.{}.tmp",
-        random::hexadecimal::<TMP_BYTES>()?
-    ));
-    let owner = new_file(&path)?.metadata().map(|made| made.uid());
-    fs::remove_file(&path)?;
-    owner
 }
 
 #[cfg(test)]

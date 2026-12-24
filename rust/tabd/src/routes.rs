@@ -13,14 +13,14 @@ use crate::tac_changes;
 use crate::tacs;
 use crate::wake::Wake;
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::Arc;
-use tabc_core::ledger::Ledger;
+use tabc_core::error::CoreError;
+use tabc_core::ledger::{Ledger, Place};
 
 /// What every request of this server shares. `loopback` says whether the server's own address
 /// is reachable from this machine only.
 pub struct Server {
-    pub ledger: PathBuf,
+    pub ledger: Place,
     pub loopback: bool,
     pub doorbell: Doorbell,
     pub wake: Arc<Wake>,
@@ -96,7 +96,8 @@ fn health(server: &Server) -> Answer {
         ),
         Err(e) => {
             log::line(format_args!("ledger: {e}"));
-            Answer::new(503, json!({"ok": false, "db": "error"}))
+            let ends = matches!(e, CoreError::LedgerMoved(_));
+            Answer::new(503, json!({"ok": false, "db": "error"})).ending(ends)
         }
     }
 }

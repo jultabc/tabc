@@ -240,7 +240,7 @@ def otherwise(sides):
         side.run(f"INSERT INTO tac_members(tac_id, member_node_id, added_at) VALUES ('{OPEN}', 'back', 'x'), ('{OPEN}', 'late', 'x')")
         side.asked = [side.ask(ask("back")), side.ask(ask("back"))]
     members = [{(m["tac_id"], m["member_node_id"]) for m in side.rows()["tac_members"]} for side in sides]
-    noted = sides[1].side.log().count(f"{REGISTER} node=back: ended 1 tac memberships that an earlier node of this name left")
+    noted = sides[1].side.log().count(f"{REGISTER} node=back: ended 1 tac memberships of this name")
     if sides[0].asked[0][:2] != sides[1].asked[0][:2] or members[0] - members[1] != {(OPEN, "back")} or members[1] - members[0] or noted != 1:
         found.append(("a name that was a member", f"{sides[1].asked}, only in Python {members[0] - members[1]}, noted {noted} times"))
     else:
@@ -313,12 +313,7 @@ def main():
     rust_build = harness.Build("rust", (program("tabd"),), python_build.tabc, ROOT)
     with tempfile.TemporaryDirectory(prefix="tabc-register-compare-") as work:
         work = os.path.realpath(work)
-        fake, home = os.path.join(work, "fake"), os.path.join(work, "home")
-        os.makedirs(fake)
-        os.makedirs(home)
-        with open(os.open(os.path.join(fake, "osascript"), os.O_WRONLY | os.O_CREAT, 0o755), "w", encoding="ascii") as fh:
-            fh.write("#!/bin/sh\nexit 1\n")
-        os.environ.update(HOME=home, PATH=fake + os.pathsep + os.environ["PATH"])
+        harness.use_fake_tools(work, "#!/bin/sh\nexit 1\n")
         prepared = harness.prepare(os.path.join(work, "prepared"), python_build, PREPARATION)
         make_keys(prepared.home)
 

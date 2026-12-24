@@ -10,28 +10,33 @@ use rusqlite::{Connection, OptionalExtension};
 impl Writer {
     /// Notes that a node is there now. False when it has no row or is removed.
     pub fn beat(&mut self, node: &str) -> Result<bool, CoreError> {
-        let changed = self.connection().execute(
+        let tx = self.begin()?;
+        let changed = tx.execute(
             &format!(
                 "UPDATE nodes SET last_heartbeat_at = ?1 \
                   WHERE node_id = ?2 AND node_id NOT IN {REMOVED}"
             ),
             [&clock::now_iso(), node],
         )?;
+        tx.commit()?;
         Ok(changed > 0)
     }
 
     /// Keeps the doorbell of a node quiet until this time, or not at all.
     pub fn set_quiet(&mut self, node: &str, until: Option<&str>) -> Result<(), CoreError> {
-        self.connection().execute(
+        let tx = self.begin()?;
+        tx.execute(
             "UPDATE nodes SET snooze_until = ?1 WHERE node_id = ?2",
             [until, Some(node)],
         )?;
-        Ok(())
+        Ok(tx.commit()?)
     }
 
     /// Notes that a node opened its mailbox now.
     pub fn mailbox_opened(&mut self, node: &str) -> Result<(), CoreError> {
-        Ok(note_opened(self.connection(), node)?)
+        let tx = self.begin()?;
+        note_opened(&tx, node)?;
+        Ok(tx.commit()?)
     }
 }
 

@@ -6,6 +6,9 @@ use std::io::{self, Write};
 use tabc_core::error::CoreError;
 use tabc_core::refusal::Refusal;
 
+/// `retry` of a refusal when the same request may work later.
+pub const AS_IS: &str = "as_is";
+
 /// Reason phrases of the statuses this server answers with.
 const PHRASES: &[(u16, &str)] = &[
     (200, "OK"),
@@ -33,11 +36,22 @@ fn phrase(status: u16) -> &'static str {
 pub struct Answer {
     pub status: u16,
     pub body: Value,
+    /// Whether the server ends once this answer is written.
+    pub ends: bool,
 }
 
 impl Answer {
     pub fn new(status: u16, body: Value) -> Answer {
-        Answer { status, body }
+        Answer {
+            status,
+            body,
+            ends: false,
+        }
+    }
+
+    /// The same answer, after which the server ends or goes on.
+    pub fn ending(self, ends: bool) -> Answer {
+        Answer { ends, ..self }
     }
 
     /// An answer that is one sentence.
@@ -51,7 +65,7 @@ impl Answer {
     }
 
     /// A refusal: the sentence `error`, its code, a message, details, and `retry` ("never", or
-    /// "as_is" when the same request may work later).
+    /// `AS_IS` when the same request may work later).
     pub fn refusal(
         status: u16,
         error: &str,
@@ -96,7 +110,7 @@ impl Answer {
     /// The answer when the server itself failed. Nothing was stored.
     pub fn internal() -> Answer {
         let text = "internal error; nothing was stored";
-        Answer::refusal(500, text, "INTERNAL", text, json!({}), "as_is")
+        Answer::refusal(500, text, "INTERNAL", text, json!({}), AS_IS)
     }
 
     /// Writes the answer as HTTP/1.0.
@@ -120,13 +134,17 @@ impl Answer {
 }
 
 impl From<CoreError> for Answer {
-    /// 503 when another process held the ledger, else 500. The reason goes to the log only.
+    /// 503 when another process held the ledger or it was moved, else 500. The reason goes to the log only.
     fn from(e: CoreError) -> Answer {
         log::line(format_args!("ledger: {e}"));
         match e {
             CoreError::LedgerBusy(_) => {
                 let text = "the ledger is busy; nothing was stored";
-                Answer::refusal(503, text, "LEDGER_BUSY", text, json!({}), "as_is")
+                Answer::refusal(503, text, "LEDGER_BUSY", text, json!({}), AS_IS)
+            }
+            CoreError::LedgerMoved(_) => {
+                let text = "the ledger was moved; nothing was stored";
+                Answer::refusal(503, text, "LEDGER_MOVED", text, json!({}), AS_IS).ending(true)
             }
             _ => Answer::internal(),
         }

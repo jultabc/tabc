@@ -23,13 +23,28 @@ pub fn unavailable_target(node: &str, refusal: &Refusal) {
     }
 }
 
-/// Notes a change of a tac in one line: its path, the node that signed it, and what the request
-/// `said`, each with its name. Nothing proves the maker a request names.
-pub fn tac_change(path: &str, signer: &str, said: &[(&str, Option<&str>)]) {
-    let mut noted = format!("{path} signer={signer}");
+/// What a client says of itself, as a line of the log or a column of the ledger holds it.
+pub fn said(text: &str) -> String {
+    one_line(text, SAID_MOST)
+}
+
+/// Notes how many tac memberships of a name were ended, when there were any: those of the node that
+/// is purged, or those that an earlier node left to the one that registers.
+pub fn memberships_dropped(what: &str, node: &str, count: usize) {
+    if count > 0 {
+        line(format_args!(
+            "{what} node={node}: ended {count} tac memberships of this name"
+        ));
+    }
+}
+
+/// Notes a change in one line: its path or action, who made it, and what the request `said`, each
+/// with its name. Nothing proves the maker a request names.
+pub fn change(what: &str, signer: &str, said: &[(&str, Option<&str>)]) {
+    let mut noted = format!("{what} signer={signer}");
     for (name, text) in said {
         if let Some(text) = text {
-            noted.push_str(&format!(" {name}={}", one_line(text, SAID_MOST)));
+            noted.push_str(&format!(" {name}={}", self::said(text)));
         }
     }
     line(format_args!("{noted}"));

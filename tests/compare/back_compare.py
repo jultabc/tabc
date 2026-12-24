@@ -282,11 +282,7 @@ def going_back(prepared, work, python, rust, old_traces):
 def main():
     with tempfile.TemporaryDirectory(prefix="tabc-back-compare-") as work:
         work = os.path.realpath(work)
-        script = os.path.join(work, "osascript")
-        with open(script, "w", encoding="ascii") as fh:
-            fh.write("#!/bin/sh\n")
-        os.chmod(script, 0o755)
-        os.environ["PATH"], os.environ["HOME"] = work + os.pathsep + os.environ["PATH"], work
+        harness.use_fake_tools(work, "#!/bin/sh\n")
         python = harness.python_build("python", ROOT)
         rust = harness.Build("rust", (program("tabd"),), python.tabc, ROOT)
         prepared = harness.prepare(os.path.join(work, "prepared"), python, PREPARATION)

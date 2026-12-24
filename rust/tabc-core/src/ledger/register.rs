@@ -1,5 +1,6 @@
 //! Registering a node: its row and its key.
 
+use super::admin::drop_memberships;
 use super::node_route::{
     active_route, claim, without_route, write_route, ActiveRoute, Claim, Ended, Route,
 };
@@ -10,7 +11,7 @@ use crate::consts::PROTOCOL_VERSION;
 use crate::error::CoreError;
 use crate::key::is_safe_node_id;
 use crate::text::python_repr;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension};
 
 /// What a node asks for. `key` is the public key its request was verified with; `offered_key` is
 /// the one the request names.
@@ -63,6 +64,12 @@ impl From<rusqlite::Error> for NotRegistered {
     }
 }
 
+impl From<CoreError> for NotRegistered {
+    fn from(e: CoreError) -> NotRegistered {
+        NotRegistered::Ledger(e)
+    }
+}
+
 pub(super) fn sentence<T>(text: impl Into<String>) -> Result<T, NotRegistered> {
     Err(NotRegistered::Sentence(text.into()))
 }
@@ -78,9 +85,7 @@ impl Writer {
     /// Registers a node, or refreshes its registration, in one transaction that holds the write
     /// lock from its start. A key that is stored is never replaced.
     pub fn register(&mut self, asked: &Registration) -> Result<Registered, NotRegistered> {
-        let tx = self
-            .connection()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.begin()?;
         let known = known(&tx, asked.node)?;
         check_key(asked, known.as_ref())?;
         if !is_safe_node_id(asked.node) {
@@ -116,10 +121,7 @@ impl Writer {
         }
         let memberships_dropped = match known {
             Some(_) => 0,
-            None => tx.execute(
-                "DELETE FROM tac_members WHERE member_node_id = ?1",
-                [asked.node],
-            )?,
+            None => drop_memberships(&tx, asked.node)?,
         };
         let claim = match asked.route.whole() {
             Some(route) => Some(claim(&tx, asked, route)?),
@@ -308,6 +310,7 @@ fn said(
 #[cfg(test)]
 mod tests {
     use super::super::create;
+    use super::super::place;
     use super::*;
 
     #[test]
@@ -316,7 +319,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("tabus.db");
         assert!(create(&path).unwrap());
-        let mut writer = Writer::open(&path).unwrap();
+        let mut writer = Writer::open(&place::tests::of(&path)).unwrap();
         let mut asked = |key, offered_key| {
             let done = writer.register(&Registration {
                 node: "a",
@@ -348,7 +351,7 @@ mod tests {
         assert_eq!(key(&con).as_deref(), Some("one"));
         con.execute("UPDATE nodes SET node_pubkey = NULL", [])
             .unwrap();
-        let mut writer = Writer::open(&path).unwrap();
+        let mut writer = Writer::open(&place::tests::of(&path)).unwrap();
         let taken = writer.register(&Registration {
             node: "a",
             key: "two",

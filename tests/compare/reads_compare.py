@@ -526,17 +526,9 @@ def main():
     rust = harness.Build("rust", (tabd,), python.tabc, ROOT)
     with tempfile.TemporaryDirectory(prefix="tabc-reads-compare-") as work:
         work = os.path.realpath(work)
-        fake, home = os.path.join(work, "fake"), os.path.join(work, "home")
-        os.makedirs(fake)
-        os.makedirs(home)
-        script = os.path.join(fake, "osascript")
-        with open(script, "w", encoding="utf-8") as fh:
-            fh.write(FAKE)
-        os.chmod(script, 0o755)
+        fake, home = harness.use_fake_tools(work, FAKE)
         with open(os.path.join(fake, "mode"), "w", encoding="ascii") as fh:
             fh.write("none")
-        os.environ["HOME"] = home
-        os.environ["PATH"] = fake + os.pathsep + os.environ["PATH"]
         prepared = harness.prepare(os.path.join(work, "prepared"), python, PREPARATION)
         found = run_cases(prepared, work, python, rust, False) + run_cases(prepared, work, python, rust, True)
         found += who_cases(prepared, work, python, rust, (fake, home))

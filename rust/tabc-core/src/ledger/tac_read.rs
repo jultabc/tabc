@@ -8,7 +8,7 @@ use crate::refusal::Stopped;
 use crate::states::{sql_list, INJECTED, UNOPENED};
 use crate::tac_name;
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{named_params, params, Connection, TransactionBehavior};
+use rusqlite::{named_params, params, Connection};
 use serde_json::{json, Value};
 
 /// Most tacs `Snapshot::tac_named` gives whose name only holds the text.
@@ -172,9 +172,7 @@ impl Writer {
     /// `Snapshot::tac_view`, and in the same transaction the letters it returns become opened
     /// for `node` when they were not. `marked_read` is how many did.
     pub fn tac_catch_up(&mut self, node: &str, tac: &str, limit: i64) -> Result<Value, Stopped> {
-        let tx = self
-            .connection()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.begin()?;
         let mut seen = view(&tx, node, tac, limit)?;
         let mut marked = 0;
         {

@@ -488,16 +488,11 @@ def commands(python, rust):
 
 
 def main():
-    fake = tempfile.mkdtemp(prefix="tabc-receive-tools-")
     python_build = harness.python_build("python", ROOT)
     rust_build = harness.Build("rust", (program("tabd"),), python_build.tabc, ROOT)
     with tempfile.TemporaryDirectory(prefix="tabc-receive-compare-") as work:
         work = os.path.realpath(work)
-        script = os.path.join(fake, "osascript")
-        with open(script, "w", encoding="ascii") as fh:
-            fh.write("#!/bin/sh\n")
-        os.chmod(script, 0o755)
-        os.environ["PATH"], os.environ["HOME"] = fake + os.pathsep + os.environ["PATH"], fake
+        harness.use_fake_tools(work, "#!/bin/sh\n")
         prepared = harness.prepare(os.path.join(work, "prepared"), python_build, PREPARATION)
         python, rust = Receivers(prepared, work, python_build, False), Receivers(prepared, work, rust_build, True)
         found = [(name, case_problem(python.observe(fill, ask), rust.observe(fill, ask), ask)) for name, (fill, ask) in CASES.items()]
@@ -509,8 +504,6 @@ def main():
         found += waits(python, rust)
         found.append(("waiting takes no lock", waiting_takes_no_lock(rust)))
         found.append(("a server killed while it lends", killed(rust)))
-    os.remove(script)
-    os.rmdir(fake)
     wrong = [(name, problem) for name, problem in found if problem]
     for name, problem in wrong:
         print(f"WRONG  {name}: {problem}")

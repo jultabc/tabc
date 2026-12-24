@@ -2,6 +2,12 @@
 
 use std::time::Duration;
 
+/// How long the line of an admin request may take to arrive and its answer to be taken, its
+/// longest length, and how long the one who asked waits.
+pub const ADMIN_READ: Duration = Duration::from_secs(3);
+pub const MAX_ADMIN_LINE_BYTES: usize = 64 * 1024;
+pub const ADMIN_ANSWER: Duration = Duration::from_secs(30);
+
 /// Longest one socket read may wait for data.
 pub const SOCKET_IDLE: Duration = Duration::from_secs(3);
 

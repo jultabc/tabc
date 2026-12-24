@@ -1,7 +1,7 @@
 //! Opening a ledger read-only and reading its tables in one snapshot.
 
 use super::shape::{self, Shape, TableKind};
-use super::{clauses, ledger_error, old_traces};
+use super::{clauses, ledger_error, old_traces, place};
 use crate::consts::LEDGER_BUSY_TIMEOUT;
 use crate::error::CoreError;
 use rusqlite::types::ValueRef;
@@ -85,9 +85,11 @@ pub struct Snapshot<'a> {
 
 impl Ledger {
     /// Opens an existing ledger file read-only. A missing file is an error and is not created.
-    pub fn open(path: &Path) -> Result<Ledger, CoreError> {
+    pub fn open(path: impl AsRef<Path>) -> Result<Ledger, CoreError> {
+        let path = path.as_ref();
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let con = Connection::open_with_flags(path, flags).map_err(ledger_error)?;
+        let con = Connection::open_with_flags(path, flags)
+            .map_err(|e| place::not_opened(path, ledger_error(e)))?;
         con.busy_timeout(LEDGER_BUSY_TIMEOUT)
             .map_err(ledger_error)?;
         Ok(Ledger { con })

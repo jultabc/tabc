@@ -5,7 +5,9 @@ use super::shape::KNOWN;
 use crate::consts::LEDGER_BUSY_TIMEOUT;
 use crate::error::CoreError;
 use rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE as KEEP_WAL_ON_CLOSE;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use std::fs;
+use std::io;
 use std::path::Path;
 
 /// Makes a ledger in a file that is missing, empty, or a database with nothing in it. In any
@@ -15,6 +17,23 @@ use std::path::Path;
 /// got tables in the meantime is left as it is.
 pub fn create(path: &Path) -> Result<bool, CoreError> {
     fill_blank(path).map_err(ledger_error)
+}
+
+/// Finds the ledger that was served at this path before; makes none. A missing file, or a
+/// database with nothing in it, is an error.
+pub fn find_again(path: &Path) -> Result<(), CoreError> {
+    let gone = || CoreError::LedgerGone(path.display().to_string());
+    match fs::metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(gone()),
+        _ => {}
+    }
+    let con = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    con.busy_timeout(LEDGER_BUSY_TIMEOUT)?;
+    con.set_db_config(KEEP_WAL_ON_CLOSE, true)?;
+    match has_no_tables(&con)? {
+        true => Err(gone()),
+        false => Ok(()),
+    }
 }
 
 /// Whether the database of this connection holds no table.

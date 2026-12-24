@@ -1,11 +1,12 @@
 //! Reading one HTTP request from a connection, within the limits.
 
-use crate::answer::Answer;
+use crate::answer::{Answer, AS_IS};
 use crate::length;
 use crate::limits::{BODY_READ, DRAIN, DRAIN_MAX_BYTES, MAX_HEADERS, MAX_LINE_BYTES, READ_BYTES};
 use crate::log;
+use crate::reading::{read_within, time_left, waited};
 use serde_json::json;
-use std::io::{self, Read};
+use std::io;
 use std::net::{IpAddr, TcpStream};
 use std::time::{Duration, Instant};
 use tabc_core::fields::Fields;
@@ -88,21 +89,6 @@ impl Request {
             .filter(move |(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_slice())
     }
-}
-
-/// Reads what comes within `limit`. Where that limit cannot be set, reads only what is already
-/// there, and fails at once when there is nothing.
-fn read_within(stream: &mut TcpStream, limit: Duration, chunk: &mut [u8]) -> io::Result<usize> {
-    let Err(unset) = stream.set_read_timeout(Some(limit)) else {
-        return stream.read(chunk);
-    };
-    stream.set_nonblocking(true)?;
-    let came = stream.read(chunk);
-    stream.set_nonblocking(false)?;
-    came.map_err(|e| match waited(&e) {
-        true => io::Error::other(format!("no more is there and no wait can be set: {unset}")),
-        false => e,
-    })
 }
 
 /// Takes a connection, the address of its other end and how long one read may wait; reads one
@@ -277,20 +263,6 @@ fn discard(stream: &mut TcpStream, mut left: u64, idle: Duration) {
     }
 }
 
-/// How long the next read may wait: `idle`, less when the deadline is nearer, `None` once it has
-/// passed.
-fn time_left(deadline: Instant, idle: Duration) -> Option<Duration> {
-    let left = deadline.checked_duration_since(Instant::now())?;
-    (!left.is_zero()).then(|| left.min(idle))
-}
-
-fn waited(e: &io::Error) -> bool {
-    matches!(
-        e.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-    )
-}
-
 fn too_slow() -> Answer {
     let limit = BODY_READ.as_secs();
     Answer::refusal(
@@ -299,7 +271,7 @@ fn too_slow() -> Answer {
         "REQUEST_TIMEOUT",
         &format!("the request body did not arrive within {limit} seconds"),
         json!({"limit": limit, "unit": "seconds"}),
-        "as_is",
+        AS_IS,
     )
 }
 
@@ -310,7 +282,7 @@ fn short(came: usize, declared: usize) -> Answer {
         "REQUEST_INCOMPLETE",
         &format!("the request body ended after {came} of {declared} declared bytes"),
         json!({"bytes": came, "declared": declared, "unit": "bytes"}),
-        "as_is",
+        AS_IS,
     )
 }
 

@@ -107,14 +107,7 @@ pub fn register(server: &Server, request: &Request) -> Result<Answer, Answer> {
         NotRegistered::Sentence(why) => not_done(&why),
         NotRegistered::Ledger(e) => e.into(),
     })?;
-    if done.memberships_dropped > 0 {
-        log::line(format_args!(
-            "{} node={}: ended {} tac memberships that an earlier node of this name left",
-            request.path(),
-            signer.node,
-            done.memberships_dropped
-        ));
-    }
+    log::memberships_dropped(request.path(), &signer.node, done.memberships_dropped);
     Ok(registered(done, flags.auto_enter.is_some()))
 }
 

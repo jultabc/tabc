@@ -9,7 +9,7 @@ use crate::consts::PROTOCOL_VERSION;
 use crate::letter::{Audience, Letter, ReplyTo};
 use crate::refusal::Stopped;
 use crate::states::ACCEPTED;
-use rusqlite::{ffi, params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{ffi, params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 /// The name in `to` that stands for every other node that is not removed.
@@ -42,9 +42,7 @@ impl Writer {
     /// Takes a letter and the id it gets when it names none; judges and stores it in one
     /// transaction that holds the write lock from its start. A refused letter changes nothing.
     pub fn send(&mut self, letter: &Letter, unnamed_id: &str) -> Result<Sent, Stopped> {
-        let tx = self
-            .connection()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.begin()?;
         let judged = judge(&tx, letter)?;
         let row = Row::of(letter, &judged, unnamed_id);
         let stored = match store(&tx, letter, &row, &judged.recipients) {

@@ -1,9 +1,11 @@
 //! tabd: the server that keeps the ledger and answers signed requests.
 //!
 //! Exit codes: 1 the address could not be taken or a setting is wrong, 2 wrong arguments, the
-//! port is in use or the ledger cannot be served, 75 another tabd holds the ledger. Otherwise
-//! it runs until a signal ends it.
+//! port is in use or the ledger cannot be served, 75 another tabd holds the ledger, or the ledger
+//! or its lock file was moved while it ran. Otherwise it runs until a signal ends it.
 
+mod admin;
+mod admin_socket;
 mod answer;
 mod changes;
 mod doorbell;
@@ -17,6 +19,7 @@ mod options;
 mod presence;
 mod query;
 mod random;
+mod reading;
 mod reads;
 mod receive;
 mod registering;
@@ -27,21 +30,25 @@ mod send;
 mod serve;
 mod tac_changes;
 mod tacs;
+mod user;
 mod wake;
 
+use answer::AS_IS;
 use doorbell::Doorbell;
-use lock::NotHeld;
+use lock::{Held, NotHeld};
 use options::Options;
+use serde_json::Value;
 use std::io;
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::panic;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use tabc_core::config::Config;
 use tabc_core::consts::{EXIT_REFUSED, EXIT_TRY_AGAIN};
 use tabc_core::environment;
 use tabc_core::error::CoreError;
-use tabc_core::ledger::{self, Ledger};
+use tabc_core::ledger::{self, Ledger, Place};
 use wake::Wake;
 
 const EXIT_FAILED: u8 = 1;
@@ -78,10 +85,13 @@ impl From<NotHeld> for NotStarted {
     }
 }
 
+fn failed(e: io::Error) -> NotStarted {
+    NotStarted(EXIT_FAILED, e.to_string())
+}
+
 /// Takes the port, then the ledger, makes a new one when there is none, checks its shape, and
 /// only then serves.
 fn run(options: &Options) -> Result<(), NotStarted> {
-    let failed = |e: io::Error| NotStarted(EXIT_FAILED, e.to_string());
     let paths = environment::state_paths().map_err(failed)?;
     let port = match options.port {
         Some(port) => port,
@@ -91,7 +101,37 @@ fn run(options: &Options) -> Result<(), NotStarted> {
     let address = listener.local_addr().map_err(failed)?;
     home::prepare(&paths.dir).map_err(failed)?;
     let held = lock::hold(&paths.ledger)?;
-    if ledger::create(&held.ledger)? {
+    let (_open, place) = checked(&held)?;
+    let wake = Arc::new(Wake::new(&paths.dir, address.port(), &held.ledger).map_err(failed)?);
+    wake.start().map_err(failed)?;
+    let server = Arc::new(routes::Server {
+        ledger: place,
+        loopback: address.ip().is_loopback(),
+        doorbell: Doorbell {
+            spool: environment::doorbell_spool(&paths.dir),
+        },
+        wake,
+    });
+    let admin = admin_socket::open(&paths.dir)
+        .and_then(|listener| admin_socket::start(listener, Arc::clone(&server)));
+    if let Err(e) = admin {
+        log::line(format_args!("tabd admin is off: {e}"));
+    }
+    log::line(format_args!(
+        "http://{}:{} listening. \
+         Every request except GET /health is authenticated by node-key signature.",
+        options.bind,
+        address.port()
+    ));
+    serve::forever(&listener, server)
+}
+
+/// Finds the ledger or makes a new one, checks its shape, and marks it as served. Returns it open
+/// and where it is: while it is open the files beside it stay, and others can open it read-only.
+fn checked(held: &Held) -> Result<(Ledger, Place), NotStarted> {
+    if held.is_marked().map_err(failed)? {
+        ledger::find_again(&held.ledger).map_err(|e| gone(e, held.path()))?;
+    } else if ledger::create(&held.ledger)? {
         log::line(format_args!("new ledger {}", held.ledger.display()));
     }
     let opened = Ledger::open(&held.ledger)?;
@@ -107,23 +147,20 @@ fn run(options: &Options) -> Result<(), NotStarted> {
             unfound.len()
         ));
     }
-    let wake = Arc::new(Wake::new(&paths.dir, address.port(), &held.ledger).map_err(failed)?);
-    wake.start().map_err(failed)?;
-    log::line(format_args!(
-        "http://{}:{} listening. \
-         Every request except GET /health is authenticated by node-key signature.",
-        options.bind,
-        address.port()
-    ));
-    let server = routes::Server {
-        ledger: held.ledger.clone(),
-        loopback: address.ip().is_loopback(),
-        doorbell: Doorbell {
-            spool: environment::doorbell_spool(&paths.dir),
-        },
-        wake,
-    };
-    serve::forever(&listener, server)
+    Ok((opened, held.mark().map_err(failed)?))
+}
+
+/// Takes why the ledger that was served before was not found; adds how to start without it.
+fn gone(e: CoreError, lock: &Path) -> NotStarted {
+    let is_gone = matches!(e, CoreError::LedgerGone(_));
+    let NotStarted(code, mut why) = e.into();
+    if is_gone {
+        why.push_str(&format!(
+            "; put it back, or remove {} to start with a new one",
+            lock.display()
+        ));
+    }
+    NotStarted(code, why)
 }
 
 /// Listens on the first IPv4 address of `bind`.
@@ -151,6 +188,30 @@ fn log_panics() {
     }));
 }
 
+/// Sends one request to the running server and prints what came of it.
+fn administer(line: &Value) -> ExitCode {
+    let asked = environment::state_paths()
+        .and_then(|paths| admin_socket::ask(&paths.dir, &line.to_string()));
+    let answer = match asked.and_then(|answer| Ok(serde_json::from_str::<Value>(&answer)?)) {
+        Ok(answer) => answer,
+        Err(e) => {
+            eprintln!("failed: no answer from a running tabd: {e}");
+            return ExitCode::from(EXIT_FAILED);
+        }
+    };
+    let said = [&answer["msg"], &answer["error"]];
+    let said = said.iter().find_map(|text| text.as_str()).unwrap_or("-");
+    if answer["ok"] == true {
+        println!("{said}");
+        return ExitCode::SUCCESS;
+    }
+    eprintln!("failed: {said}");
+    ExitCode::from(match answer["retry"] == AS_IS {
+        true => EXIT_TRY_AGAIN,
+        false => EXIT_FAILED,
+    })
+}
+
 fn main() -> ExitCode {
     log_panics();
     let args: Vec<String> = std::env::args_os()
@@ -163,6 +224,7 @@ fn main() -> ExitCode {
             println!("{text}");
             return ExitCode::SUCCESS;
         }
+        Ok(options::Asked::Admin(line)) => return administer(&line),
         Err(problem) => {
             eprintln!("{}\ntabd: error: {problem}", options::USAGE);
             return ExitCode::from(EXIT_REFUSED);

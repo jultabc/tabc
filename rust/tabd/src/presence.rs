@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tabc_core::clock;
 use tabc_core::error::CoreError;
 use tabc_core::fields::{Field, Fields, NULL};
-use tabc_core::ledger::{Activity, Ledger, Seen, Writer};
+use tabc_core::ledger::{Activity, Ledger, Place, Seen, Writer};
 use tabc_core::text::strip;
 
 /// The AppleScript that lists every terminal tab with whether it is working: one line for each,
@@ -57,7 +57,7 @@ struct Reading {
 /// activity of the registered nodes in one transaction. Every reading is taken before the
 /// ledger is touched. A reading that cannot be used is skipped and its reason logged; nothing is
 /// written when no reading is left.
-pub fn refresh(ledger: &Path) -> Result<(), CoreError> {
+pub fn refresh(ledger: &Place) -> Result<(), CoreError> {
     let terminal = terminal_readings();
     let sessions = session_readings();
     if terminal.is_empty() && sessions.is_empty() {

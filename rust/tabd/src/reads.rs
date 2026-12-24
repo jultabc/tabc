@@ -44,7 +44,7 @@ pub fn status(server: &Server, request: &Request, node: &str) -> Result<Answer, 
     let answer = if query.get("lean") == Some(&"1") && request.from_loopback {
         server.wake.status(node, Instant::now())?
     } else {
-        status_answer(&server.ledger, node)?
+        status_answer(server.ledger.as_ref(), node)?
     };
     Ok(Answer::new(200, answer))
 }

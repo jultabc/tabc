@@ -2,17 +2,43 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use tabc_core::ledger::Place;
 
 const SUFFIX: &str = ".tabd-lock";
 const MODE: u32 = 0o600;
+
+/// What a lock file holds once its ledger was served.
+const MARK: &[u8] = b"served\n";
 
 /// The held ledger. The lock ends when this value is dropped or the process ends.
 #[derive(Debug)]
 pub struct Held {
     pub ledger: PathBuf,
-    _lock: File,
+    path: PathBuf,
+    file: File,
+}
+
+impl Held {
+    /// Whether a tabd served a ledger here before.
+    pub fn is_marked(&self) -> io::Result<bool> {
+        Ok(self.file.metadata()?.len() > 0)
+    }
+
+    /// Notes in the lock file that this ledger was served, and returns where the two are.
+    pub fn mark(&self) -> io::Result<Place> {
+        if !self.is_marked()? {
+            self.file.write_all_at(MARK, 0)?;
+            self.file.sync_all()?;
+        }
+        Place::new(&self.ledger, &self.path, &self.file)
+    }
+
+    /// The path of the lock file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 #[derive(Debug)]
@@ -46,7 +72,8 @@ pub fn hold(path: &Path) -> Result<Held, NotHeld> {
     match lock.try_lock() {
         Ok(()) => Ok(Held {
             ledger,
-            _lock: lock,
+            path: name.into(),
+            file: lock,
         }),
         Err(TryLockError::WouldBlock) => Err(NotHeld::Taken(ledger)),
         Err(TryLockError::Error(e)) => Err(failed(e)),
