@@ -31,11 +31,12 @@ def built(flags):
 
 
 def main():
-    cargo_home = os.path.realpath(os.environ.get("CARGO_HOME") or os.path.expanduser("~/.cargo"))
+    home = os.path.expanduser("~")
+    cargo_home = os.path.realpath(os.environ.get("CARGO_HOME") or os.path.join(home, ".cargo"))
     target = json.loads(output("cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"))["target_directory"]
     # Of two that fit a path the later one counts, so the widest comes first.
     names = {
-        os.path.expanduser("~"): "/home",
+        home: "/home",
         output("rustc", "--print", "sysroot").strip(): "/rust",
         cargo_home: "/cargo",
         RUST: "/tabc",
