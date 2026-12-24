@@ -252,6 +252,12 @@ class Changes:
             return match[0] if match[0].endswith("-0000-4000-8000-000000000000") else self.new.setdefault(match[0], f"<new {len(self.new) + 1}>")
         return json.loads(UUID.sub(word, json.dumps(self.side.clean(value), ensure_ascii=False)))
 
+    def changed(self, before, after, done):
+        """{table that changed: its rows}. Of what was done, a row of which only a time of the server's
+        clock changed did not: the clock of one side may have gone on by a second."""
+        found = {table: sorted(self.plain(rows), key=json.dumps) for table, rows in after.items() if rows != before[table]}
+        return {table: rows for table, rows in found.items() if not done or rows != sorted(self.plain(before[table]), key=json.dumps)}
+
     def first_member(self, node, answer):
         """Adds the row Rust makes for the node that created the tac of `answer`."""
         tac = UUID.search(answer["msg"])[0]
@@ -265,7 +271,7 @@ class Changes:
             self.first_member(request[0], answer)
         after = self.rows()
         answer = self.plain(answer)
-        changed = {table: sorted(self.plain(after[table]), key=json.dumps) for table in after if after[table] != before[table]}
+        changed = self.changed(before, after, status == 200)
         return [status, answer, changed]
 
 

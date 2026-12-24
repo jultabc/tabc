@@ -1,6 +1,5 @@
 //! Writing to a ledger that exists: one connection, and the changes a request may make.
 
-use super::ledger_error;
 use super::place::Place;
 use crate::consts::LEDGER_BUSY_TIMEOUT;
 use crate::error::CoreError;
@@ -43,17 +42,13 @@ impl Writer {
     /// Opens the ledger that is served for writing; an error when it was moved. Foreign keys on,
     /// `synchronous=NORMAL`, waiting up to `LEDGER_BUSY_TIMEOUT` for another writer.
     pub fn open(place: &Place) -> Result<Writer, CoreError> {
-        let path = place.ledger()?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let open = || -> rusqlite::Result<Connection> {
-            let con = Connection::open_with_flags(path, flags)?;
-            con.busy_timeout(LEDGER_BUSY_TIMEOUT)?;
-            con.pragma_update(None, "foreign_keys", true)?;
-            con.pragma_update(None, "synchronous", "NORMAL")?;
-            Ok(con)
-        };
+        let con = place.open(|path| Connection::open_with_flags(path, flags))?;
+        con.busy_timeout(LEDGER_BUSY_TIMEOUT)?;
+        con.pragma_update(None, "foreign_keys", true)?;
+        con.pragma_update(None, "synchronous", "NORMAL")?;
         Ok(Writer {
-            con: open().map_err(ledger_error)?,
+            con,
             place: place.clone(),
         })
     }

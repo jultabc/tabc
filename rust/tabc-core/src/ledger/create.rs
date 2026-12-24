@@ -14,29 +14,37 @@ use std::path::{Path, PathBuf};
 /// other database only what a writer that was cut short left undone is taken back. Returns
 /// whether one was made. Every table is written in one transaction, and the file is found empty
 /// again inside it: a call that is cut short leaves a file the next call fills, and a file that
-/// got tables in the meantime is left as it is.
+/// got tables in the meantime is left as it is. A missing or empty file beside a `-wal` that holds
+/// something is an error: SQLite writes the start of a new file before its `-wal`, so that one is
+/// of a ledger that was here.
 pub fn create(path: &Path) -> Result<bool, CoreError> {
-    fill_blank(path).map_err(ledger_error)
+    // Looked at before the ledger, which has a start once another process has made its `-wal`.
+    let left = left_beside(path, &[WAL]);
+    match left {
+        Some(beside) if is_blank(path) => Err(left_alone(path, &beside)),
+        _ => fill_blank(path).map_err(ledger_error),
+    }
 }
 
 /// What SQLite puts beside a ledger until it is written into it.
-const BESIDE: [&str; 2] = ["-wal", "-journal"];
+const WAL: &str = "-wal";
+const JOURNAL: &str = "-journal";
 
 /// Finds the ledger that was served at this path before; makes none. `same`: whether the file is
 /// the one that was served. A missing or empty file, a database with nothing in it, and another
 /// file beside which something is left are errors; of these only the third is opened.
 pub fn find_again(path: &Path, same: bool) -> Result<(), CoreError> {
     let gone = || CoreError::LedgerGone(path.display().to_string());
-    match fs::metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(gone()),
-        Ok(file) if file.len() == 0 => return Err(gone()),
+    match left_beside(path, &[WAL, JOURNAL]) {
+        Some(beside) if is_blank(path) => return Err(left_alone(path, &beside)),
+        None if is_blank(path) => return Err(gone()),
+        Some(beside) if !same => {
+            return Err(CoreError::LedgerMixed {
+                ledger: path.display().to_string(),
+                beside: beside.display().to_string(),
+            });
+        }
         _ => {}
-    }
-    if let Some(beside) = left_beside(path).filter(|_| !same) {
-        return Err(CoreError::LedgerMixed {
-            ledger: path.display().to_string(),
-            beside: beside.display().to_string(),
-        });
     }
     let con = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     con.busy_timeout(LEDGER_BUSY_TIMEOUT)?;
@@ -47,16 +55,31 @@ pub fn find_again(path: &Path, same: bool) -> Result<(), CoreError> {
     }
 }
 
-/// The first of the files beside a ledger that holds something, or cannot be looked at.
-fn left_beside(ledger: &Path) -> Option<PathBuf> {
+/// Whether a file is missing or empty.
+fn is_blank(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(file) => file.len() == 0,
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+fn left_alone(ledger: &Path, beside: &Path) -> CoreError {
+    CoreError::LedgerLeft {
+        ledger: ledger.display().to_string(),
+        beside: beside.display().to_string(),
+    }
+}
+
+/// The first of the files beside a ledger, by the ends of their names, that holds something or
+/// cannot be looked at.
+fn left_beside(ledger: &Path, ends: &[&str]) -> Option<PathBuf> {
     let named = |end: &str| {
         let mut name = ledger.as_os_str().to_owned();
         name.push(end);
         PathBuf::from(name)
     };
-    BESIDE
-        .into_iter()
-        .map(named)
+    ends.iter()
+        .map(|end| named(end))
         .find(|path| match fs::metadata(path) {
             Ok(file) => file.len() > 0,
             Err(e) => e.kind() != io::ErrorKind::NotFound,

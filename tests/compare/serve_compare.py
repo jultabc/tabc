@@ -32,7 +32,7 @@ import time
 import harness
 import server_harness
 from cases_send import PREPARATION
-from ledger_compare import OTHER_SHAPES, copy_ledger, file_hashes, in_order, python_dump, read_only
+from ledger_compare import OTHER_SHAPES, copy_ledger, file_hashes, in_order, python_dump
 from ledger_states import (
     cut_short,
     cut_short_problem,
@@ -382,11 +382,10 @@ def starts(prepared, work, python, tabd):
     for name, kept in (("the -wal", ()), ("the -wal and -shm", ("-shm",)), ("the -wal and an empty file", ("",))):
         gone_home = os.path.join(base, f"gone, {name}")
         gone = without_its_ledger(prepared, gone_home, kept)
+        left = file_hashes(gone)
         others = {n: file_hashes(os.path.join(gone_home, n))[0] for n in other_files(gone_home)}
-        expect(f"a ledger is gone but for {name}", None, "new ledger", gone_home, gone)
-        with read_only(gone) as con:
-            seen = [con.execute(q).fetchone()[0] for q in ("SELECT count(*) FROM nodes", "PRAGMA integrity_check")]
-        found.append((f"the new one beside {name} is whole and blank", "" if seen == [0, "ok"] else f"{seen}"))
+        expect(f"a ledger is gone but for {name}", REFUSED, "holds what was not yet written", gone_home, gone)
+        found.append((f"no ledger is made beside {name}", "" if file_hashes(gone) == left else "a file was made, changed or removed"))
         same = others == {n: file_hashes(os.path.join(gone_home, n))[0] for n in others}
         found.append((f"other files beside {name} are untouched", "" if same else "one was changed or removed"))
     for name, blank, words in (("a ledger", False, "listening"), ("a file without tables", True, "new ledger")):

@@ -132,8 +132,8 @@ fn run(options: &Options) -> Result<(), NotStarted> {
 fn checked(held: &Held) -> Result<(Ledger, Place), NotStarted> {
     if held.is_marked().map_err(failed)? {
         let same = held.is_same().unwrap_or(false);
-        ledger::find_again(&held.ledger, same).map_err(|e| not_found_again(e, held.path()))?;
-    } else if ledger::create(&held.ledger)? {
+        ledger::find_again(&held.ledger, same).map_err(|e| no_ledger(e, held.path()))?;
+    } else if ledger::create(&held.ledger).map_err(|e| no_ledger(e, held.path()))? {
         log::line(format_args!("new ledger {}", held.ledger.display()));
     }
     let opened = Ledger::open_file(&held.ledger)?;
@@ -152,18 +152,23 @@ fn checked(held: &Held) -> Result<(Ledger, Place), NotStarted> {
     Ok((opened, held.mark().map_err(failed)?))
 }
 
-/// Takes why the ledger that was served before is not here, and the path of its lock file; adds
-/// what may be done.
-fn not_found_again(e: CoreError, lock: &Path) -> NotStarted {
+/// Takes why there is no ledger to serve, and the path of its lock file; adds what may be done.
+fn no_ledger(e: CoreError, lock: &Path) -> NotStarted {
     let lock = lock.display();
     let ways = match &e {
         CoreError::LedgerGone(_) => {
             format!("; put it back, or remove {lock} to start with a new one")
         }
+        CoreError::LedgerLeft { beside, .. } => format!(
+            ". Nothing was made. Put the ledger back. Or, to start with a new one, move {beside} \
+             to the old ledger, named as that one is with the same end, and remove {lock}. The \
+             last letters may be only in that file."
+        ),
         CoreError::LedgerMixed { beside, .. } => format!(
             ". Nothing was opened. Put that file back, or move {beside} away to start with this \
              one. Only when the two belong together, because they were copied together or another \
-             program served this ledger since, remove {lock}: two that do not are damaged"
+             program served this ledger since, remove {lock}. Opening mismatched files can \
+             corrupt the ledger."
         ),
         _ => String::new(),
     };

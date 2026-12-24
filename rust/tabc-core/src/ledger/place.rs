@@ -1,6 +1,8 @@
 //! Where a served ledger is: its file and the lock file beside it, as they were at the start.
 
+use super::ledger_error;
 use crate::error::CoreError;
+use rusqlite::Connection;
 use std::fs::{self, File, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -55,10 +57,17 @@ impl Place {
         })
     }
 
-    /// The path to open the ledger by; an error when it was moved.
-    pub(super) fn ledger(&self) -> Result<&Path, CoreError> {
+    /// Opens the ledger with `open`, which may read nothing by the connection; an error when the
+    /// ledger was moved before or meanwhile. A file that was opened is known by itself, not by its
+    /// path, and SQLite looks at what is beside it only when the connection is used.
+    pub(super) fn open(
+        &self,
+        open: impl FnOnce(&Path) -> rusqlite::Result<Connection>,
+    ) -> Result<Connection, CoreError> {
         self.ledger.check()?;
-        Ok(&self.ledger.path)
+        let opened = open(&self.ledger.path);
+        self.ledger.check()?;
+        opened.map_err(ledger_error)
     }
 
     /// Stops when the ledger or its lock file was moved.
@@ -71,11 +80,51 @@ impl Place {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use rusqlite::OpenFlags;
 
     /// The place of a ledger in a test, with a new lock file.
     pub fn of(ledger: &Path) -> Place {
         let lock = ledger.with_extension("lock");
         Place::new(ledger, &lock, &File::create(&lock).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_ledger_that_is_moved_while_it_is_opened_loses_nothing() {
+        let dir = std::env::temp_dir().join(format!("tabc-core-opened-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let [path, kept, other, wal] =
+            ["tabus.db", "kept.db", "other.db", "tabus.db-wal"].map(|name| dir.join(name));
+        let first = Connection::open(&path).unwrap();
+        first
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; CREATE TABLE t (a); INSERT INTO t VALUES (1);",
+            )
+            .unwrap();
+        Connection::open(&other)
+            .and_then(|con| con.execute_batch("CREATE TABLE u (a);"))
+            .unwrap();
+        let (left, put) = (fs::read(&wal).unwrap(), fs::read(&other).unwrap());
+        assert!(!left.is_empty());
+
+        let opened = of(&path).open(|at| {
+            fs::rename(at, &kept).unwrap();
+            fs::rename(&other, at).unwrap();
+            Connection::open(at)
+        });
+        assert!(matches!(opened, Err(CoreError::LedgerMoved(_))));
+        drop(opened);
+        assert!(fs::read(&wal).unwrap() == left && fs::read(&path).unwrap() == put);
+
+        let place = of(&path);
+        let gone = place.open(|at| {
+            fs::remove_file(at).unwrap();
+            Connection::open_with_flags(at, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        });
+        assert!(matches!(gone, Err(CoreError::LedgerMoved(_))));
+        let again = place.open(|_| panic!("a ledger that was moved is opened"));
+        assert!(matches!(again, Err(CoreError::LedgerMoved(_))));
+        drop(first);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

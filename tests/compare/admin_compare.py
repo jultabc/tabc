@@ -95,8 +95,7 @@ class Admin(Changes):
         else:
             done, sentence = self.python(action, node, by, key)
         after = self.rows()
-        changed = {table: sorted(self.plain(after[table]), key=json.dumps) for table in after if after[table] != before[table]}
-        return [done, sentence, changed]
+        return [done, sentence, self.changed(before, after, done)]
 
     def python(self, action, node, by, key):
         with contextlib.closing(sqlite3.connect(self.side.world.db)) as con:

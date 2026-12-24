@@ -84,19 +84,26 @@ pub struct Snapshot<'a> {
     tx: Transaction<'a>,
 }
 
+fn read_only(path: &Path) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let con = Connection::open_with_flags(path, flags)?;
+    con.busy_timeout(LEDGER_BUSY_TIMEOUT)?;
+    Ok(con)
+}
+
 impl Ledger {
     /// Opens the ledger that is served, read-only; an error when it was moved.
     pub fn open(place: &Place) -> Result<Ledger, CoreError> {
-        Ledger::open_file(place.ledger()?)
+        Ok(Ledger {
+            con: place.open(read_only)?,
+        })
     }
 
     /// Opens an existing ledger file read-only. A missing file is an error and is not created.
     pub fn open_file(path: &Path) -> Result<Ledger, CoreError> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let con = Connection::open_with_flags(path, flags).map_err(ledger_error)?;
-        con.busy_timeout(LEDGER_BUSY_TIMEOUT)
-            .map_err(ledger_error)?;
-        Ok(Ledger { con })
+        Ok(Ledger {
+            con: read_only(path).map_err(ledger_error)?,
+        })
     }
 
     /// Starts a snapshot of the ledger as it is now; it ends when the returned value is dropped.
