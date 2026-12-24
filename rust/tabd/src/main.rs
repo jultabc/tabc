@@ -161,8 +161,7 @@ fn no_ledger(e: CoreError, lock: &Path) -> NotStarted {
         }
         CoreError::LedgerLeft { beside, .. } => format!(
             ". Nothing was made. Put the ledger back. Or, to start with a new one, move {beside} \
-             to the old ledger, named as that one is with the same end, and remove {lock}. The \
-             last letters may be only in that file."
+             to the old ledger, named as that one is with the same end, and remove {lock}."
         ),
         CoreError::LedgerMixed { beside, .. } => format!(
             ". Nothing was opened. Put that file back, or move {beside} away to start with this \

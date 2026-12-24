@@ -384,7 +384,7 @@ def starts(prepared, work, python, tabd):
         gone = without_its_ledger(prepared, gone_home, kept)
         left = file_hashes(gone)
         others = {n: file_hashes(os.path.join(gone_home, n))[0] for n in other_files(gone_home)}
-        expect(f"a ledger is gone but for {name}", REFUSED, "holds what was not yet written", gone_home, gone)
+        expect(f"a ledger is gone but for {name}", REFUSED, "may be needed to recover the previous one", gone_home, gone)
         found.append((f"no ledger is made beside {name}", "" if file_hashes(gone) == left else "a file was made, changed or removed"))
         same = others == {n: file_hashes(os.path.join(gone_home, n))[0] for n in others}
         found.append((f"other files beside {name} are untouched", "" if same else "one was changed or removed"))

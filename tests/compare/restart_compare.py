@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """What the Rust tabd does when it is started again on what is left of a ledger.
 
-1. It makes no new ledger where one was served, unless the lock file is gone too. One that was cut
-   short before it served starts again.
-2. It makes none beside a `-wal` that holds something, with or without the lock file.
-3. It opens no other ledger beside a `-wal` or a `-journal` that may be of the one served before.
-   Each way out that it names is followed, and the letters are there.
+1. Each way the ledger, what SQLite keeps beside it and the lock file can be left comes to what
+   STARTS says. What is refused is not changed.
+2. Each way out that a refusal names is followed, and the letters are there.
+3. What the mark in the lock file is, and that a mark that cannot be read is not the one of the
+   ledger.
 
 Every ledger is made in a new temporary directory. Exit codes: 0 all hold, 1 one of them does
 not, 2 something could not be run.
@@ -30,7 +30,19 @@ from tac_write_compare import EXIT_UNMEASURED
 
 REFUSED = 2
 MIXED = "is not the file a tabd served before"
-LEFT = "holds what was not yet written into the one that was there"
+LEFT = "may be needed to recover the previous one"
+GONE = "a tabd served a ledger at"
+# What a start comes to, by what is at the path of the ledger. One letter for each of BESIDE: n makes
+# a new ledger, s serves what is there, g, l and m refuse with GONE, LEFT and MIXED, - is not asked:
+# it cannot be told from a first start that was cut short, or from a pair that was copied together.
+BESIDE = ("nothing", "an empty -wal", "the -wal", "a -journal")
+STARTS = {
+    "no file": {"no mark": "nnln", "the mark": "ggll"},
+    "an empty file": {"no mark": "nnln", "the mark": "ggll"},
+    "a file without tables": {"no mark": "nn-n", "the mark": "ggmm"},
+    "the ledger": {"no mark": "ssss", "the mark": "ssss"},
+    "another ledger": {"no mark": "ss-s", "the mark": "ssmm"},
+}
 MARK = re.compile(r"served ([0-9]+) ([0-9]+|-)\n")
 
 
@@ -57,9 +69,12 @@ def put_back(server):
 
 
 def without_tables(path):
+    """Puts a database with nothing in it in the place of a file. It is made elsewhere: SQLite would
+    take what is beside the path for its own."""
     removed(path)
-    with contextlib.closing(sqlite3.connect(path)) as con:
+    with contextlib.closing(sqlite3.connect(path + ".blank")) as con:
         con.execute("PRAGMA user_version = 1")
+    os.rename(path + ".blank", path)
 
 
 class Starts:
@@ -96,16 +111,44 @@ class Starts:
     def goes_on(self, name, server, rows):
         """Expects that it starts with a ledger of these rows."""
         code, log = start(server)
-        self.expect(name, code is None and "new ledger" not in log and content(server.db) == rows, (code, log))
+        self.expect(name, code is None and "new ledger" not in log and content(server.db) == rows and whole(server.lock), (code, log))
 
-    def gone(self):
-        for how, move in {"removed": removed, "emptied": emptied, "one without tables": without_tables}.items():
-            server = self.served()
-            move(server.db)
-            self.refused(f"a ledger that was {how}", server, "a tabd served a ledger at", f"or remove {server.lock} to start")
+    def every(self):
+        """Each row of STARTS with each of BESIDE, with the lock file of the server, an empty one and none."""
+        for there, marks in STARTS.items():
+            for mark, comes in marks.items():
+                for beside, what in zip(BESIDE, comes):
+                    for lock in ("as it was",) if mark == "the mark" else ("empty", "gone"):
+                        if what != "-":
+                            self.one(f"{there}, {beside}, the lock file {lock}", what, *self.left_with(there, beside, lock))
+
+    def left_with(self, there, beside, lock):
+        """A server that is not running and what is left of its files, and the rows of the ledger there."""
+        server, rows, backup = self.cut_off() if beside == "the -wal" else (self.served(), None, None)
+        if there == "the ledger":
+            rows = rows or content(server.db)
+        elif there == "another ledger":
+            replaced(server.db) if backup is None else swap(server, backup)
+            rows = content(server.db + ".moved") if backup is None else None
+        else:
+            {"no file": removed, "an empty file": emptied, "a file without tables": without_tables}[there](server.db)
+        if beside in ("an empty -wal", "a -journal"):
+            with open(server.db + beside.split()[-1], "wb") as fh:
+                fh.write(b"" if beside == "an empty -wal" else b"left")
+        if lock == "gone":
             os.remove(server.lock)
+        elif lock == "empty":
+            os.truncate(server.lock, 0)
+        return server, rows
+
+    def one(self, name, what, server, rows):
+        if what == "s":
+            self.goes_on(name, server, rows)
+        elif what == "n":
             code, log = start(server)
-            self.expect(f"a ledger that was {how}, and its lock file is gone", code is None and "new ledger" in log, (code, log))
+            self.expect(name, code is None and "new ledger" in log and whole(server.lock), (code, log))
+        else:
+            self.refused(name, server, {"g": GONE, "l": LEFT, "m": MIXED}[what], f"remove {server.lock}")
 
     def left(self):
         """No ledger, and the letters of the one that was there only in its -wal."""
@@ -113,11 +156,6 @@ class Starts:
             server, rows, _ = self.cut_off()
             move(server.db)
             self.refused(f"a ledger that was {how}, its -wal left", server, LEFT, f"move {server.db}-wal to the old ledger", f"remove {server.lock}")
-            mark = whole(server.lock)
-            os.remove(server.lock)
-            self.refused(f"a ledger that was {how}, its -wal left, and its lock file is gone", server, LEFT)
-            with open(server.lock, "wb") as fh:
-                fh.write(mark)
             put_back(server)
             self.goes_on(f"a ledger that was {how} and put back", server, rows)
             server, rows, _ = self.cut_off()
@@ -127,19 +165,8 @@ class Starts:
             code, log = start(server)
             self.expect(f"a ledger that was {how}, and all that was told is done", code is None and "new ledger" in log, (code, log))
             self.expect("then the old one has its letters", content(server.db + ".moved") == rows, "other rows")
-        server = self.served()
-        removed(server.db)
-        with open(server.db + "-journal", "wb") as fh:
-            fh.write(b"left")
-        self.refused("a ledger that was removed, its -journal left", server, LEFT, "-journal to the old ledger")
 
     def the_same(self):
-        server = self.served()
-        self.goes_on("the same ledger again", server, content(server.db))
-        server = self.served()
-        os.remove(server.lock)
-        self.goes_on("a lock file that is gone beside its ledger", server, content(server.db))
-        self.expect("it is marked again", whole(server.lock), "no mark")
         server = self.served()
         before = whole(server.lock), os.stat(server.lock).st_ino
         start(server)
@@ -151,18 +178,6 @@ class Starts:
             con.execute("CREATE TABLE extra (a TEXT)")
         code, log = start(server)
         self.expect("a refused ledger leaves no mark", code == REFUSED and whole(server.lock) == b"", (code, log))
-        server = self.new()
-        os.remove(server.db)
-        open(server.lock, "w", encoding="ascii").close()
-        code, log = start(server)
-        self.expect("one that was cut short before it served", code is None and "new ledger" in log, (code, log))
-        server = self.new()
-        emptied(server.db)
-        open(server.lock, "w", encoding="ascii").close()
-        with open(server.db + "-journal", "wb") as fh:
-            fh.write(b"left")
-        code, log = start(server)
-        self.expect("one that was cut short at the start of its file", code is None and "new ledger" in log, (code, log))
 
     def another(self):
         server, rows, backup = self.cut_off()
@@ -181,11 +196,6 @@ class Starts:
         swap(server, backup)
         os.rename(server.db + "-wal", server.db + "-wal.away")
         self.goes_on("another ledger, the -wal moved away", server, old)
-        server = self.served()
-        replaced(server.db)
-        with open(server.db + "-journal", "wb") as fh:
-            fh.write(b"left")
-        self.refused("another ledger beside a -journal", server, "-journal may belong to that one")
 
     def copied(self):
         server, rows, _ = self.cut_off()
@@ -227,7 +237,7 @@ class Starts:
 
 def cases(new, work):
     starts = Starts(new, work)
-    for part in (starts.gone, starts.left, starts.the_same, starts.not_served, starts.another, starts.copied, starts.marks, starts.while_it_serves):
+    for part in (starts.every, starts.left, starts.the_same, starts.not_served, starts.another, starts.copied, starts.marks, starts.while_it_serves):
         try:
             part()
         except harness.Unmeasured as e:

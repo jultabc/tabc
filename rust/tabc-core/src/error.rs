@@ -23,11 +23,11 @@ pub enum CoreError {
     LedgerMoved(String),
     /// A tabd served a ledger here before, and now there is none.
     LedgerGone(String),
-    /// There is no ledger, and beside its path is a file with what SQLite had not yet written into
-    /// the one that was there. A new ledger would take its place.
+    /// There is no ledger, and beside its path is a file SQLite may need for the one that was
+    /// there. A new ledger would take its place.
     LedgerLeft { ledger: String, beside: String },
-    /// Another ledger was served here before, and beside this one is a file with what SQLite had
-    /// not yet written into its ledger. Opened together, the two damage each other.
+    /// Another ledger was served here before, and beside this one is a file SQLite may need for
+    /// that ledger. Opened with another, it can damage it.
     LedgerMixed { ledger: String, beside: String },
     /// Ledger does not have the known shape; one line for each difference.
     LedgerShape(Vec<String>),
@@ -50,8 +50,8 @@ impl fmt::Display for CoreError {
             ),
             CoreError::LedgerLeft { ledger, beside } => write!(
                 f,
-                "there is no ledger at {ledger}, and {beside} holds what was not yet written into \
-                 the one that was there"
+                "there is no ledger at {ledger}, and {beside} may be needed to recover the previous \
+                 one"
             ),
             CoreError::LedgerMixed { ledger, beside } => write!(
                 f,

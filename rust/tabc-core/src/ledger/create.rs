@@ -26,7 +26,8 @@ pub fn create(path: &Path) -> Result<bool, CoreError> {
     }
 }
 
-/// What SQLite puts beside a ledger until it is written into it.
+/// The ends of what SQLite keeps beside a ledger: changes not yet written into it, and pages as they
+/// were before a change.
 const WAL: &str = "-wal";
 const JOURNAL: &str = "-journal";
 
