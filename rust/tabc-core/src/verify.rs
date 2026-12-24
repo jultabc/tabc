@@ -25,7 +25,8 @@ pub fn verify_bytes(pubkey: &[u8], sig: &[u8], message: &[u8]) -> bool {
     let Ok(key) = VerifyingKey::from_bytes(&pk) else {
         return false;
     };
-    key.verify_strict(message, &Signature::from_bytes(&sig)).is_ok()
+    key.verify_strict(message, &Signature::from_bytes(&sig))
+        .is_ok()
 }
 
 #[cfg(test)]

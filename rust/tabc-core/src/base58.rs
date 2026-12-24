@@ -21,7 +21,12 @@ pub fn encode(bytes: &[u8]) -> String {
     }
     let mut out = String::with_capacity(zeros + digits.len());
     out.extend(std::iter::repeat_n(B58_ALPHABET[0] as char, zeros));
-    out.extend(digits.iter().rev().map(|&d| B58_ALPHABET[d as usize] as char));
+    out.extend(
+        digits
+            .iter()
+            .rev()
+            .map(|&d| B58_ALPHABET[d as usize] as char),
+    );
     out
 }
 

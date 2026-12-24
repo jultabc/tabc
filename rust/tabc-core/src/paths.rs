@@ -118,9 +118,12 @@ mod tests {
             ("/w", "a/../b", "/w/b"),
             ("/w", "//x", "//x"),
         ] {
-            let found = state_dir(Some(OsStr::new(chosen)), None, || unreachable!(), || {
-                Ok(current.into())
-            });
+            let found = state_dir(
+                Some(OsStr::new(chosen)),
+                None,
+                || unreachable!(),
+                || Ok(current.into()),
+            );
             assert_eq!(found.unwrap().as_os_str(), want, "{current} {chosen}");
         }
     }

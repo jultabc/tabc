@@ -39,7 +39,9 @@ fn parse_opts(args: &[OsString]) -> Option<Opts> {
 
 /// The value of an option that is text.
 fn need<'a>(o: &'a Opts, k: &str) -> Result<&'a str, ExitCode> {
-    o.get(k).and_then(|v| v.to_str()).ok_or(ExitCode::from(EXIT_USAGE))
+    o.get(k)
+        .and_then(|v| v.to_str())
+        .ok_or(ExitCode::from(EXIT_USAGE))
 }
 
 /// The value of an option that is a path; it need not be UTF-8.
@@ -96,7 +98,11 @@ fn run(args: &[OsString]) -> Result<String, ExitCode> {
         "sign" => Ok(sign::sign_b58(&secret_from(&o)?, &canonical_from(&o)?)),
         "pubkey" => Ok(sign::public_key_b58(&secret_from(&o)?)),
         "verify" => {
-            let ok = verify::verify_b58(need(&o, "--pubkey")?, need(&o, "--sig")?, &canonical_from(&o)?);
+            let ok = verify::verify_b58(
+                need(&o, "--pubkey")?,
+                need(&o, "--sig")?,
+                &canonical_from(&o)?,
+            );
             Ok(ok.to_string())
         }
         "ledger-dump" => dump::ledger(need_path(&o, "--db")?).map_err(refused),
