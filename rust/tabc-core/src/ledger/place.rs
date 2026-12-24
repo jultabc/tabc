@@ -13,53 +13,58 @@ fn id(file: &Metadata) -> FileId {
     (file.dev(), file.ino())
 }
 
-/// A ledger and its lock file. A path that leads to another file, or to none, was moved.
+/// A path, and the file it led to at the start.
+#[derive(Debug, Clone)]
+struct Kept {
+    path: PathBuf,
+    at_start: FileId,
+}
+
+impl Kept {
+    /// `LedgerMoved` when the path leads to another file, or to none that can be looked at.
+    fn check(&self) -> Result<(), CoreError> {
+        let why = match fs::metadata(&self.path) {
+            Ok(now) if id(&now) == self.at_start => return Ok(()),
+            Ok(_) => "is another file than at the start".to_string(),
+            Err(e) => format!("cannot be looked at: {e}"),
+        };
+        let moved = format!("{} {why}", self.path.display());
+        Err(CoreError::LedgerMoved(moved))
+    }
+}
+
+/// A ledger and its lock file.
 #[derive(Debug, Clone)]
 pub struct Place {
-    ledger: PathBuf,
-    files: [(PathBuf, FileId); 2],
+    ledger: Kept,
+    lock: Kept,
 }
 
 impl Place {
     /// Takes a ledger that is there, and the path and the open file of its lock.
     pub fn new(ledger: &Path, lock_path: &Path, lock: &File) -> io::Result<Place> {
-        let files = [
-            (ledger.to_path_buf(), id(&fs::metadata(ledger)?)),
-            (lock_path.to_path_buf(), id(&lock.metadata()?)),
-        ];
         Ok(Place {
-            ledger: ledger.to_path_buf(),
-            files,
+            ledger: Kept {
+                path: ledger.to_path_buf(),
+                at_start: id(&fs::metadata(ledger)?),
+            },
+            lock: Kept {
+                path: lock_path.to_path_buf(),
+                at_start: id(&lock.metadata()?),
+            },
         })
     }
 
-    /// Stops when a path leads to another file than at the start, or cannot be looked at.
+    /// The path to open the ledger by; an error when it was moved.
+    pub(super) fn ledger(&self) -> Result<&Path, CoreError> {
+        self.ledger.check()?;
+        Ok(&self.ledger.path)
+    }
+
+    /// Stops when the ledger or its lock file was moved.
     pub(super) fn check(&self) -> Result<(), CoreError> {
-        for (path, at_start) in &self.files {
-            let why = match fs::metadata(path) {
-                Ok(now) if id(&now) == *at_start => continue,
-                Ok(_) => "is another file than at the start".to_string(),
-                Err(e) => format!("cannot be looked at: {e}"),
-            };
-            return Err(CoreError::LedgerMoved(format!("{} {why}", path.display())));
-        }
-        Ok(())
-    }
-}
-
-impl AsRef<Path> for Place {
-    fn as_ref(&self) -> &Path {
-        &self.ledger
-    }
-}
-
-/// Takes why a ledger could not be opened; says that it was moved when no file is at its path.
-pub(super) fn not_opened(path: &Path, why: CoreError) -> CoreError {
-    match fs::metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            CoreError::LedgerMoved(format!("no ledger at {}", path.display()))
-        }
-        _ => why,
+        self.ledger.check()?;
+        self.lock.check()
     }
 }
 

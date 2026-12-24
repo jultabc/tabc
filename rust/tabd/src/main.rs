@@ -33,6 +33,7 @@ mod tacs;
 mod user;
 mod wake;
 
+use admin_socket::NoAnswer;
 use answer::AS_IS;
 use doorbell::Doorbell;
 use lock::{Held, NotHeld};
@@ -102,7 +103,7 @@ fn run(options: &Options) -> Result<(), NotStarted> {
     home::prepare(&paths.dir).map_err(failed)?;
     let held = lock::hold(&paths.ledger)?;
     let (_open, place) = checked(&held)?;
-    let wake = Arc::new(Wake::new(&paths.dir, address.port(), &held.ledger).map_err(failed)?);
+    let wake = Arc::new(Wake::new(&paths.dir, address.port(), place.clone()).map_err(failed)?);
     wake.start().map_err(failed)?;
     let server = Arc::new(routes::Server {
         ledger: place,
@@ -130,11 +131,12 @@ fn run(options: &Options) -> Result<(), NotStarted> {
 /// and where it is: while it is open the files beside it stay, and others can open it read-only.
 fn checked(held: &Held) -> Result<(Ledger, Place), NotStarted> {
     if held.is_marked().map_err(failed)? {
-        ledger::find_again(&held.ledger).map_err(|e| gone(e, held.path()))?;
+        let same = held.is_same().unwrap_or(false);
+        ledger::find_again(&held.ledger, same).map_err(|e| not_found_again(e, held.path()))?;
     } else if ledger::create(&held.ledger)? {
         log::line(format_args!("new ledger {}", held.ledger.display()));
     }
-    let opened = Ledger::open(&held.ledger)?;
+    let opened = Ledger::open_file(&held.ledger)?;
     let snapshot = opened.snapshot()?;
     snapshot.checked_shape()?;
     snapshot.check_clauses()?;
@@ -150,17 +152,23 @@ fn checked(held: &Held) -> Result<(Ledger, Place), NotStarted> {
     Ok((opened, held.mark().map_err(failed)?))
 }
 
-/// Takes why the ledger that was served before was not found; adds how to start without it.
-fn gone(e: CoreError, lock: &Path) -> NotStarted {
-    let is_gone = matches!(e, CoreError::LedgerGone(_));
-    let NotStarted(code, mut why) = e.into();
-    if is_gone {
-        why.push_str(&format!(
-            "; put it back, or remove {} to start with a new one",
-            lock.display()
-        ));
-    }
-    NotStarted(code, why)
+/// Takes why the ledger that was served before is not here, and the path of its lock file; adds
+/// what may be done.
+fn not_found_again(e: CoreError, lock: &Path) -> NotStarted {
+    let lock = lock.display();
+    let ways = match &e {
+        CoreError::LedgerGone(_) => {
+            format!("; put it back, or remove {lock} to start with a new one")
+        }
+        CoreError::LedgerMixed { beside, .. } => format!(
+            ". Nothing was opened. Put that file back, or move {beside} away to start with this \
+             one. Only when the two belong together, because they were copied together or another \
+             program served this ledger since, remove {lock}: two that do not are damaged"
+        ),
+        _ => String::new(),
+    };
+    let NotStarted(code, why) = e.into();
+    NotStarted(code, why + &ways)
 }
 
 /// Listens on the first IPv4 address of `bind`.
@@ -188,15 +196,30 @@ fn log_panics() {
     }));
 }
 
+fn not_answered(why: &str) -> ExitCode {
+    eprintln!("failed: {why}");
+    ExitCode::from(EXIT_FAILED)
+}
+
 /// Sends one request to the running server and prints what came of it.
 fn administer(line: &Value) -> ExitCode {
-    let asked = environment::state_paths()
-        .and_then(|paths| admin_socket::ask(&paths.dir, &line.to_string()));
-    let answer = match asked.and_then(|answer| Ok(serde_json::from_str::<Value>(&answer)?)) {
+    let paths = match environment::state_paths() {
+        Ok(paths) => paths,
+        Err(e) => return not_answered(&e.to_string()),
+    };
+    let answer = match admin_socket::ask(&paths.dir, line) {
         Ok(answer) => answer,
-        Err(e) => {
-            eprintln!("failed: no answer from a running tabd: {e}");
-            return ExitCode::from(EXIT_FAILED);
+        Err(NoAnswer::NotSent(e)) => {
+            return not_answered(&format!(
+                "no tabd could be asked in {}: {e}. Nothing was done.",
+                paths.dir.display()
+            ))
+        }
+        Err(NoAnswer::Unknown(e)) => {
+            return not_answered(&format!(
+                "asked, but no answer came: {e}. The outcome is unknown; check the log of tabd \
+                 before asking again."
+            ))
         }
     };
     let said = [&answer["msg"], &answer["error"]];

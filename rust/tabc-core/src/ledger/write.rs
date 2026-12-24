@@ -1,11 +1,10 @@
 //! Writing to a ledger that exists: one connection, and the changes a request may make.
 
 use super::ledger_error;
-use super::place::{self, Place};
+use super::place::Place;
 use crate::consts::LEDGER_BUSY_TIMEOUT;
 use crate::error::CoreError;
 use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
-use std::path::Path;
 
 /// Whether a node's terminal tab or session is working.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,10 +40,10 @@ pub struct Writer {
 }
 
 impl Writer {
-    /// Opens an existing ledger for writing: foreign keys on, `synchronous=NORMAL`, waiting up to
-    /// `LEDGER_BUSY_TIMEOUT` for another writer.
+    /// Opens the ledger that is served for writing; an error when it was moved. Foreign keys on,
+    /// `synchronous=NORMAL`, waiting up to `LEDGER_BUSY_TIMEOUT` for another writer.
     pub fn open(place: &Place) -> Result<Writer, CoreError> {
-        let path: &Path = place.as_ref();
+        let path = place.ledger()?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let open = || -> rusqlite::Result<Connection> {
             let con = Connection::open_with_flags(path, flags)?;
@@ -54,7 +53,7 @@ impl Writer {
             Ok(con)
         };
         Ok(Writer {
-            con: open().map_err(|e| place::not_opened(path, ledger_error(e)))?,
+            con: open().map_err(ledger_error)?,
             place: place.clone(),
         })
     }
@@ -119,7 +118,7 @@ mod tests {
                      VALUES ('a', 't', 't', 'kept'), ('b', 't', 't', NULL);",
             )
             .unwrap();
-        let place = place::tests::of(&path);
+        let place = crate::ledger::place::tests::of(&path);
         let mut writer = Writer::open(&place).unwrap();
         writer
             .record_activity(&[
@@ -148,7 +147,7 @@ mod tests {
             .query_row("SELECT count(*) FROM nodes", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rows, 2);
-        let ledger = Ledger::open(&path).unwrap();
+        let ledger = Ledger::open_file(&path).unwrap();
         let registered = ledger
             .snapshot()
             .unwrap()

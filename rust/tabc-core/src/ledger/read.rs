@@ -1,7 +1,8 @@
 //! Opening a ledger read-only and reading its tables in one snapshot.
 
+use super::place::Place;
 use super::shape::{self, Shape, TableKind};
-use super::{clauses, ledger_error, old_traces, place};
+use super::{clauses, ledger_error, old_traces};
 use crate::consts::LEDGER_BUSY_TIMEOUT;
 use crate::error::CoreError;
 use rusqlite::types::ValueRef;
@@ -84,12 +85,15 @@ pub struct Snapshot<'a> {
 }
 
 impl Ledger {
+    /// Opens the ledger that is served, read-only; an error when it was moved.
+    pub fn open(place: &Place) -> Result<Ledger, CoreError> {
+        Ledger::open_file(place.ledger()?)
+    }
+
     /// Opens an existing ledger file read-only. A missing file is an error and is not created.
-    pub fn open(path: impl AsRef<Path>) -> Result<Ledger, CoreError> {
-        let path = path.as_ref();
+    pub fn open_file(path: &Path) -> Result<Ledger, CoreError> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let con = Connection::open_with_flags(path, flags)
-            .map_err(|e| place::not_opened(path, ledger_error(e)))?;
+        let con = Connection::open_with_flags(path, flags).map_err(ledger_error)?;
         con.busy_timeout(LEDGER_BUSY_TIMEOUT)
             .map_err(ledger_error)?;
         Ok(Ledger { con })
@@ -218,7 +222,7 @@ mod tests {
         writer
             .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t (a INTEGER);")
             .unwrap();
-        let ledger = Ledger::open(&path).unwrap();
+        let ledger = Ledger::open_file(&path).unwrap();
         let count = |snapshot: &Snapshot| snapshot.all("t").unwrap().rows.len();
 
         let before = ledger.snapshot().unwrap();

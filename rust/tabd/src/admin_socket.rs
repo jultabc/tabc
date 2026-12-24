@@ -10,6 +10,7 @@ use crate::reading::{read_within, time_left, waited};
 use crate::routes::Server;
 use crate::serve;
 use crate::user;
+use serde_json::Value;
 use std::fs::{self, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -119,15 +120,30 @@ fn checked_line(
     Err("its line did not end in time".to_string())
 }
 
-/// Sends one line to the server of a state directory; returns the line it answers with.
-pub fn ask(state_dir: &Path, line: &str) -> io::Result<String> {
+/// Why there is no answer. The server acts on a line only once all of it came.
+#[derive(Debug)]
+pub enum NoAnswer {
+    /// Not all of the line was sent: nothing was done.
+    NotSent(io::Error),
+    /// All of it was sent: what became of it is not known.
+    Unknown(io::Error),
+}
+
+/// Sends one line to the server of a state directory; returns the JSON it answers with.
+pub fn ask(state_dir: &Path, line: &Value) -> Result<Value, NoAnswer> {
+    let mut stream = send(state_dir, line).map_err(NoAnswer::NotSent)?;
+    let mut answer = String::new();
+    stream
+        .read_to_string(&mut answer)
+        .and_then(|_| Ok(serde_json::from_str(&answer)?))
+        .map_err(NoAnswer::Unknown)
+}
+
+fn send(state_dir: &Path, line: &Value) -> io::Result<UnixStream> {
     let mut stream = UnixStream::connect(path(state_dir))?;
     stream.set_read_timeout(Some(ADMIN_ANSWER))?;
-    stream.write_all(line.as_bytes())?;
-    stream.write_all(&[END])?;
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer)?;
-    Ok(answer)
+    stream.write_all(format!("{line}\n").as_bytes())?;
+    Ok(stream)
 }
 
 #[cfg(test)]

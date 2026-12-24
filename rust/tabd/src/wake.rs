@@ -19,6 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tabc_core::canonical::hex_sha256;
 use tabc_core::error::CoreError;
+use tabc_core::ledger::Place;
 use tabc_core::states::UNOPENED;
 
 /// The rules of the line in a file.
@@ -40,7 +41,7 @@ const EVERY: Duration = Duration::from_secs(2);
 const KEPT: Duration = Duration::from_secs(600);
 
 /// Counts the mail of a node: takes the ledger and the node, returns its `/status` answer.
-type Count = fn(&Path, &str) -> Result<Value, CoreError>;
+type Count = fn(&Place, &str) -> Result<Value, CoreError>;
 
 /// `seq`: how often the node was counted since the server started. `until`: when its file is no
 /// longer written.
@@ -51,7 +52,7 @@ struct Waiting {
 
 /// Writes the files of one server. `owner`: the user id of this process.
 pub struct Wake {
-    ledger: PathBuf,
+    ledger: Place,
     wake_dir: PathBuf,
     port_dir: PathBuf,
     shown_dir: String,
@@ -69,10 +70,10 @@ struct Counted {
 
 impl Wake {
     /// Takes the state directory, the port and the ledger of the server.
-    pub fn new(state_dir: &Path, port: u16, ledger: &Path) -> io::Result<Wake> {
+    pub fn new(state_dir: &Path, port: u16, ledger: Place) -> io::Result<Wake> {
         let wake_dir = state_dir.join(DIR_NAME);
         Ok(Wake {
-            ledger: ledger.to_path_buf(),
+            ledger,
             port_dir: wake_dir.join(port.to_string()),
             shown_dir: format!("{DIR_NAME}/{port}"),
             wake_dir,
@@ -235,7 +236,7 @@ mod tests {
     use super::*;
     use tabc_core::states::UNREAD;
 
-    fn counted(_: &Path, node: &str) -> Result<Value, CoreError> {
+    fn counted(_: &Place, node: &str) -> Result<Value, CoreError> {
         match node {
             "panics" => panic!("a count that fails"),
             "unreadable" => Err(CoreError::LedgerBusy("held".to_string())),
@@ -249,7 +250,8 @@ mod tests {
     fn with_wake(name: &str, test: impl FnOnce(Wake, &Path)) {
         let dir = std::env::temp_dir().join(format!("tabd-wake-{name}-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
-        let mut wake = Wake::new(&dir, 1, &dir).unwrap();
+        let place = Place::new(&dir, &dir, &fs::File::open(&dir).unwrap()).unwrap();
+        let mut wake = Wake::new(&dir, 1, place).unwrap();
         wake.count = counted;
         test(wake, &dir);
         fs::remove_dir_all(&dir).unwrap();

@@ -3,12 +3,14 @@
 and its socket.
 
 1. The same actions, one after the other: the sentences, and the rows each one changed. A refusal
-   changes none. A sentence of Python that names `tabm` names `tabd admin` in Rust. Rust notes who asked as `local-admin:` and the name given; Python is given that.
+   changes none. A sentence of Python that names `tabm` names `tabd admin` in Rust. Rust notes who
+   asked as `local-admin:` and the name given; Python is given that.
 2. A purge ends the memberships of the name, which Python leaves.
 3. What only Rust has: `add-member`, and what the socket refuses.
 4. The command: what it prints, and its exit code.
 5. Where the socket is: its mode, one that was left, a file that is none, a path that is too long, a
-   second server in the same directory, a line that does not come, and a server that is not there.
+   second server in the same directory, a line that does not come, a server that is not there, and one
+   whose answer is lost.
 
 A time of a server's own clock is written as <now>.
 
@@ -45,6 +47,7 @@ LINE_MOST = 64 * 1024
 READ_SEC, SLACK_SEC, LIMIT_SEC = 3, 1.5, 40
 SHORT = "/tmp"  # a directory with a short path
 KEY_A, KEY_B = (nodekey.b58encode(bytes([n]) * 32) for n in (7, 9))
+NOT_SENT, UNKNOWN = "Nothing was done.", "The outcome is unknown; check the log of tabd before asking again."
 SAID = {"plain": "alice", "none": None, "empty": "", "hidden": "b\n\u202e\\", "long": "z" * (SAID_MOST + 1)}
 NOTED = {"plain": "alice", "none": "", "empty": "", "hidden": "b\\u{000A}\\u{202E}\\\\", "long": "z" * SAID_MOST + "…"}
 SEED = f"""
@@ -291,6 +294,35 @@ def commands(rust):
     return found
 
 
+def lost_answers(work, tabd):
+    """[(name, problem)] of a server that takes the whole line and answers with none, or not with
+    all of it."""
+    home, found = os.path.join(work, "lost"), []
+    world = harness.World(work, harness.Build("rust", (tabd,), "", ROOT), None)
+    world.home, world.port, world.db = home, 1, os.path.join(home, "tabus.db")
+    os.makedirs(home, mode=0o700)
+    for what, answer in {"no answer": b"", "a part of one": b'{"ok": tr', "no JSON": b"yes\n"}.items():
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(LIMIT_SEC)
+            s.bind(os.path.join(home, SOCKET))
+            s.listen()
+            taken = []
+
+            def once():
+                with s.accept()[0] as stream:
+                    taken.append(stream.makefile("rb").readline())
+                    stream.sendall(answer)
+
+            taking = threading.Thread(target=once)
+            taking.start()
+            code, out, err = command(world, "enable", "--node", "a")
+            taking.join()
+        os.remove(os.path.join(home, SOCKET))
+        good = code == 1 and not out and UNKNOWN in err and NOT_SENT not in err and json.loads(taken[0])["action"] == "enable"
+        found.append((f"the server gives {what}", "" if good else f"{code} {out} {err} {taken}"))
+    return found
+
+
 def places(work, tabd):
     """[(name, problem)] of part 5."""
     found = []
@@ -320,7 +352,7 @@ def places(work, tabd):
     world = harness.World(work, harness.Build("rust", (tabd,), "", ROOT), None)
     world.home, world.port, world.db = home, 1, os.path.join(home, "tabus.db")
     got = command(world, "enable", "--node", "a")
-    expect("nobody listens on it", got[0] == 1 and "failed: no answer from a running tabd" in got[2], got)
+    expect("nobody listens on it", got[0] == 1 and NOT_SENT in got[2], got)
     with serve(home) as (code, log, _):
         expect("one that was left is opened anew", code is None and "admin is off" not in log and talk(home, ask) == wanted, log)
     for name, make in {
@@ -338,7 +370,7 @@ def places(work, tabd):
         expect("a path too long for a socket", code is None and "listening" in log and "tabd admin is off: " in log and not os.path.exists(os.path.join(long, SOCKET)), log)
         world.home = long
         got = command(world, "enable", "--node", "a")
-        expect("the command says so", got[0] == 1 and "failed: no answer from a running tabd" in got[2], got)
+        expect("the command says so", got[0] == 1 and NOT_SENT in got[2], got)
     return found
 
 
@@ -364,7 +396,7 @@ def main():
             rust = sides(part.__name__)[1]
             with rust.side.serving():
                 found += part(rust)
-        found += places(work, program("tabd"))
+        found += places(work, program("tabd")) + lost_answers(work, program("tabd"))
     wrong = [(name, problem) for name, problem in found if problem]
     for name, problem in wrong:
         print(f"WRONG  {name}: {problem}")

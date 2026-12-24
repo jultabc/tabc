@@ -4,13 +4,21 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 use tabc_core::ledger::Place;
 
 const SUFFIX: &str = ".tabd-lock";
 const MODE: u32 = 0o600;
 
-/// What a lock file holds once its ledger was served.
-const MARK: &[u8] = b"served\n";
+/// What a lock file holds once this ledger was served: the number of the file, and when it was made
+/// or `-` where that is not known.
+fn mark_of(ledger: &Path) -> io::Result<String> {
+    let file = fs::metadata(ledger)?;
+    let made = file.created().ok();
+    let made = made.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    let made = made.map_or("-".to_string(), |at| at.as_nanos().to_string());
+    Ok(format!("served {} {made}\n", file.ino()))
+}
 
 /// The held ledger. The lock ends when this value is dropped or the process ends.
 #[derive(Debug)]
@@ -26,10 +34,18 @@ impl Held {
         Ok(self.file.metadata()?.len() > 0)
     }
 
+    /// Whether the ledger that is here now is the one that was served.
+    pub fn is_same(&self) -> io::Result<bool> {
+        let mark = mark_of(&self.ledger)?;
+        Ok(fs::read(&self.path)? == mark.as_bytes())
+    }
+
     /// Notes in the lock file that this ledger was served, and returns where the two are.
     pub fn mark(&self) -> io::Result<Place> {
-        if !self.is_marked()? {
-            self.file.write_all_at(MARK, 0)?;
+        if !self.is_same()? {
+            let mark = mark_of(&self.ledger)?;
+            self.file.write_all_at(mark.as_bytes(), 0)?;
+            self.file.set_len(mark.len() as u64)?;
             self.file.sync_all()?;
         }
         Place::new(&self.ledger, &self.path, &self.file)

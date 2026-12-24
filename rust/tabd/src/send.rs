@@ -56,7 +56,7 @@ pub fn send(server: &Server, request: &Request, node: &str) -> Result<Answer, An
         }
     };
     let info = if sent.stored {
-        let rung = server.doorbell.ring(server.ledger.as_ref(), &letter, &sent);
+        let rung = server.doorbell.ring(&server.ledger, &letter, &sent);
         if let Err(why) = &rung {
             log::line(format_args!("doorbell of {} not rung: {why}", sent.id));
         }

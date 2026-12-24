@@ -4,10 +4,10 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tabc_core::clock;
 use tabc_core::environment;
-use tabc_core::ledger::{Ledger, Sent};
+use tabc_core::ledger::{Ledger, Place, Sent};
 use tabc_core::letter::Letter;
 
 /// Where doorbell lines go, one file for each day.
@@ -19,7 +19,7 @@ impl Doorbell {
     /// Takes the ledger, a letter and what was stored of it; appends one line that names its
     /// sender, subject and recipients with their unread counts, never its body. The error is a
     /// sentence for the sender.
-    pub fn ring(&self, ledger: &Path, letter: &Letter, sent: &Sent) -> Result<(), String> {
+    pub fn ring(&self, ledger: &Place, letter: &Letter, sent: &Sent) -> Result<(), String> {
         if let Some(switch) = environment::doorbell_must_fail() {
             return Err(format!("forced failure ({switch})"));
         }

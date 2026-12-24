@@ -46,6 +46,7 @@ COMPARISONS = {
     "register_compare.py": 600,
     "admin_compare.py": 300,
     "moved_compare.py": 300,
+    "restart_compare.py": 300,
     "send_compare.py": 600,
     "receive_compare.py": 600,
     "wake_compare.py": 600,

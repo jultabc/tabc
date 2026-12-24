@@ -23,6 +23,9 @@ pub enum CoreError {
     LedgerMoved(String),
     /// A tabd served a ledger here before, and now there is none.
     LedgerGone(String),
+    /// Another ledger was served here before, and beside this one is a file with what SQLite had
+    /// not yet written into its ledger. Opened together, the two damage each other.
+    LedgerMixed { ledger: String, beside: String },
     /// Ledger does not have the known shape; one line for each difference.
     LedgerShape(Vec<String>),
 }
@@ -41,6 +44,10 @@ impl fmt::Display for CoreError {
             CoreError::LedgerGone(p) => write!(
                 f,
                 "a tabd served a ledger at {p} before, and now there is none"
+            ),
+            CoreError::LedgerMixed { ledger, beside } => write!(
+                f,
+                "{ledger} is not the file a tabd served before, and {beside} may belong to that one"
             ),
             CoreError::LedgerShape(d) => {
                 write!(f, "ledger does not have the known shape:\n{}", d.join("\n"))

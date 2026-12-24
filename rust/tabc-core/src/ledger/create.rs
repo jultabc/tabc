@@ -8,7 +8,7 @@ use rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE as KEEP_WAL_ON_
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Makes a ledger in a file that is missing, empty, or a database with nothing in it. In any
 /// other database only what a writer that was cut short left undone is taken back. Returns
@@ -19,13 +19,24 @@ pub fn create(path: &Path) -> Result<bool, CoreError> {
     fill_blank(path).map_err(ledger_error)
 }
 
-/// Finds the ledger that was served at this path before; makes none. A missing file, or a
-/// database with nothing in it, is an error.
-pub fn find_again(path: &Path) -> Result<(), CoreError> {
+/// What SQLite puts beside a ledger until it is written into it.
+const BESIDE: [&str; 2] = ["-wal", "-journal"];
+
+/// Finds the ledger that was served at this path before; makes none. `same`: whether the file is
+/// the one that was served. A missing or empty file, a database with nothing in it, and another
+/// file beside which something is left are errors; of these only the third is opened.
+pub fn find_again(path: &Path, same: bool) -> Result<(), CoreError> {
     let gone = || CoreError::LedgerGone(path.display().to_string());
     match fs::metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(gone()),
+        Ok(file) if file.len() == 0 => return Err(gone()),
         _ => {}
+    }
+    if let Some(beside) = left_beside(path).filter(|_| !same) {
+        return Err(CoreError::LedgerMixed {
+            ledger: path.display().to_string(),
+            beside: beside.display().to_string(),
+        });
     }
     let con = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     con.busy_timeout(LEDGER_BUSY_TIMEOUT)?;
@@ -34,6 +45,22 @@ pub fn find_again(path: &Path) -> Result<(), CoreError> {
         true => Err(gone()),
         false => Ok(()),
     }
+}
+
+/// The first of the files beside a ledger that holds something, or cannot be looked at.
+fn left_beside(ledger: &Path) -> Option<PathBuf> {
+    let named = |end: &str| {
+        let mut name = ledger.as_os_str().to_owned();
+        name.push(end);
+        PathBuf::from(name)
+    };
+    BESIDE
+        .into_iter()
+        .map(named)
+        .find(|path| match fs::metadata(path) {
+            Ok(file) => file.len() > 0,
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        })
 }
 
 /// Whether the database of this connection holds no table.
