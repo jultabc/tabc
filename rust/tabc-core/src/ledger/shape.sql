@@ -1,5 +1,5 @@
 -- The shape of a new ledger made by tabc 0.3.1: tables, columns, indexes and foreign keys.
--- Run only in an empty in-memory database, never on a ledger. CHECK clauses are left out.
+-- Run only in an empty database.
 CREATE TABLE nodes (
     node_id              TEXT PRIMARY KEY,
     instance_id          TEXT,
@@ -9,7 +9,7 @@ CREATE TABLE nodes (
     protocol_version     TEXT NOT NULL DEFAULT 'tabus.v1',
     capabilities         TEXT NOT NULL DEFAULT '{}',
     last_heartbeat_at    TEXT NOT NULL,
-    activity_status      TEXT,
+    activity_status      TEXT CHECK (activity_status IN ('busy', 'idle')),
     activity_updated_at  TEXT,
     registered_at        TEXT NOT NULL,
     owner_email          TEXT,
@@ -90,7 +90,8 @@ CREATE TABLE messages (
     thread_id      TEXT NOT NULL,
     schema_version TEXT NOT NULL DEFAULT 'tabus.v1',
     expires_at     TEXT,
-    priority       TEXT NOT NULL DEFAULT 'next',
+    priority       TEXT NOT NULL DEFAULT 'next'
+                   CHECK (priority IN ('now', 'next', 'batch')),
     tac_id         TEXT,
     broadcast      INTEGER NOT NULL DEFAULT 0
 );
@@ -100,7 +101,9 @@ CREATE TABLE deliveries (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     message_id   TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     recipient_id TEXT NOT NULL REFERENCES nodes(node_id),
-    state        TEXT NOT NULL DEFAULT 'ACCEPTED',
+    state        TEXT NOT NULL DEFAULT 'ACCEPTED'
+                 CHECK (state IN ('ACCEPTED', 'CLAIMED', 'INJECTED', 'READ', 'PROCESSED',
+                                  'QUARANTINED', 'DEAD')),
     attempts     INTEGER NOT NULL DEFAULT 0,
     lease_until  TEXT,
     claimed_by   TEXT,
@@ -122,7 +125,7 @@ CREATE TABLE tab_routes (
     last_seen_at        TEXT NOT NULL,
     revoked_at          TEXT,
     provenance_verified INTEGER NOT NULL DEFAULT 0,
-    auto_enter          INTEGER NOT NULL DEFAULT 0
+    auto_enter          INTEGER NOT NULL DEFAULT 0 CHECK (auto_enter IN (0, 1))
 );
 CREATE UNIQUE INDEX ux_tab_routes_target_active
     ON tab_routes(COALESCE(host_id, ''), target) WHERE revoked_at IS NULL;

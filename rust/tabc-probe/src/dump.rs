@@ -9,7 +9,7 @@ use tabc_core::ledger::{sqlite_version, Ledger, Rows, Value};
 /// Takes a ledger file; returns the SQLite version, its journal mode, shape and rows. A shadow
 /// table has no rows.
 pub fn ledger(path: &Path) -> Result<String, CoreError> {
-    let ledger = Ledger::open(path)?;
+    let ledger = Ledger::open_file(path)?;
     let snapshot = ledger.snapshot()?;
     let shape = snapshot.checked_shape()?;
     let mut tables = Map::new();

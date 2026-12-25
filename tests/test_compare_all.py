@@ -29,7 +29,10 @@ OWN_GROUP_CALLS = {"setsid", "setpgid", "setpgrp"}
 OWN_GROUP_ARGUMENTS = {"start_new_session", "process_group", "preexec_fn"}
 
 
-def artifact(executable, name=compare_all.PROGRAM):
+PROGRAM, OTHER = compare_all.PROGRAMS  # their names
+
+
+def artifact(executable, name=PROGRAM):
     """A line cargo writes for a program it has built."""
     target = {"name": name, "kind": ["bin"]}
     message = {"reason": "compiler-artifact", "target": target, "executable": executable}
@@ -42,8 +45,9 @@ def builds(*said):
 
 
 LIBRARY = artifact(None, "tabc_core")
+BESIDE = artifact(sys.executable, OTHER)
 FINISHED = json.dumps({"reason": "build-finished", "success": True})
-BUILT = builds(LIBRARY, artifact(sys.executable), FINISHED)
+BUILT = builds(LIBRARY, artifact(sys.executable), BESIDE, FINISHED)
 
 HOLDS = "print('RESULT: 0 wrong')"
 DIFFERS = "print('RESULT: 1 wrong'); raise SystemExit(1)"
@@ -158,6 +162,7 @@ class All(unittest.TestCase):
     def test_no_built_program_runs_nothing(self):
         ran = os.path.join(self.directory, "ran")
         self.write(one=f"open({ran!r}, 'w'); {HOLDS}")
+        self.assertEqual(self.answer({"one.py": LIMIT}, build=builds(BESIDE))[0], 2)
         for name, said in (
             ("nothing said", [""]),
             ("only another program", [LIBRARY, FINISHED]),
@@ -169,7 +174,7 @@ class All(unittest.TestCase):
             ("not JSON", [artifact(sys.executable), "warning"]),
         ):
             with self.subTest(name):
-                self.assertEqual(self.answer({"one.py": LIMIT}, build=builds(*said))[0], 2)
+                self.assertEqual(self.answer({"one.py": LIMIT}, build=builds(*said, BESIDE))[0], 2)
                 self.assertFalse(os.path.exists(ran))
 
     def test_a_missing_module_is_not_measured(self):
@@ -191,19 +196,24 @@ class All(unittest.TestCase):
 
     def test_comparisons_run_the_program_just_built(self):
         """An older one in cargo's usual place, or one named by the caller, is not used."""
-        built = os.path.join(self.directory, "elsewhere")
-        with open(built, "wb"):
-            pass
+        built = {name: os.path.join(self.directory, "elsewhere-" + name) for name in (PROGRAM, OTHER)}
+        for path in built.values():
+            with open(path, "wb"):
+                pass
         self.write(
             one=f"import sys; sys.path.insert(0, {COMPARE!r}); import rust_probe\n"
-            f"print('RESULT:', rust_probe.PROBE); raise SystemExit(rust_probe.PROBE != {built!r})"
+            f"found = {{name: rust_probe.program(name) for name in {list(built)!r}}}\n"
+            f"print('RESULT:', found); raise SystemExit(found != {built!r})"
         )
+        named = compare_all.PROGRAMS.values()
+        said = [artifact(path, name) for name, path in built.items()]
         for before in (None, sys.executable):
             with self.subTest(before), mock.patch.dict(os.environ):
-                os.environ.pop(compare_all.PROBE_VARIABLE, None)
-                if before:
-                    os.environ[compare_all.PROBE_VARIABLE] = before
-                code, shown = self.answer({"one.py": LIMIT}, build=builds(artifact(built)))
+                for variable in named:
+                    os.environ.pop(variable, None)
+                    if before:
+                        os.environ[variable] = before
+                code, shown = self.answer({"one.py": LIMIT}, build=builds(*said))
                 self.assertEqual(code, 0, shown)
 
     def test_nothing_is_left(self):

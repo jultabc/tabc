@@ -85,3 +85,12 @@ jobs:
 
       - name: Compare Rust with Python
         run: python3 tests/compare/all.py
+
+      - name: Build the release program and compare it with Python
+        run: |
+          program="$(python3 scripts/release_tabd.py)"
+          "$program" --version
+          export COMPARE_TABD="$program"
+          for name in serve send turns; do
+            python3 "tests/compare/${name}_compare.py" || exit 1
+          done

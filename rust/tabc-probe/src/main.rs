@@ -3,18 +3,18 @@
 //! Exit 0 = ok, 2 = refused or unreadable, 64 = bad usage, 75 = in use, try again.
 
 mod dump;
+mod names;
 mod settings;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
+use tabc_core::consts::{EXIT_REFUSED, EXIT_TRY_AGAIN};
 use tabc_core::error::CoreError;
 use tabc_core::{canonical, key, sign, verify};
 
-const EXIT_REFUSED: u8 = 2;
 const EXIT_USAGE: u8 = 64;
-const EXIT_TRY_AGAIN: u8 = 75;
 const FLAG_NO_BODY: &str = "--no-body";
 
 type Opts = HashMap<String, OsString>;
@@ -39,7 +39,9 @@ fn parse_opts(args: &[OsString]) -> Option<Opts> {
 
 /// The value of an option that is text.
 fn need<'a>(o: &'a Opts, k: &str) -> Result<&'a str, ExitCode> {
-    o.get(k).and_then(|v| v.to_str()).ok_or(ExitCode::from(EXIT_USAGE))
+    o.get(k)
+        .and_then(|v| v.to_str())
+        .ok_or(ExitCode::from(EXIT_USAGE))
 }
 
 /// The value of an option that is a path; it need not be UTF-8.
@@ -78,6 +80,12 @@ fn refused(e: CoreError) -> ExitCode {
     })
 }
 
+/// Prints why something could not be read; returns the exit code for it.
+fn unreadable(why: impl std::fmt::Display) -> ExitCode {
+    eprintln!("{why}");
+    ExitCode::from(EXIT_REFUSED)
+}
+
 fn secret_from(o: &Opts) -> Result<[u8; tabc_core::consts::SECRET_KEY_LEN], ExitCode> {
     key::read_secret(need_path(o, "--home")?, need(o, "--node")?).map_err(refused)
 }
@@ -90,15 +98,18 @@ fn run(args: &[OsString]) -> Result<String, ExitCode> {
         "sign" => Ok(sign::sign_b58(&secret_from(&o)?, &canonical_from(&o)?)),
         "pubkey" => Ok(sign::public_key_b58(&secret_from(&o)?)),
         "verify" => {
-            let ok = verify::verify_b58(need(&o, "--pubkey")?, need(&o, "--sig")?, &canonical_from(&o)?);
+            let ok = verify::verify_b58(
+                need(&o, "--pubkey")?,
+                need(&o, "--sig")?,
+                &canonical_from(&o)?,
+            );
             Ok(ok.to_string())
         }
         "ledger-dump" => dump::ledger(need_path(&o, "--db")?).map_err(refused),
+        "name-keys" => names::keys(need_path(&o, "--names")?).map_err(unreadable),
+        "name-refusals" => names::refusals(need_path(&o, "--names")?).map_err(unreadable),
         "settings" => settings::read(need_path(&o, "--config")?).map_err(refused),
-        "state-paths" => settings::state_paths().map_err(|e| {
-            eprintln!("{e}");
-            ExitCode::from(EXIT_REFUSED)
-        }),
+        "state-paths" => settings::state_paths().map_err(unreadable),
         _ => Err(ExitCode::from(EXIT_USAGE)),
     }
 }

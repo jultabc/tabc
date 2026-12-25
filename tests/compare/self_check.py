@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 import harness
 from cases_send import CASES, PREPARATION, WAITING_CASES
@@ -20,6 +21,7 @@ from cases_send import CASES, PREPARATION, WAITING_CASES
 ROOT = os.path.dirname(os.path.dirname(harness.HERE))
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
 SHORT_SEC = 5
+COPIES_AT_ONCE = 4
 
 # (what is changed, file, old text, new text, start of the place that must differ)
 CHANGES = (
@@ -330,8 +332,9 @@ def main():
             print(f"WRONG  mixed builds: {fault}")
         print(f"mixed builds and intended differences: {'wrong' if faults else 'as expected'}")
         missed = 0
-        for n, change in enumerate(CHANGES, 1):
-            found = against(n, change)
+        with ThreadPoolExecutor(COPIES_AT_ONCE) as pool:
+            all_found = list(pool.map(against, range(1, len(CHANGES) + 1), CHANGES))
+        for change, found in zip(CHANGES, all_found):
             hits = [c for c, diff in found if any(p.startswith(change[4]) for p, _, _ in diff)]
             missed += not hits
             print(

@@ -67,6 +67,12 @@ class Build:
     pythonpath: str = ""
 
 
+def kill_after(took, number, steps=20):
+    """Seconds after which kill `number` comes: spread evenly from none to one and a half times
+    what an uncut request took on this machine."""
+    return took * 1.5 * (number % steps) / (steps - 1)
+
+
 def python_build(name, root):
     """The Python version whose source lies in root."""
     return Build(
@@ -175,8 +181,8 @@ class World:
             PYTHONPATH=os.pathsep.join(p for p in (CLOCK_SHIM, build.pythonpath) if p),
             TZ="UTC",
             LC_ALL="en_US.UTF-8",
-            **extra,
         )
+        env.update(extra)
         return env
 
     @contextlib.contextmanager
@@ -273,14 +279,29 @@ def _base58(data):
     return "1" * (len(data) - len(data.lstrip(b"\0"))) + text
 
 
-def sign(home, node, method, path, body, stamp):
-    """The X-Node-Sig value: Ed25519 over the SHA-256 of node, method, path, body and time,
-    one hexadecimal line each. Written here, so that it does not follow a build's own code."""
-    with open(os.path.join(home, f".node_key.{node}"), "rb") as fh:
+def sign(home, node, method, path, body, stamp, key_of=None):
+    """The X-Node-Sig value, made with the key of `key_of` (the node itself): Ed25519 over the
+    SHA-256 of node, method, path, body and time, one hexadecimal line each. Written here, so
+    that it does not follow a build's own code."""
+    with open(os.path.join(home, f".node_key.{key_of or node}"), "rb") as fh:
         key = Ed25519PrivateKey.from_private_bytes(fh.read())
     parts = (node, method, path, body, stamp)
     lines = "\n".join(hashlib.sha256(p.encode("utf-8")).hexdigest() for p in parts)
     return _base58(key.sign(lines.encode("ascii")))
+
+
+def use_fake_tools(work, osascript):
+    """Makes an empty home directory, and one with a script in the place of `osascript`; what is
+    started after this uses both. Returns (the directory of the script, the home)."""
+    tools, home = os.path.join(work, "fake"), os.path.join(work, "home")
+    os.makedirs(tools)
+    os.makedirs(home)
+    script = os.path.join(tools, "osascript")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(osascript)
+    os.chmod(script, 0o755)
+    os.environ.update(HOME=home, PATH=tools + os.pathsep + os.environ["PATH"])
+    return tools, home
 
 
 def prepare(directory, build, steps):

@@ -1,16 +1,22 @@
-"""Where the tabc-probe binary (Rust) is, the exit codes it answers with, and running it."""
+"""Where the Rust programs are, the exit codes of tabc-probe, and running it."""
 
 import os
 import subprocess
 
-from all import PROBE_VARIABLE
+from all import PROGRAMS
 from harness import COMMAND_TIMEOUT_SEC, Unmeasured
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-# The program all.py has built; for a script run alone, the one in cargo's usual place.
-PROBE = os.environ.get(PROBE_VARIABLE) or os.path.join(
-    ROOT, "rust", "target", "debug", "tabc-probe"
-)
+
+
+def program(name):
+    """The path of a Rust program: the one all.py has built; for a script run alone, the one in
+    cargo's usual place."""
+    usual = os.path.join(ROOT, "rust", "target", "debug", name)
+    return os.environ.get(PROGRAMS[name]) or usual
+
+
+PROBE = program("tabc-probe")
 PROBE_REFUSED, PROBE_TRY_AGAIN = 2, 75
 
 

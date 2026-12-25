@@ -11,4 +11,4 @@ STATE = tempfile.TemporaryDirectory(prefix="tabc-compare-state-")
 HOME = STATE.name
 os.environ["TABC_HOME"] = HOME
 sys.path.insert(0, ROOT)
-from tabus import nodekey, paths  # noqa: E402, F401
+from tabus import bus, nodekey, paths, tac_identity  # noqa: E402, F401
