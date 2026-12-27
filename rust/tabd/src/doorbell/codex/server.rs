@@ -1,0 +1,649 @@
+//! One session with the app-server of Codex: the queue of a thread, and its turns.
+
+use super::frames::Socket;
+use super::{CallError, Unavailable};
+use serde_json::{json, Map, Value};
+use std::ops::ControlFlow::{self, Break, Continue};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const NAME: &str = "tabc-doorbell";
+const NAME_VERSION: &str = "1";
+
+const TURNS_IN_PAGE: u32 = 20;
+const PAGES_MOST: usize = 50;
+
+/// The kind of an input that is text, and of an item of a turn that the user wrote.
+const TEXT: &str = "text";
+const USER_MESSAGE: &str = "userMessage";
+
+/// How long things may take.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub connect: Duration,
+    pub call: Duration,
+    /// All calls of a session together.
+    pub session: Duration,
+}
+
+pub const LIMITS: Limits = Limits {
+    connect: Duration::from_secs(5),
+    call: Duration::from_secs(15),
+    session: Duration::from_secs(30),
+};
+
+/// Something that waits in the queue of a thread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub id: String,
+    /// The id its sender gave it.
+    pub client_id: String,
+    pub text: String,
+}
+
+/// A turn of a thread, with what the user wrote in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turn {
+    /// In seconds since 1970; 0 when it is not told.
+    pub started_at: f64,
+    pub messages: Vec<Message>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub client_id: String,
+    /// `None` when it is anything but one text.
+    pub text: Option<String>,
+}
+
+pub struct Server {
+    socket: Socket,
+    limits: Limits,
+    /// When the session ends.
+    until: Instant,
+    calls: u64,
+}
+
+impl Server {
+    pub fn open(path: &Path, limits: Limits) -> Result<Server, CallError> {
+        let now = Instant::now();
+        let mut server = Server {
+            socket: Socket::open(path, now + limits.connect)?,
+            limits,
+            until: now + limits.session,
+            calls: 0,
+        };
+        let who = json!({
+            "clientInfo": {"name": NAME, "version": NAME_VERSION},
+            "capabilities": {"experimentalApi": true},
+        });
+        server.call("initialize", who)?;
+        server.send(json!({"jsonrpc": "2.0", "method": "initialized"}))?;
+        Ok(server)
+    }
+
+    /// Everything that waits in the queue of a thread.
+    pub fn queue(&mut self, thread: &str) -> Result<Vec<Item>, CallError> {
+        let mut items = Vec::new();
+        self.pages("thread/queue/list", json!({"threadId": thread}), |raw| {
+            items.push(item(&raw)?);
+            Ok(Continue::<()>(()))
+        })?;
+        Ok(items)
+    }
+
+    /// Puts a text at the end of the queue; returns the id it has there.
+    pub fn add(&mut self, thread: &str, client_id: &str, text: &str) -> Result<String, CallError> {
+        let asked = json!({
+            "threadId": thread, "clientUserMessageId": client_id, "input": input(text),
+        });
+        let result = self.call("thread/queue/add", asked)?;
+        let added = item(object(&result).map(|_| &result["queuedSubmission"])?)?;
+        Ok(added.id)
+    }
+
+    /// Puts another text in place of one that waits.
+    pub fn update(&mut self, thread: &str, id: &str, text: &str) -> Result<(), CallError> {
+        let asked = json!({
+            "threadId": thread, "queuedSubmissionId": id, "input": input(text),
+        });
+        self.call("thread/queue/update", asked).map(drop)
+    }
+
+    /// Takes one out of the queue; returns whether the server says that it did.
+    pub fn delete(&mut self, thread: &str, id: &str) -> Result<bool, CallError> {
+        let asked = json!({"threadId": thread, "queuedSubmissionId": id});
+        let result = self.call("thread/queue/delete", asked)?;
+        let is_deleted = object(&result)?.get("deleted").and_then(Value::as_bool);
+        Ok(is_deleted.ok_or(Unavailable::BadShape)?)
+    }
+
+    /// Has the server load a thread, without the turns it had.
+    pub fn resume(&mut self, thread: &str) -> Result<(), CallError> {
+        let asked = json!({"threadId": thread, "excludeTurns": true});
+        let result = self.call("thread/resume", asked)?;
+        object(&result)?;
+        Ok(())
+    }
+
+    /// Shows the turns of a thread, the newest first, until `look` breaks; returns what it broke
+    /// with. Only the pages that are needed are read.
+    pub fn turns<T>(
+        &mut self,
+        thread: &str,
+        mut look: impl FnMut(Turn) -> ControlFlow<T>,
+    ) -> Result<Option<T>, CallError> {
+        let asked = json!({"threadId": thread, "limit": TURNS_IN_PAGE, "sortDirection": "desc"});
+        self.pages("thread/turns/list", asked, |raw| Ok(look(turn(&raw)?)))
+    }
+
+    /// Shows each entry of a list that comes in pages until `look` breaks.
+    fn pages<T>(
+        &mut self,
+        method: &str,
+        mut asked: Value,
+        mut look: impl FnMut(Value) -> Result<ControlFlow<T>, Unavailable>,
+    ) -> Result<Option<T>, CallError> {
+        let mut seen = Vec::new();
+        for _ in 0..PAGES_MOST {
+            let mut result = self.call(method, asked.clone())?;
+            object(&result)?;
+            objects(&result["data"])?;
+            let next = text(&result["nextCursor"])?;
+            if let Value::Array(entries) = result["data"].take() {
+                for entry in entries {
+                    if let Break(found) = look(entry)? {
+                        return Ok(Some(found));
+                    }
+                }
+            }
+            if next.is_empty() {
+                return Ok(None);
+            }
+            if seen.contains(&next) {
+                break;
+            }
+            asked["cursor"] = next.as_str().into();
+            seen.push(next);
+        }
+        Err(Unavailable::PageLimit.into())
+    }
+
+    fn send(&mut self, message: Value) -> Result<(), Unavailable> {
+        self.socket.send(&message.to_string())
+    }
+
+    /// Sends a request; returns the result in its answer. Whatever else comes is passed over.
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, CallError> {
+        self.calls += 1;
+        let id = self.calls;
+        self.socket
+            .end_at(self.until.min(Instant::now() + self.limits.call));
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
+        loop {
+            let message = self.socket.receive()?;
+            let message = serde_json::from_slice(&message).map_err(|_| Unavailable::BadShape)?;
+            let Value::Object(mut answer) = message else {
+                continue;
+            };
+            if answer.get("id").and_then(Value::as_u64) != Some(id) {
+                continue;
+            }
+            if let Some(refusal) = answer.get("error") {
+                return Err(CallError::Refused {
+                    code: refusal["code"].as_i64(),
+                    message: refusal["message"].as_str().unwrap_or_default().into(),
+                });
+            }
+            return Ok(answer.remove("result").ok_or(Unavailable::BadShape)?);
+        }
+    }
+}
+
+fn input(text: &str) -> Value {
+    json!([{"type": TEXT, "text": text}])
+}
+
+fn object(raw: &Value) -> Result<&Map<String, Value>, Unavailable> {
+    raw.as_object().ok_or(Unavailable::BadShape)
+}
+
+/// A list of objects; none is an empty one.
+fn objects(raw: &Value) -> Result<&[Value], Unavailable> {
+    match raw {
+        Value::Null => Ok(&[]),
+        Value::Array(all) if all.iter().all(Value::is_object) => Ok(all),
+        _ => Err(Unavailable::BadShape),
+    }
+}
+
+/// A text; none is an empty one.
+fn text(raw: &Value) -> Result<String, Unavailable> {
+    match raw {
+        Value::Null => Ok(String::new()),
+        Value::String(text) => Ok(text.clone()),
+        _ => Err(Unavailable::BadShape),
+    }
+}
+
+fn item(raw: &Value) -> Result<Item, Unavailable> {
+    object(raw)?;
+    let id = text(&raw["id"])?;
+    if id.is_empty() {
+        return Err(Unavailable::BadShape);
+    }
+    let texts = objects(&raw["input"])?
+        .iter()
+        .filter(|part| part["type"] == TEXT)
+        .map(|part| text(&part["text"]));
+    Ok(Item {
+        id,
+        client_id: text(&raw["clientUserMessageId"])?,
+        text: texts.collect::<Result<_, _>>()?,
+    })
+}
+
+fn turn(raw: &Value) -> Result<Turn, Unavailable> {
+    let written = objects(&raw["items"])?
+        .iter()
+        .filter(|item| item["type"] == USER_MESSAGE);
+    let messages = written.map(message).collect::<Result<_, _>>()?;
+    let started_at = match &raw["startedAt"] {
+        Value::Null => 0.0,
+        told => told.as_f64().ok_or(Unavailable::BadShape)?,
+    };
+    Ok(Turn {
+        started_at,
+        messages,
+    })
+}
+
+fn message(raw: &Value) -> Result<Message, Unavailable> {
+    let only = match objects(&raw["content"])? {
+        [one] if one["type"] == TEXT => Some(text(&one["text"])?),
+        _ => None,
+    };
+    Ok(Message {
+        client_id: text(&raw["clientId"])?,
+        text: only,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::mpsc::{channel, Receiver};
+    use std::{env, fs, process, thread};
+
+    const SWITCHED: &str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
+    const WHOLE_TEXT: u8 = 0x81;
+    const PART_OF_TEXT: u8 = 0x01;
+    const LAST_PART: u8 = 0x80;
+    const PING: u8 = 0x89;
+    const PONG: u8 = 0x8a;
+    const CLOSE: u8 = 0x88;
+
+    fn frame(first: u8, bytes: &[u8]) -> Vec<u8> {
+        let mut frame = vec![first];
+        match bytes.len() {
+            short @ ..126 => frame.push(short as u8),
+            length @ ..65_536 => {
+                frame.push(126);
+                frame.extend((length as u16).to_be_bytes());
+            }
+            length => {
+                frame.push(127);
+                frame.extend((length as u64).to_be_bytes());
+            }
+        }
+        frame.extend(bytes);
+        frame
+    }
+
+    fn answer(id: &Value, what: Value) -> Vec<u8> {
+        let mut answer = what;
+        answer["id"] = id.clone();
+        frame(WHOLE_TEXT, answer.to_string().as_bytes())
+    }
+
+    /// The first byte of a frame of the client, and its bytes; `None` when it is gone.
+    fn received(stream: &mut UnixStream) -> Option<(u8, Vec<u8>)> {
+        let mut two = [0; 2];
+        stream.read_exact(&mut two).ok()?;
+        assert_ne!(two[1] & 0x80, 0, "a client masks its frames");
+        let size = match two[1] & 0x7f {
+            126 => 2,
+            127 => 8,
+            short => {
+                return Some((two[0], unmasked(stream, short.into())?));
+            }
+        };
+        let mut length = [0; 8];
+        stream.read_exact(&mut length[8 - size..]).ok()?;
+        Some((two[0], unmasked(stream, u64::from_be_bytes(length))?))
+    }
+
+    fn unmasked(stream: &mut UnixStream, length: u64) -> Option<Vec<u8>> {
+        let mut mask = [0; 4];
+        stream.read_exact(&mut mask).ok()?;
+        let mut bytes = vec![0; length as usize];
+        stream.read_exact(&mut bytes).ok()?;
+        let mask = mask.into_iter().cycle();
+        Some(bytes.iter().zip(mask).map(|(b, m)| b ^ m).collect())
+    }
+
+    /// The first byte of a frame and what is in it.
+    type Frame = (u8, Vec<u8>);
+
+    /// Opens a session with a server that answers each request after the first with the bytes
+    /// `answers` makes, and closes when there are none. Also returns every frame that came.
+    fn session(
+        name: &str,
+        head: &'static str,
+        limits: Limits,
+        mut answers: impl FnMut(&Value) -> Vec<Vec<u8>> + Send + 'static,
+    ) -> (Result<Server, CallError>, Receiver<Frame>) {
+        let path = env::temp_dir().join(format!("tabd-{name}-{}.sock", process::id()));
+        let _ = fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tell, told) = channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                asked.extend(byte);
+            }
+            let _ = stream.write_all(head.as_bytes());
+            while let Some((first, bytes)) = received(&mut stream) {
+                let message = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                let _ = tell.send((first, bytes));
+                let Some(id) = message.get("id") else {
+                    continue;
+                };
+                let frames = match message["method"] == "initialize" {
+                    true => vec![answer(id, json!({"result": {}}))],
+                    false => answers(&message),
+                };
+                for frame in &frames {
+                    let _ = stream.write_all(frame);
+                }
+                if frames.is_empty() {
+                    return;
+                }
+            }
+        });
+        let server = Server::open(&path, limits);
+        fs::remove_file(&path).unwrap();
+        (server, told)
+    }
+
+    /// A session whose server gives every request the same answer.
+    fn with(name: &str, what: Value) -> Server {
+        let answers = move |asked: &Value| vec![answer(&asked["id"], what.clone())];
+        session(name, SWITCHED, LIMITS, answers).0.unwrap()
+    }
+
+    fn unavailable<T>(why: Unavailable) -> Result<T, CallError> {
+        Err(why.into())
+    }
+
+    #[test]
+    fn every_call_asks_and_understands() {
+        let answers = |asked: &Value| {
+            let is_second = asked["params"]["cursor"] == "2";
+            let result = match asked["method"].as_str().unwrap() {
+                "thread/queue/list" if is_second => json!({"data": [{"id": "b"}]}),
+                "thread/queue/list" => json!({"nextCursor": "2", "data": [{
+                    "id": "a", "clientUserMessageId": "tabc-1",
+                    "input": [{"type": "text", "text": "x"}, {"type": "image"}, {"type": "text", "text": "y"}],
+                }]}),
+                "thread/queue/add" => json!({"queuedSubmission": {"id": "new"}}),
+                "thread/queue/delete" => json!({"deleted": false}),
+                "thread/resume" => json!({}),
+                _ => {
+                    let error = json!({"error": {"code": -32600, "message": "not found"}});
+                    return vec![answer(&asked["id"], error)];
+                }
+            };
+            vec![answer(&asked["id"], json!({"result": result}))]
+        };
+        let (server, told) = session("calls", SWITCHED, LIMITS, answers);
+        let mut server = server.unwrap();
+        let queue = server.queue("T").unwrap();
+        let found: Vec<_> = queue
+            .iter()
+            .map(|item| (&*item.id, &*item.client_id, &*item.text))
+            .collect();
+        assert_eq!(found, [("a", "tabc-1", "xy"), ("b", "", "")]);
+        assert_eq!(server.add("T", "tabc-2", "hi"), Ok("new".into()));
+        assert_eq!(server.delete("T", "a"), Ok(false));
+        assert_eq!(server.resume("T"), Ok(()));
+        let refused = server.update("T", "a", "x").unwrap_err();
+        assert_eq!(refused.to_string(), "refused -32600");
+        drop(server);
+
+        let told: Vec<_> = told.iter().collect();
+        assert_eq!(told.last().unwrap().0, CLOSE);
+        let told: Vec<Value> = told[..told.len() - 1]
+            .iter()
+            .map(|(_, bytes)| serde_json::from_slice(bytes).unwrap())
+            .collect();
+        let asked: Vec<_> = told
+            .iter()
+            .map(|message| {
+                (
+                    message["method"].as_str().unwrap(),
+                    message["params"].clone(),
+                )
+            })
+            .collect();
+        let text = json!([{"type": "text", "text": "hi"}]);
+        let expected = [
+            (
+                "initialize",
+                json!({
+                    "clientInfo": {"name": "tabc-doorbell", "version": "1"},
+                    "capabilities": {"experimentalApi": true},
+                }),
+            ),
+            ("initialized", Value::Null),
+            ("thread/queue/list", json!({"threadId": "T"})),
+            ("thread/queue/list", json!({"threadId": "T", "cursor": "2"})),
+            (
+                "thread/queue/add",
+                json!({"threadId": "T", "clientUserMessageId": "tabc-2", "input": text}),
+            ),
+            (
+                "thread/queue/delete",
+                json!({"threadId": "T", "queuedSubmissionId": "a"}),
+            ),
+            (
+                "thread/resume",
+                json!({"threadId": "T", "excludeTurns": true}),
+            ),
+            (
+                "thread/queue/update",
+                json!({
+                    "threadId": "T", "queuedSubmissionId": "a", "input": [{"type": "text", "text": "x"}],
+                }),
+            ),
+        ];
+        assert_eq!(asked, expected);
+    }
+
+    #[test]
+    fn turns_are_read_only_as_far_as_needed() {
+        let answers = |asked: &Value| {
+            let result = match asked["params"]["cursor"].as_str() {
+                None => json!({"nextCursor": "2", "data": [{"startedAt": 3, "items": [
+                    {"type": "agentMessage", "clientId": 5},
+                    {"type": "userMessage", "clientId": "one", "content": [{"type": "text", "text": "x"}]},
+                    {"type": "userMessage", "clientId": "two", "content": [{"type": "text"}, {"type": "image"}]},
+                ]}]}),
+                Some(_) => json!({"data": [{"startedAt": 2.5}, {}]}),
+            };
+            vec![answer(&asked["id"], json!({"result": result}))]
+        };
+        let (server, told) = session("turns", SWITCHED, LIMITS, answers);
+        let mut server = server.unwrap();
+        let first = server.turns("T", Break).unwrap().unwrap();
+        let message = |client_id: &str, text: Option<&str>| Message {
+            client_id: client_id.into(),
+            text: text.map(Into::into),
+        };
+        let messages = vec![message("one", Some("x")), message("two", None)];
+        assert_eq!(
+            first,
+            Turn {
+                started_at: 3.0,
+                messages
+            }
+        );
+        assert_eq!(told.try_iter().count(), 3);
+        let mut starts = Vec::new();
+        let all = server.turns("T", |turn| {
+            starts.push(turn.started_at);
+            Continue::<()>(())
+        });
+        assert_eq!((all, starts), (Ok(None), vec![3.0, 2.5, 0.0]));
+    }
+
+    #[test]
+    fn an_answer_may_come_in_parts_and_among_others() {
+        let long = "x".repeat(70_000);
+        let sent = long.clone();
+        let answers = move |asked: &Value| {
+            let whole = json!({"id": asked["id"], "result": {"data": [{"id": &sent}]}}).to_string();
+            let (one, two) = whole.as_bytes().split_at(10);
+            vec![
+                frame(PING, b"p"),
+                answer(&json!(999), json!({"result": {}})),
+                frame(WHOLE_TEXT, br#"{"method": "thread/status"}"#),
+                frame(PART_OF_TEXT, one),
+                frame(PONG, b""),
+                frame(LAST_PART, two),
+            ]
+        };
+        let (server, told) = session("parts", SWITCHED, LIMITS, answers);
+        assert_eq!(server.unwrap().queue("T").unwrap()[0].id, long);
+        assert!(told.iter().any(|frame| frame == (PONG, b"p".to_vec())));
+    }
+
+    #[test]
+    fn a_server_that_is_not_there_or_goes_away_is_unavailable() {
+        let nowhere = Server::open(Path::new("/nowhere/codex.sock"), LIMITS);
+        assert_eq!(nowhere.err(), Some(Unavailable::ConnectFailed.into()));
+        for (n, head, why) in [
+            (
+                0,
+                "HTTP/1.1 403 Forbidden\r\n\r\n",
+                Unavailable::ConnectFailed,
+            ),
+            (1, "HTTP/1.1 101 Switch", Unavailable::Timeout),
+        ] {
+            let limits = Limits {
+                connect: Duration::from_millis(300),
+                ..LIMITS
+            };
+            let (server, _told) = session(&format!("head{n}"), head, limits, |_| vec![]);
+            assert_eq!(server.err(), Some(why.into()), "{head}");
+        }
+        for (n, last) in [
+            None,
+            Some(frame(CLOSE, b"")),
+            Some(vec![WHOLE_TEXT, 9, b'{']),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut last = Some(last);
+            let answers = move |_: &Value| last.take().flatten().into_iter().collect();
+            let (server, _told) = session(&format!("gone{n}"), SWITCHED, LIMITS, answers);
+            let mut server = server.unwrap();
+            if n == 2 {
+                server.limits.call = Duration::from_millis(300);
+                assert_eq!(server.queue("T"), unavailable(Unavailable::Timeout));
+            } else {
+                assert_eq!(server.queue("T"), unavailable(Unavailable::ConnectFailed));
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_and_a_session_end_in_time_whatever_else_comes() {
+        let short = Duration::from_millis(400);
+        let limits = [
+            Limits {
+                call: short,
+                ..LIMITS
+            },
+            Limits {
+                session: short,
+                ..LIMITS
+            },
+        ];
+        for (n, limits) in limits.into_iter().enumerate() {
+            let path = env::temp_dir().join(format!("tabd-slow{n}-{}.sock", process::id()));
+            let _ = fs::remove_file(&path);
+            let listener = UnixListener::bind(&path).unwrap();
+            thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut room = [0; 4096];
+                let _ = stream.read(&mut room);
+                let _ = stream.write_all(SWITCHED.as_bytes());
+                let _ = stream.write_all(&answer(&json!(1), json!({"result": {}})));
+                while stream.write_all(&frame(WHOLE_TEXT, b"{}")).is_ok() {
+                    thread::sleep(Duration::from_millis(50));
+                }
+            });
+            let mut server = Server::open(&path, limits).unwrap();
+            fs::remove_file(&path).unwrap();
+            let begun = Instant::now();
+            assert_eq!(server.queue("T"), unavailable(Unavailable::Timeout));
+            assert!(begun.elapsed() < short * 3, "{n}");
+        }
+    }
+
+    #[test]
+    fn a_list_that_does_not_end_is_given_up() {
+        let same = json!({"result": {"data": [{"id": "a"}], "nextCursor": "1"}});
+        let mut server = with("same", same);
+        assert_eq!(server.queue("T"), unavailable(Unavailable::PageLimit));
+        assert_eq!(server.calls, 3);
+
+        let mut page = 0;
+        let answers = move |asked: &Value| {
+            page += 1;
+            let result = json!({"data": [], "nextCursor": page.to_string()});
+            vec![answer(&asked["id"], json!({"result": result}))]
+        };
+        let mut server = session("endless", SWITCHED, LIMITS, answers).0.unwrap();
+        assert_eq!(server.queue("T"), unavailable(Unavailable::PageLimit));
+        assert_eq!(server.calls as usize, 1 + PAGES_MOST);
+    }
+
+    #[test]
+    fn an_answer_of_another_shape_is_not_understood() {
+        let bad = Some(CallError::from(Unavailable::BadShape));
+        let results = [
+            json!({}),
+            json!({"result": []}),
+            json!({"result": {"data": "x", "queuedSubmission": null, "deleted": 1}}),
+            json!({"result": {"data": [[]], "queuedSubmission": {"id": ""}}}),
+            json!({"result": {"data": [{"id": 5, "startedAt": "x"}], "queuedSubmission": {"id": 5}}}),
+            json!({"result": {"data": [], "nextCursor": 5, "queuedSubmission": {"id": "a", "input": 5}}}),
+        ];
+        for (n, result) in results.into_iter().enumerate() {
+            let mut server = with(&format!("shape{n}"), result.clone());
+            assert_eq!(server.queue("T").err(), bad, "queue of {result}");
+            let turns = server.turns("T", |_| Continue::<()>(()));
+            assert_eq!(turns.err(), bad, "turns of {result}");
+            assert_eq!(server.add("T", "c", "x").err(), bad, "add of {result}");
+            assert_eq!(server.delete("T", "a").err(), bad, "delete of {result}");
+        }
+    }
+}

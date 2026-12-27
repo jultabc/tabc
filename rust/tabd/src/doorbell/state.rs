@@ -33,6 +33,9 @@ pub struct State {
     stopped: bool,
     written: Option<SystemTime>,
     is_told: bool,
+    /// The threads of Codex of which it is not known whether our text was put there, and since
+    /// when, in seconds since 1970.
+    unknown: Vec<(String, f64)>,
 }
 
 /// Rounds that failed one after the other.
@@ -52,6 +55,7 @@ impl State {
             stopped: false,
             written: None,
             is_told: false,
+            unknown: Vec::new(),
         }
     }
 
@@ -93,6 +97,14 @@ impl State {
         rounds
     }
 
+    /// Takes the threads of which it is not known now whether our text was put there.
+    pub fn unknown(&mut self, threads: Vec<(String, f64)>) {
+        if self.unknown != threads {
+            self.unknown = threads;
+            self.write();
+        }
+    }
+
     pub fn stop(&mut self) {
         self.stopped = true;
         self.write();
@@ -110,12 +122,16 @@ impl State {
                 "why": failing.last.fault.why,
             })
         });
+        let unknown = self.unknown.iter().map(
+            |(thread, since)| json!({"thread": thread, "since": clock::iso_utc(*since as i64)}),
+        );
         let content = json!({
             "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
             "mode": self.mode.word(),
             AT: now,
             "round_at": self.round_at,
+            "unknown_threads": unknown.collect::<Vec<_>>(),
             FAILING: failing,
             STOPPED: self.stopped.then_some(&now),
         });

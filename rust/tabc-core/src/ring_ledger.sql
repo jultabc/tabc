@@ -1,3 +1,4 @@
+PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS observations (
     recipient     TEXT NOT NULL,
     message_id    TEXT NOT NULL,

@@ -3,20 +3,16 @@
 
 use crate::clock;
 use crate::error::Fault;
+use crate::kept_ledger::KeptLedger;
 use crate::ledger::Waiting;
-use rusqlite::config::DbConfig;
 use rusqlite::{params, params_from_iter, Connection, Transaction, TransactionBehavior};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const TABLES: &str = include_str!("ring_ledger.sql");
-
-/// How long a use of the ledger waits for another program that holds it.
-const BUSY_WAIT: Duration = Duration::from_secs(5);
 
 /// How long a bell with an unknown outcome is not rung again.
 const UNKNOWN_WAIT: Duration = Duration::from_secs(30);
@@ -48,6 +44,11 @@ pub enum Outcome {
     Gone,
     /// The route has an adapter this program does not know.
     Unsupported,
+    /// The line was put into the queue of a Codex thread. The next two: what waits there was
+    /// changed, and taken away.
+    Queued,
+    Updated,
+    Deleted,
 }
 
 impl Outcome {
@@ -63,6 +64,9 @@ impl Outcome {
             Outcome::NotMine => "NOT_MINE",
             Outcome::Gone => "GONE",
             Outcome::Unsupported => "UNSUPPORTED",
+            Outcome::Queued => "QUEUED",
+            Outcome::Updated => "UPDATED",
+            Outcome::Deleted => "DELETED",
         }
     }
 }
@@ -74,8 +78,8 @@ const RANG: [&str; 6] = [
     Outcome::TextOnly.word(),
     Outcome::ShadowOnly.word(),
     "SUCCESS_LEGACY",
-    "QUEUED",
-    "UPDATED",
+    Outcome::Queued.word(),
+    Outcome::Updated.word(),
 ];
 
 /// The doorbell only notes what it would ring, or rings.
@@ -115,12 +119,9 @@ pub struct Round {
 /// The row of a bell that is being rung.
 pub struct Begun(i64);
 
-/// The file is opened for each use, so that it can be replaced while the doorbell runs.
 pub struct RingLedger {
-    path: PathBuf,
+    ledger: KeptLedger,
     mode: Mode,
-    /// The device and number of the file that has the tables.
-    made: Option<(u64, u64)>,
     noted: Option<(Counts, Instant)>,
     unknown_since: HashMap<String, Instant>,
 }
@@ -128,42 +129,29 @@ pub struct RingLedger {
 impl RingLedger {
     pub fn new(path: &Path, mode: Mode) -> RingLedger {
         RingLedger {
-            path: path.to_path_buf(),
+            ledger: KeptLedger::new(path, TABLES),
             mode,
-            made: None,
             noted: None,
             unknown_since: HashMap::new(),
         }
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn open(&mut self) -> rusqlite::Result<Connection> {
-        let file = |path: &Path| fs::metadata(path).map(|file| (file.dev(), file.ino()));
-        let con = Connection::open(&self.path)?;
-        con.busy_timeout(BUSY_WAIT)?;
-        // The files beside the ledger stay, and other programs can open it read-only.
-        con.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-        let now = file(&self.path).ok();
-        if now.is_none() || self.made != now {
-            con.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-            con.execute_batch(TABLES)?;
-            self.made = now;
-        }
-        Ok(con)
+        self.ledger.path()
     }
 
     /// Makes the directory of the ledger when it is missing.
     pub fn prepare(&self) -> io::Result<()> {
-        self.path.parent().map_or(Ok(()), fs::create_dir_all)
+        self.ledger
+            .path()
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
     }
 
     /// Notes that the doorbell was started, by this process.
     pub fn started(&mut self, start: &Start) -> Result<(), Fault> {
         let parent = std::os::unix::process::parent_id();
-        self.open()?.execute(
+        self.ledger.open()?.execute(
             "INSERT INTO starts (at, mode, pid, ppid, os_user, by_who, why) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
@@ -182,8 +170,8 @@ impl RingLedger {
     /// Takes the unread mail of all nodes; notes the letters, and returns the round with the mail
     /// whose bell is to ring: some of it is newer than what the bell last rang for.
     pub fn look(&mut self, waiting: Vec<Waiting>) -> Result<Round, Fault> {
-        let mut con = self.open()?;
-        let tx = con.transaction()?;
+        let con = self.ledger.open()?;
+        let tx = con.unchecked_transaction()?;
         note_letters(&tx, &waiting)?;
         let nodes = waiting.len();
         let letters = waiting.iter().map(|one| one.letters.len()).sum();
@@ -209,7 +197,7 @@ impl RingLedger {
         if is_noted {
             return Ok(());
         }
-        self.open()?.execute(
+        self.ledger.open()?.execute(
             "INSERT INTO rounds (at, mode, status, recipients, unread, would_ring) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
@@ -225,11 +213,11 @@ impl RingLedger {
         Ok(())
     }
 
-    /// Notes a round that failed. The tables are made again when one is missing.
+    /// Notes a round that failed. The ledger is opened anew, and a table that is missing is made.
     pub fn round_failed(&mut self, why: &str) -> Result<(), Fault> {
         self.noted = None;
-        self.made = None;
-        self.open()?.execute(
+        self.ledger.close();
+        self.ledger.open()?.execute(
             "INSERT INTO rounds (at, mode, status, err) VALUES (?1, ?2, ?3, ?4)",
             [&clock::now_iso_seoul(), self.mode.word(), ROUND_FAILED, why],
         )?;
@@ -239,8 +227,8 @@ impl RingLedger {
     /// Notes, before a terminal is written to, that it is not known what comes of it. When this
     /// fails, nothing may be written.
     pub fn will_ring(&mut self, mail: &Waiting) -> Result<Begun, Fault> {
-        let con = self.open()?;
-        self.note(&con, mail, Outcome::Unknown)?;
+        let con = self.ledger.open()?;
+        self.note(&con, mail.until(), mail.letters.len(), Outcome::Unknown)?;
         Ok(Begun(con.last_insert_rowid()))
     }
 
@@ -258,10 +246,10 @@ impl RingLedger {
     }
 
     fn replace(&mut self, mail: &Waiting, begun: Begun, outcome: Outcome) -> Result<bool, Fault> {
-        let mut con = self.open()?;
+        let con = self.ledger.open()?;
         // Waits here for another program that writes.
-        let tx = con.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let is_known = self.is_known(&tx, mail, outcome, Some(begun.0))?;
+        let tx = Transaction::new_unchecked(&con, TransactionBehavior::Immediate)?;
+        let is_known = self.is_known(&tx, mail.until(), outcome, Some(begun.0))?;
         if is_known {
             tx.execute("DELETE FROM rings WHERE id = ?1", [begun.0])?;
         } else {
@@ -270,7 +258,7 @@ impl RingLedger {
                 params![begun.0, outcome.word(), clock::now_iso_seoul()],
             )?;
             if changed == 0 {
-                self.note(&tx, mail, outcome)?;
+                self.note(&tx, mail.until(), mail.letters.len(), outcome)?;
             }
         }
         tx.commit()?;
@@ -279,15 +267,37 @@ impl RingLedger {
 
     /// Notes why no terminal is written to for this mail; false when that is known from before.
     pub fn left(&mut self, mail: &Waiting, outcome: Outcome) -> Result<bool, Fault> {
-        let con = self.open()?;
-        let is_known = self.is_known(&con, mail, outcome, None)?;
+        let con = self.ledger.open()?;
+        let is_known = self.is_known(&con, mail.until(), outcome, None)?;
         if !is_known {
-            self.note(&con, mail, outcome)?;
+            self.note(&con, mail.until(), mail.letters.len(), outcome)?;
         }
         if outcome == Outcome::Unknown {
             self.wait_for(mail);
         }
         Ok(!is_known)
+    }
+
+    /// Notes what came of the queue of a Codex thread for the mail of a node up to this delivery,
+    /// unless that is known from before.
+    pub fn queue_told(
+        &mut self,
+        (node, highest): (&str, i64),
+        unread: usize,
+        outcome: Outcome,
+    ) -> Result<(), Fault> {
+        let con = self.ledger.open()?;
+        let is_known = self.is_known(&con, (node, highest), outcome, None)?;
+        if !is_known {
+            self.note(&con, (node, highest), unread, outcome)?;
+        }
+        Ok(())
+    }
+
+    /// The highest number of a delivery that the bell of a node rang for in this mode, or 0.
+    pub fn rang_until(&mut self, node: &str) -> Result<i64, Fault> {
+        let con = self.ledger.open()?;
+        Ok(rang_until(&con, node, self.mode)?)
     }
 
     /// From now on this doorbell does not ring the bell of this node for `UNKNOWN_WAIT`. One that
@@ -300,7 +310,7 @@ impl RingLedger {
     fn is_known(
         &self,
         con: &Connection,
-        mail: &Waiting,
+        (node, highest): (&str, i64),
         outcome: Outcome,
         own: Option<i64>,
     ) -> rusqlite::Result<bool> {
@@ -308,25 +318,25 @@ impl RingLedger {
             "SELECT EXISTS (SELECT 1 FROM rings \
               WHERE recipient = ?1 AND high_id = ?2 AND mode = ?3 AND outcome = ?4 \
                 AND id IS NOT ?5)",
-            params![
-                mail.node,
-                mail.highest,
-                self.mode.word(),
-                outcome.word(),
-                own
-            ],
+            params![node, highest, self.mode.word(), outcome.word(), own],
             |r| r.get(0),
         )
     }
 
-    fn note(&self, con: &Connection, mail: &Waiting, outcome: Outcome) -> rusqlite::Result<()> {
+    fn note(
+        &self,
+        con: &Connection,
+        (node, highest): (&str, i64),
+        unread: usize,
+        outcome: Outcome,
+    ) -> rusqlite::Result<()> {
         con.execute(
             "INSERT INTO rings (recipient, high_id, unread, mode, outcome, at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
-                mail.node,
-                mail.highest,
-                mail.letters.len() as i64,
+                node,
+                highest,
+                unread as i64,
                 self.mode.word(),
                 outcome.word(),
                 clock::now_iso_seoul()
@@ -351,9 +361,9 @@ fn note_letters(tx: &Transaction, waiting: &[Waiting]) -> rusqlite::Result<()> {
 }
 
 /// The highest number of a delivery that the bell of a node rang for in this mode, or 0.
-fn rang_until(tx: &Transaction, node: &str, mode: Mode) -> rusqlite::Result<i64> {
+fn rang_until(con: &Connection, node: &str, mode: Mode) -> rusqlite::Result<i64> {
     let places = vec!["?"; RANG.len()].join(", ");
-    tx.query_row(
+    con.query_row(
         &format!(
             "SELECT coalesce(max(high_id), 0) FROM rings \
               WHERE recipient = ? AND mode = ? AND outcome IN ({places})"

@@ -60,12 +60,14 @@ COMPARISONS = {
     "turns_compare.py": 300,
     "wait_compare.py": 300,
     "doorbell_compare.py": 600,
+    "codex_compare.py": 600,
 }
 PARTS = (
     "all.py",
     "cases_config.py",
     "cases_send.py",
     "client_sides.py",
+    "codex_server.py",
     "config_refusals.py",
     "harness.py",
     "ledger_states.py",

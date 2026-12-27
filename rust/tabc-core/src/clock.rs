@@ -66,6 +66,13 @@ pub fn iso_utc(seconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}+00:00")
 }
 
+/// Takes seconds since 1970; returns that time as `YYYY-MM-DDTHH:MM:SS.mmmZ` in UTC.
+pub fn iso_millis(seconds: f64) -> String {
+    let millis = (seconds * 1000.0).floor() as i64;
+    let whole = iso_utc(millis.div_euclid(1000)).replace("+00:00", "");
+    format!("{whole}.{:03}Z", millis.rem_euclid(1000))
+}
+
 /// Takes days since 1970-01-01; returns the year, month and day of that date.
 pub fn date_of(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;

@@ -5,13 +5,16 @@
 //! 75 another doorbell works for this state directory. It also ends with 1 when it can no longer
 //! wait for a signal.
 
+mod codex;
 mod state;
 mod terminal;
 
 use crate::log;
 use crate::signals::{self, Stop};
 use crate::EXIT_FAILED;
+use codex::Codex;
 use state::State;
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read};
@@ -32,12 +35,16 @@ use tabc_core::{clock, say, state_home};
 
 const LOCK_NAME: &str = "lock-doorbell";
 
-/// The names of the two ledgers in what is told of them.
+/// The names of the ledgers in what is told of them.
 const LETTERS: &str = "letters";
 const RINGS: &str = "rings";
+const RECEIPTS: &str = "receipts";
 
 /// Of rounds that fail one after the other, the first is told and then each so many.
 const FAILED_TOLD_EACH: u64 = 60;
+
+/// How long a bell for which no terminal was found, or several, is not rung again.
+const MISSED_WAIT: Duration = Duration::from_secs(30);
 
 /// Why a round could not be made.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,7 +113,10 @@ struct Doorbell {
     rings: RingLedger,
     mode: Mode,
     interval: Duration,
+    codex: Codex,
     state: State,
+    /// The bells that did not ring, by their node, and since when.
+    missed: HashMap<String, (Bell, Instant)>,
     /// Held as long as the doorbell works.
     _lock: File,
 }
@@ -136,11 +146,13 @@ fn start() -> Result<(Doorbell, Stop), NotStarted> {
         ));
     }
     let doorbell = Doorbell {
+        codex: Codex::new(&paths.dir, &paths.ledger),
         letters: paths.ledger,
         rings,
         mode,
         interval,
         state: State::new(&paths.dir, mode),
+        missed: HashMap::new(),
         _lock: lock,
     };
     Ok((doorbell, stop))
@@ -255,9 +267,12 @@ impl Doorbell {
     /// Rings for every node that has new mail. A node whose bell cannot be read is not rung and
     /// nothing is noted of it; the others are rung, and the round is one that failed.
     fn round(&mut self) -> Result<(), Trouble> {
+        let told = self
+            .codex
+            .round(self.mode, &mut self.rings, &mut self.state);
         let waiting = waiting(&self.letters).map_err(Trouble::with(LETTERS))?;
         let round = self.rings.look(waiting).map_err(Trouble::with(RINGS))?;
-        let mut first = None;
+        let mut first = told.err();
         for mail in &round.to_ring {
             match bell(&self.letters, &mail.node) {
                 Ok((senders, bell)) => self.ring(mail, &senders, bell)?,
@@ -275,7 +290,8 @@ impl Doorbell {
     }
 
     /// Rings for the mail of one node, notes what came of it, and tells it when that is new. A
-    /// node whose bell is the queue of a Codex thread is left out.
+    /// node whose bell is the queue of a Codex thread is left out, and for `MISSED_WAIT` a bell
+    /// that did not ring.
     fn ring(
         &mut self,
         mail: &Waiting,
@@ -288,6 +304,12 @@ impl Doorbell {
             if is_codex && (is_uuid(&bell.target) || !is_quiet) {
                 return Ok(());
             }
+        }
+        let is_waited_for = |(missed, since): &(Bell, Instant)| {
+            Some(missed) == bell.as_ref() && since.elapsed() < MISSED_WAIT
+        };
+        if self.missed.get(&mail.node).is_some_and(is_waited_for) {
+            return Ok(());
         }
         let wanted = match is_quiet {
             true => Err(Outcome::ShadowOnly),
@@ -330,8 +352,15 @@ impl Doorbell {
         let (outcome, fit) = terminal::ring(&bell, &line);
         let rung = Rung {
             outcome,
-            adapter: bell.adapter,
+            adapter: bell.adapter.clone(),
             fit,
+        };
+        match outcome {
+            Outcome::Gone | Outcome::Failed => {
+                let since = Instant::now();
+                self.missed.insert(mail.node.clone(), (bell, since))
+            }
+            _ => self.missed.remove(&mail.node),
         };
         Ok((self.rings.rang(mail, begun, outcome)?, rung))
     }
@@ -370,6 +399,7 @@ mod tests {
             adapter: "beep".to_string(),
             target: "x".to_string(),
             enter: true,
+            registered_at: "x".to_string(),
         };
         for (senders, bell, want) in [
             (vec![], Some(bell()), Outcome::Stale),

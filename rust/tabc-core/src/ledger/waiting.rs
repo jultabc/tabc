@@ -20,6 +20,13 @@ pub struct Waiting {
     pub has_broadcast: bool,
 }
 
+impl Waiting {
+    /// The node, and how far its mail goes.
+    pub fn until(&self) -> (&str, i64) {
+        (&self.node, self.highest)
+    }
+}
+
 /// Where the bell of a node rings.
 #[derive(Debug, PartialEq)]
 pub struct Bell {
@@ -27,6 +34,8 @@ pub struct Bell {
     pub target: String,
     /// Whether Enter follows the line.
     pub enter: bool,
+    /// When the node was last registered there.
+    pub registered_at: String,
 }
 
 /// Takes the path of a ledger; returns the unread mail of every node, ordered by node. Nodes that
@@ -77,7 +86,7 @@ pub fn bell(ledger: &Path, node: &str) -> Result<(Vec<UnreadSender>, Option<Bell
 
 fn bell_of(con: &Connection, node: &str) -> rusqlite::Result<Option<Bell>> {
     con.query_row(
-        "SELECT adapter, target, auto_enter FROM tab_routes \
+        "SELECT adapter, target, auto_enter, last_seen_at FROM tab_routes \
           WHERE node_id = ?1 AND revoked_at IS NULL",
         [node],
         |r| {
@@ -85,6 +94,7 @@ fn bell_of(con: &Connection, node: &str) -> rusqlite::Result<Option<Bell>> {
                 adapter: r.get(0)?,
                 target: r.get(1)?,
                 enter: r.get(2)?,
+                registered_at: r.get(3)?,
             })
         },
     )

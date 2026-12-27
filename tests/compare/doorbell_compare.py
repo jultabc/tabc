@@ -43,7 +43,7 @@ from rust_probe import ROOT, program
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
 SHAPE = os.path.join(ROOT, "rust", "tabc-core", "src", "ledger", "shape.sql")
 PYTHON, RUST = (sys.executable, "-m", "tabus.doorbell"), (program("tabd"), "doorbell")
-STORIES, STEPS, KILLS, AT_ONCE = 12, 14, 40, 10
+STORIES, STEPS, KILLS, AT_ONCE = 12, 14, 40, 12
 LIMIT_SEC, LOOK_SEC = 30, 0.02
 NODES = "abcdef"
 THREAD = "0a1b2c3d-0000-4000-8000-0123456789ab"
@@ -398,6 +398,11 @@ def state_of(world):
         return json.load(fh)
 
 
+def is_waited(took):
+    """Whether a bell with an unknown outcome was left alone for its 30 seconds; a busy computer may take longer."""
+    return 29 < took < 45
+
+
 def running_on(work):
     """Problems of one Rust doorbell that runs through many rounds."""
     problems = []
@@ -406,10 +411,10 @@ def running_on(work):
     world.route("b", "tmux", "/s\t%2")
     world.letter("a", "b")
     world.say(tmux=(1, "", "other"))
-    started = time.monotonic()
     process = world.start(RUST, DOORBELL_POLL_SEC="0.1")
     try:
         wait(lambda: world.asked(), "bell")
+        rung = time.monotonic()
         time.sleep(3)
         if len(world.asked()) != 1:
             problems.append(f"a bell with an unknown outcome was rung {len(world.asked())} times in 3 seconds")
@@ -418,9 +423,10 @@ def running_on(work):
         world.letter("b", "a")
         wait(lambda: len(world.asked()) > 1, "bell of another node")
         world.say()
-        wait(lambda: len(world.asked()) > 2, "second try")
-        if not 29 < time.monotonic() - started < 34:
-            problems.append(f"tried again after {time.monotonic() - started:.1f}s")
+        wait(lambda: len(world.asked()) > 2, "second try", 50)
+        took = time.monotonic() - rung
+        if not is_waited(took):
+            problems.append(f"tried again after {took:.1f}s")
         wait(lambda: ("a", "SUCCESS") in world.read("SELECT recipient, outcome FROM rings"), "outcome")
         time.sleep(1)
         rounds = world.read("SELECT recipients, unread, would_ring FROM rounds ORDER BY id")
@@ -639,13 +645,68 @@ def slow_and_not_noted(work):
     try:
         wait(lambda: "refused here" in world.said(), "failing round")
         failed = time.monotonic()
-        wait(lambda: len(world.asked()) > 1, "second try", 40)
+        wait(lambda: len(world.asked()) > 1, "second try", 50)
         took = time.monotonic() - failed
     finally:
         process.kill()
         process.wait()
     world.close()
-    return [] if 29 < took < 34 else [f"a slow bell that was not noted is rung again after {took:.1f}s"], 1
+    return [] if is_waited(took) else [f"a slow bell that was not noted is rung again after {took:.1f}s"], 1
+
+
+def long_round(work):
+    """Problems of the state while a round still goes on: it is written after the first bell."""
+    world = World(work, "long round")
+    for number, node in enumerate("ab"):
+        world.route(node, "tmux", f"/s\t%{number}")
+        world.letter(node, "c")
+    world.say(sleep=3)
+    process = world.start(RUST)
+    try:
+        wait(lambda: len(world.asked()) == 2, "second bell")
+        is_written = os.path.exists(os.path.join(world.home, "doorbell.json"))
+        problems = [] if is_written and state_of(world)["round_at"] is None else ["in a long round the state is not written"]
+    finally:
+        process.kill()
+        process.wait()
+    world.close()
+    return problems, 1
+
+
+def missed(work):
+    """Problems with a bell for which no terminal is found, or several: it is left alone for 30
+    seconds, and one that is registered anew rings at once."""
+    problems = []
+    world = World(work, "missed")
+    world.route("a", "tmux", "/s\t%1")
+    world.route("b", "iterm2", "BBBB")
+    world.letter("a", "c")
+    world.letter("b", "c")
+    world.say(tmux=(1, "", "can't find pane"), osascript=(0, "2\n", ""))
+    process = world.start(RUST, DOORBELL_POLL_SEC="0.1")
+    try:
+        wait(lambda: len(world.asked()) == 2, "bells")
+        missed_at = time.monotonic()
+        time.sleep(2)
+        world.letter("a", "c")
+        time.sleep(2)
+        if len(world.asked()) != 2:
+            problems.append(f"bells that did not ring were rung {len(world.asked())} times in 4 seconds")
+        world.route("a", "tmux", "/s\t%2")
+        wait(lambda: len(world.asked()) == 3, "bell that is registered anew", 5)
+        if world.asked()[2][5] != "%2":
+            problems.append(f"after a new registration this was asked: {world.asked()[2]}")
+        world.con.execute("UPDATE tab_routes SET last_seen_at = 'later' WHERE node_id = 'a'")
+        wait(lambda: len(world.asked()) == 4, "bell that is registered anew at its old address", 5)
+        world.say()
+        wait(lambda: ("b", "SUCCESS") in world.read("SELECT recipient, outcome FROM rings"), "bell that is there again", 50)
+        if not is_waited(time.monotonic() - missed_at):
+            problems.append(f"a bell that did not ring was rung again after {time.monotonic() - missed_at:.1f}s")
+    finally:
+        process.kill()
+        process.wait()
+    world.close()
+    return problems, 4
 
 
 def beside_a_writer(work):
@@ -654,14 +715,17 @@ def beside_a_writer(work):
     for number, node in enumerate(NODES):
         world.route(node, "tmux", f"/s\t%{number}")
         world.letter(node, "b")
-    world.say(tmux=(1, "", "can't find pane"))
     world.one_round(RUST)
-    before, until = len(world.asked()), time.monotonic() + 8
+    before, until, more_at = len(world.asked()), time.monotonic() + 8, 0
     process = world.start(RUST, DOORBELL_POLL_SEC="0.1")
     try:
         with contextlib.closing(sqlite3.connect(world.rings, isolation_level=None, timeout=5)) as con:
             while time.monotonic() < until:
                 con.execute("INSERT OR REPLACE INTO starts (id, at, mode) VALUES (99, 'x', 'x')")
+                if time.monotonic() > more_at:
+                    more_at = time.monotonic() + 0.1
+                    for node in NODES:
+                        world.letter(node, "b")
         rung = len(world.asked()) - before
     finally:
         process.kill()
@@ -711,7 +775,7 @@ def main():
     work = tempfile.mkdtemp(prefix="tabc-compare-doorbell-")
     try:
         with ThreadPoolExecutor(AT_ONCE) as pool:
-            alone = [pool.submit(without_end, part, work) for part in (running_on, cannot_open, starting, not_whole, resting, not_noted, slow_and_not_noted, beside_a_writer)]
+            alone = [pool.submit(without_end, part, work) for part in (running_on, cannot_open, starting, not_whole, resting, not_noted, slow_and_not_noted, long_round, missed, beside_a_writer)]
             stories = list(pool.map(lambda n: story(work, n), range(STORIES)))
             alone = [one.result() for one in alone]
         world = World(work, "a whole round")

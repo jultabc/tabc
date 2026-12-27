@@ -4,6 +4,7 @@
 mod admin;
 mod blockers;
 mod clauses;
+mod codex_mail;
 mod create;
 mod envelope;
 mod inbox;
@@ -28,6 +29,7 @@ mod waiting;
 mod write;
 
 pub use admin::Purged;
+pub use codex_mail::{codex_nodes, states_of, CodexNode};
 pub use create::{create, find_again};
 pub use inbox::UnreadSender;
 pub use node_route::Route;
