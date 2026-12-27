@@ -576,18 +576,15 @@ mod tests {
     fn a_server_that_is_not_there_or_goes_away_is_unavailable() {
         let nowhere = Server::open(Path::new("/nowhere/codex.sock"), LIMITS);
         assert_eq!(nowhere.err(), Some(Unavailable::ConnectFailed.into()));
-        for (n, head, why) in [
-            (
-                0,
-                "HTTP/1.1 403 Forbidden\r\n\r\n",
-                Unavailable::ConnectFailed,
-            ),
-            (1, "HTTP/1.1 101 Switch", Unavailable::Timeout),
+        let short = Limits {
+            connect: Duration::from_millis(300),
+            ..LIMITS
+        };
+        let refused = "HTTP/1.1 403 Forbidden\r\n\r\n";
+        for (n, head, limits, why) in [
+            (0, refused, LIMITS, Unavailable::ConnectFailed),
+            (1, "HTTP/1.1 101 Switch", short, Unavailable::Timeout),
         ] {
-            let limits = Limits {
-                connect: Duration::from_millis(300),
-                ..LIMITS
-            };
             let (server, _told) = session(&format!("head{n}"), head, limits, |_| vec![]);
             assert_eq!(server.err(), Some(why.into()), "{head}");
         }
@@ -615,17 +612,7 @@ mod tests {
     #[test]
     fn a_call_and_a_session_end_in_time_whatever_else_comes() {
         let short = Duration::from_millis(400);
-        let limits = [
-            Limits {
-                call: short,
-                ..LIMITS
-            },
-            Limits {
-                session: short,
-                ..LIMITS
-            },
-        ];
-        for (n, limits) in limits.into_iter().enumerate() {
+        for n in 0..2 {
             let path = env::temp_dir().join(format!("tabd-slow{n}-{}.sock", process::id()));
             let _ = fs::remove_file(&path);
             let listener = UnixListener::bind(&path).unwrap();
@@ -639,11 +626,17 @@ mod tests {
                     thread::sleep(Duration::from_millis(50));
                 }
             });
-            let mut server = Server::open(&path, limits).unwrap();
+            let opened = Instant::now();
+            let mut server = Server::open(&path, LIMITS).unwrap();
             fs::remove_file(&path).unwrap();
             let begun = Instant::now();
+            assert!((opened..=begun).contains(&(server.until - LIMITS.session)));
+            match n {
+                0 => server.limits.call = short,
+                _ => server.until = begun + short,
+            }
             assert_eq!(server.queue("T"), unavailable(Unavailable::Timeout));
-            assert!(begun.elapsed() < short * 3, "{n}");
+            assert!(begun.elapsed() < LIMITS.call, "{n}");
         }
     }
 
