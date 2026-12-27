@@ -257,6 +257,9 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(options::Asked::Admin(line)) => return administer(&line),
+        Ok(options::Asked::ByHand(order, said)) => {
+            return doorbell::codex::by_hand::carry_out(order, &said)
+        }
         Ok(options::Asked::Doorbell) => return doorbell::run(),
         Ok(options::Asked::DoorbellState) => return doorbell::show_state(),
         Err(problem) => {

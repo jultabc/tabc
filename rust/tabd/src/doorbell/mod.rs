@@ -5,7 +5,7 @@
 //! 75 another doorbell works for this state directory. It also ends with 1 when it can no longer
 //! wait for a signal.
 
-mod codex;
+pub mod codex;
 mod state;
 mod terminal;
 

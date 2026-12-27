@@ -15,6 +15,7 @@ use super::server::{Item, Server};
 use super::wanted::{Mail, Stop, Wanted, DELETION};
 use super::CallError;
 use crate::doorbell::{Trouble, RECEIPTS, RINGS};
+pub use change::no_intent;
 use change::*;
 use serde_json::Value;
 use std::collections::HashMap;

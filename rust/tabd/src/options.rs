@@ -1,6 +1,7 @@
 //! The command line of tabd.
 
 use crate::admin;
+use crate::doorbell::codex::by_hand::{Order, Said, ORDERS};
 use serde_json::{json, Map, Value};
 use std::slice::Iter;
 use tabc_core::consts::{DEFAULT_BUS_HOST, PROTOCOL_VERSION};
@@ -12,7 +13,20 @@ pub const USAGE: &str = "usage: tabd [-h] [-v] [--port PORT] [--bind BIND]
        tabd admin enable --node NODE [--by BY]
        tabd admin purge --node NODE [--by BY] --yes
        tabd admin rotate-key --node NODE --pubkey PUBKEY --by BY
-       tabd admin add-member --tac TAC --node NODE [--by BY]";
+       tabd admin add-member --tac TAC --node NODE [--by BY]
+       tabd admin codex-status [--events N]
+       tabd admin codex-diag [--thread THREAD] [--since MOMENT] [--limit N]
+       tabd admin codex-resolve --thread THREAD [--confirm-idle]
+       tabd admin codex-retry --thread THREAD
+       tabd admin codex-release --thread THREAD
+       tabd admin codex-take --thread THREAD [--yes]
+
+codex-status and codex-diag change nothing. codex-diag shows the last 50 records, and all of
+them with --limit 0; a moment is in UTC, such as 2026-12-03T01:00.
+codex-resolve --confirm-idle gives up a text of which nobody knows whether Codex has it: the
+same mail may be told twice.
+codex-release has the thread belong to no home. codex-take takes it from a home that is gone:
+what that home put into the queue cannot be seen from here.";
 
 /// The word before an admin action, and the option that confirms one that is hard to undo.
 const ADMIN: &str = "admin";
@@ -35,6 +49,8 @@ pub enum Asked {
     Print(String),
     /// Ask the running server this.
     Admin(Value),
+    /// Look at the threads of Codex, or change one, without the server.
+    ByHand(&'static Order, Said),
     /// Ring the bells of nodes with unread mail.
     Doorbell,
     /// Show whether another process does that.
@@ -89,6 +105,9 @@ fn parse_admin(args: &[String]) -> Result<Asked, String> {
         return Ok(Asked::Print(USAGE.to_string()));
     }
     let (name, rest) = args.split_first().ok_or("an admin action is required")?;
+    if let Some(order) = ORDERS.iter().find(|order| order.name == name) {
+        return parse_by_hand(order, rest);
+    }
     let action = admin::action(name).ok_or(format!("unknown admin action: {name}"))?;
     let mut line = Map::from_iter([(admin::ACTION.to_string(), json!(name))]);
     let (mut rest, mut confirmed) = (rest.iter(), !action.asks_first);
@@ -110,6 +129,36 @@ fn parse_admin(args: &[String]) -> Result<Asked, String> {
     match confirmed {
         true => Ok(Asked::Admin(line.into())),
         false => Err(format!("{name} is hard to undo; pass {YES} to confirm")),
+    }
+}
+
+/// Takes an order and the arguments after its name.
+fn parse_by_hand(order: &'static Order, args: &[String]) -> Result<Asked, String> {
+    let mut said = Said::default();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if order.confirms.is_some() && arg.strip_prefix("--") == order.confirms {
+            said.is_confirmed = true;
+            continue;
+        }
+        let (name, joined) = split(arg);
+        let field = order
+            .fields
+            .iter()
+            .find(|field| name.strip_prefix("--") == Some(field.name))
+            .ok_or(unrecognized(arg))?;
+        let value = (field.read)(&value(name, joined, &mut rest)?)
+            .map_err(|why| format!("argument {name}: {why}"))?;
+        said.values.insert(field.name, value);
+    }
+    let is_missing = |name| !said.values.contains_key(name);
+    let mut needed = order.fields.iter().filter(|field| field.is_needed);
+    match needed.find(|field| is_missing(field.name)) {
+        Some(field) => Err(format!(
+            "the following arguments are required: --{}",
+            field.name
+        )),
+        None => Ok(Asked::ByHand(order, said)),
     }
 }
 
@@ -136,6 +185,7 @@ fn unrecognized(arg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doorbell::codex::by_hand::LIMIT_USUAL;
 
     fn parsed(args: &[&str]) -> Result<Asked, String> {
         parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
@@ -165,6 +215,31 @@ mod tests {
             &["admin", "rotate-key", "--node", "a", "--pubkey", "k"],
         ] {
             assert!(parsed(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn an_order_by_hand_has_its_line_and_its_options() {
+        for order in ORDERS {
+            let line = USAGE
+                .lines()
+                .find(|l| l.contains(&format!(" {} ", order.name)));
+            let mut options = order.fields.iter().map(|f| f.name).chain(order.confirms);
+            assert!(options.all(|o| line.unwrap().contains(&format!("--{o}"))));
+        }
+        assert!(USAGE.contains(&format!("the last {LIMIT_USUAL} records")));
+        let Ok(Asked::ByHand(order, said)) =
+            parsed(&["admin", "codex-take", "--thread=t", "--yes"])
+        else {
+            panic!("not an order");
+        };
+        assert_eq!((order.name, said.is_confirmed), ("codex-take", true));
+        assert_eq!(said.values["thread"], "t");
+        for wrong in [
+            &["codex-take"][..],
+            &["codex-retry", "--thread", "t", "--yes"],
+        ] {
+            assert!(parsed(&[&["admin"], wrong].concat()).is_err(), "{wrong:?}");
         }
     }
 

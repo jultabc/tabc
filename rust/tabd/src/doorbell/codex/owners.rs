@@ -5,6 +5,7 @@ use std::fs::{self, DirBuilder};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
+use std::process;
 use tabc_core::new_file;
 use tabc_core::text::strip;
 
@@ -46,6 +47,25 @@ impl Owners {
         }
         self.is_own(thread)
     }
+
+    /// Has a thread belong to this state directory in the place of that owner; returns whether it
+    /// does. When another has it by now, nothing is changed.
+    pub fn take_from(&self, thread: &str, owner: &str) -> io::Result<bool> {
+        let made = self.dir.join(format!("{thread}.new-{}", process::id()));
+        let _ = fs::remove_file(&made);
+        new_file::make(&made, self.own.as_bytes())?;
+        if self.of(thread)?.as_deref() != Some(owner) {
+            fs::remove_file(&made)?;
+            return self.is_own(thread);
+        }
+        fs::rename(&made, self.dir.join(thread))?;
+        self.is_own(thread)
+    }
+
+    /// Has a thread belong to nobody.
+    pub fn give_up(&self, thread: &str) -> io::Result<()> {
+        fs::remove_file(self.dir.join(thread))
+    }
 }
 
 #[cfg(test)]
@@ -65,6 +85,11 @@ mod tests {
         assert!(two.claim("u").unwrap());
         fs::write(dir.join("in/v"), "").unwrap();
         assert!(!two.claim("v").unwrap());
+        assert!(!two.take_from("t", "/three").unwrap() && one.is_own("t").unwrap());
+        assert!(two.take_from("t", "/one").unwrap() && two.is_own("t").unwrap());
+        assert_eq!(fs::read_dir(dir.join("in")).unwrap().count(), 3);
+        two.give_up("t").unwrap();
+        assert_eq!(two.of("t").unwrap(), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

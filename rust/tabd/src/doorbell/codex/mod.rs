@@ -1,5 +1,6 @@
 //! What waits to be told in the threads of Codex: its app-server keeps a queue for each of them.
 
+pub mod by_hand;
 mod diary;
 mod frames;
 mod owners;

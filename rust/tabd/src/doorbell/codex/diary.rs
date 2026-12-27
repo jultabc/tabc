@@ -2,7 +2,7 @@
 //! on a line. It holds no text of a letter, and of the errors of the server only the codes.
 
 use super::tell;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
@@ -80,7 +80,7 @@ impl Diary {
 
     /// Writes a line. That it cannot be written is counted, and stops nothing.
     pub fn write(&mut self, record: Record) {
-        let written = self.append(&record.line());
+        let written = self.append(record);
         let was_failing = std::mem::replace(&mut self.is_failing, written.is_err());
         match written {
             Ok(()) if was_failing => tell(format_args!(
@@ -98,7 +98,37 @@ impl Diary {
         }
     }
 
-    fn append(&self, line: &str) -> io::Result<()> {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The file that was full `n` times ago.
+    fn full(&self, n: u32) -> PathBuf {
+        PathBuf::from(format!("{}.{n}", self.path.display()))
+    }
+
+    /// All records, oldest first, and the number of lines that are none.
+    pub fn read(&self) -> io::Result<(Vec<Map<String, Value>>, usize)> {
+        let (mut records, mut unreadable) = (Vec::new(), 0);
+        let full = (1..=KEPT).rev().map(|n| self.full(n));
+        for path in full.chain([self.path.clone()]) {
+            let bytes = match fs::read(path) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                read => read?,
+            };
+            for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+                match serde_json::from_slice(line) {
+                    Ok(record) => records.push(record),
+                    Err(_) => unreadable += 1,
+                }
+            }
+        }
+        Ok((records, unreadable))
+    }
+
+    /// Writes a line, or returns why it cannot be written.
+    pub fn append(&self, record: Record) -> io::Result<()> {
+        let line = record.line();
         self.path.parent().map_or(Ok(()), fs::create_dir_all)?;
         let bytes = match fs::metadata(&self.path) {
             Err(e) if e.kind() == ErrorKind::NotFound => 0,
@@ -115,14 +145,13 @@ impl Diary {
     }
 
     fn turn_over(&self) -> io::Result<()> {
-        let full = |n: u32| PathBuf::from(format!("{}.{n}", self.path.display()));
         for n in (1..KEPT).rev() {
-            match fs::rename(full(n), full(n + 1)) {
+            match fs::rename(self.full(n), self.full(n + 1)) {
                 Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
                 _ => {}
             }
         }
-        fs::rename(&self.path, full(1))
+        fs::rename(&self.path, self.full(1))
     }
 
     /// Notes a round of a thread in which nothing was to be told: the first of a run is written,

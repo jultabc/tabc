@@ -74,6 +74,14 @@ impl FromSql for Phase {
     }
 }
 
+/// Something that was noted of a thread.
+pub struct Event {
+    pub kind: String,
+    pub detail: String,
+    /// In seconds since 1970.
+    pub at: f64,
+}
+
 /// The row of a thread. Times are in seconds since 1970.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Thread {
@@ -248,6 +256,15 @@ impl Receipts {
             .optional()?)
     }
 
+    /// The rows of all threads, in order of their ids.
+    pub fn threads(&self) -> Result<Vec<Thread>, Fault> {
+        Ok(self
+            .0
+            .prepare_cached("SELECT * FROM codex_threads ORDER BY thread_id")?
+            .query_map([], Thread::of)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The threads that are in another phase than this one.
     pub fn threads_not_in(&self, phase: Phase) -> Result<Vec<String>, Fault> {
         Ok(self
@@ -399,6 +416,15 @@ impl Receipts {
         Ok(())
     }
 
+    /// Forgets all versions of a text.
+    pub fn drop_item(&self, thread: &str, item: i64) -> Result<(), Fault> {
+        self.0.execute(
+            "DELETE FROM codex_item_versions WHERE thread_id = ?1 AND item_seq = ?2",
+            params![thread, item],
+        )?;
+        Ok(())
+    }
+
     /// Removes the versions of every text of a thread but this one.
     pub fn drop_versions_but(&self, thread: &str, item: Option<i64>) -> Result<(), Fault> {
         self.0.execute(
@@ -414,6 +440,25 @@ impl Receipts {
             params![thread, kind, detail, now()],
         )?;
         Ok(())
+    }
+
+    /// The latest events of a thread, the newest first.
+    pub fn events(&self, thread: &str, most: usize) -> Result<Vec<Event>, Fault> {
+        let most = i64::try_from(most).unwrap_or(i64::MAX);
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT kind, detail, at FROM codex_thread_events WHERE thread_id = ?1 \
+          ORDER BY id DESC LIMIT ?2",
+            )?
+            .query_map(params![thread, most], |row| {
+                Ok(Event {
+                    kind: row.get("kind")?,
+                    detail: row.get::<_, Option<String>>("detail")?.unwrap_or_default(),
+                    at: row.get("at")?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn has_event(&self, thread: &str, kind: &str, detail: &str) -> Result<bool, Fault> {
@@ -437,6 +482,18 @@ impl Receipts {
                 Ok((row.get(0)?, row.get(1)?))
             })?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How often the diary could not be written, and when that last was, as `save_health` notes it.
+    pub fn health(&self) -> Result<(i64, Option<f64>), Fault> {
+        if !self.0.table_exists(None, "codex_diag_health")? {
+            return Ok((0, None));
+        }
+        let read = "SELECT failures, last_failure_at FROM codex_diag_health WHERE id = 1";
+        let row = self
+            .0
+            .query_row(read, [], |row| Ok((row.get(0)?, row.get(1)?)));
+        Ok(row.optional()?.unwrap_or((0, None)))
     }
 
     /// Notes how often the diary could not be written, and when that last was.

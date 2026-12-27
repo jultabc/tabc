@@ -61,6 +61,7 @@ COMPARISONS = {
     "wait_compare.py": 300,
     "doorbell_compare.py": 600,
     "codex_compare.py": 600,
+    "codex_admin_compare.py": 600,
 }
 PARTS = (
     "all.py",
