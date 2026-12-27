@@ -339,7 +339,11 @@ impl Place {
     fn diary(&self, said: &Said) -> Result<(), No> {
         let only = said.values.get(THREAD).map(|_| thread(said)).transpose()?;
         let failed = |e| No::Failed(format!("{}: {e}", self.diary.path().display()));
-        let (mut records, unreadable) = self.diary.read().map_err(failed)?;
+        let Some(found) = self.diary.read().map_err(failed)? else {
+            say::result(format_args!("no {}", self.diary.path().display()));
+            return Ok(());
+        };
+        let mut records = found.all;
         let text = |record: &Map<String, Value>, name: &str| {
             let text = record.get(name).and_then(Value::as_str);
             text.map(str::to_string)
@@ -366,8 +370,8 @@ impl Place {
             }));
             say::result(parts.join("  "));
         }
-        if unreadable > 0 {
-            say::problem(format_args!("{unreadable} lines could not be read"));
+        if found.unreadable > 0 {
+            say::problem(format_args!("{} lines could not be read", found.unreadable));
         }
         Ok(())
     }
@@ -406,7 +410,9 @@ impl Place {
                  that runs looks for it again each minute, also in the turns. To give it up now \
                  repeat with --{CONFIRM_IDLE}; the same mail may then be told twice."
             ),
-            (false, after) => format!("{id} -> {}", after.word()),
+            (false, after) => {
+                format!("{id} -> {}. The same mail may be told twice.", after.word())
+            }
         });
         Ok(())
     }

@@ -48,6 +48,15 @@ impl Record {
     }
 }
 
+/// What is read back of it.
+#[derive(Default)]
+pub struct Records {
+    /// Oldest first.
+    pub all: Vec<Map<String, Value>>,
+    /// The number of lines that are no record.
+    pub unreadable: usize,
+}
+
 /// Rounds of one thread, one after the other, in which nothing was to be told.
 struct Quiet {
     why: String,
@@ -107,23 +116,24 @@ impl Diary {
         PathBuf::from(format!("{}.{n}", self.path.display()))
     }
 
-    /// All records, oldest first, and the number of lines that are none.
-    pub fn read(&self) -> io::Result<(Vec<Map<String, Value>>, usize)> {
-        let (mut records, mut unreadable) = (Vec::new(), 0);
+    /// What the files have; `None` when there is none.
+    pub fn read(&self) -> io::Result<Option<Records>> {
+        let (mut found, mut is_there) = (Records::default(), false);
         let full = (1..=KEPT).rev().map(|n| self.full(n));
         for path in full.chain([self.path.clone()]) {
             let bytes = match fs::read(path) {
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 read => read?,
             };
+            is_there = true;
             for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
                 match serde_json::from_slice(line) {
-                    Ok(record) => records.push(record),
-                    Err(_) => unreadable += 1,
+                    Ok(record) => found.all.push(record),
+                    Err(_) => found.unreadable += 1,
                 }
             }
         }
-        Ok((records, unreadable))
+        Ok(is_there.then_some(found))
     }
 
     /// Writes a line, or returns why it cannot be written.

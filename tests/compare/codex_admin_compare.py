@@ -59,7 +59,8 @@ GIVEN = {
     "take, confirmed": ("codex-take", False, ("--yes",)),
 }
 # The words that both begin with; what follows them is not the same.
-ALIKE = ("cannot be seen from here.", " released")
+ALIKE = ("cannot be seen from here.", " released", " -> IDLE", " -> GONE")
+TWICE = "told twice"
 WAITS, NOT_THERE = "the text waits in the queue, and nothing was changed", "the text is not in the queue, and nothing was changed"
 
 
@@ -159,11 +160,14 @@ def every_thread(work, name):
             answers = {p: ordered(world, p, *of_thread(p, command, thread, *more)) for p, world in worlds.items()}
             (code, *said), (rust_code, *rust_said) = answers[BY_PYTHON], answers[BY_RUST]
             checks.append((f"{title}: exit {code} and {rust_code}: {rust_said}", code == rust_code))
+            if is_unknown and more and not waits:
+                checks.append((f"{title}: no word of the mail: {rust_said}", TWICE in rust_said[0]))
             if not is_unknown or (more and not waits):
                 said, rust_said = (words_of(worlds[p], *one) for p, one in ((BY_PYTHON, said), (BY_RUST, rust_said)))
                 checks.append((f"{title}: {said!r} and {rust_said!r}", said == rust_said))
             else:
-                checks.append((f"{title}: {rust_said}", (WAITS if waits else NOT_THERE) in rust_said[0]))
+                words = (WAITS, "tabm codex-resolve") if waits else (NOT_THERE, TWICE)
+                checks.append((f"{title}: {rust_said}", all(one in rust_said[0] for one in words)))
             if code or is_unknown and not (more and not waits):
                 checks.append((f"{title}: something was changed", kept_of(worlds[BY_RUST], thread) == before))
             resolved += is_unknown
@@ -286,10 +290,12 @@ def nothing_there(work):
         for name in THREADS:
             with open(os.path.join(world.owners, name), "w", encoding="utf-8") as fh:
                 fh.write(world.home)
-        for command, right in (("codex-status", 0), ("codex-diag", 0), ("codex-resolve", 1), ("codex-retry", 1), ("codex-release", 1)):
-            words = (command,) if right == 0 else (command, "--thread", THREADS[0])
-            code, out, err = ordered(world, BY_RUST, *words)
-            checks.append((f"{command}: exit {code}, {out}{err}", code == right and (right == 0 or "there is no " in err)))
+        for command, missing in (("codex-status", world.receipts), ("codex-diag", world.diary)):
+            answer = ordered(world, BY_RUST, command)
+            checks.append((f"{command}: {answer}", answer == (0, f"no {missing}\n", "")))
+        for command in ("codex-resolve", "codex-retry", "codex-release"):
+            answer = ordered(world, BY_RUST, command, "--thread", THREADS[0])
+            checks.append((f"{command}: {answer}", answer == (1, "", f"failed: there is no {world.receipts}\n")))
         checks += [("a ledger was made", not os.path.exists(world.receipts)), ("a diary was made", not os.path.exists(world.diary)), ("an owner is gone", len(os.listdir(world.owners)) == 2)]
     finally:
         world.close()
