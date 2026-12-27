@@ -43,7 +43,7 @@ from rust_probe import ROOT, program
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
 SHAPE = os.path.join(ROOT, "rust", "tabc-core", "src", "ledger", "shape.sql")
 PYTHON, RUST = (sys.executable, "-m", "tabus.doorbell"), (program("tabd"), "doorbell")
-STORIES, STEPS, KILLS, AT_ONCE = 12, 14, 40, 8
+STORIES, STEPS, KILLS, AT_ONCE = 12, 14, 40, 10
 LIMIT_SEC, LOOK_SEC = 30, 0.02
 NODES = "abcdef"
 THREAD = "0a1b2c3d-0000-4000-8000-0123456789ab"
@@ -625,6 +625,53 @@ def not_noted(work):
     return problems, 9
 
 
+def slow_and_not_noted(work):
+    """Problems with a slow terminal when what came of its bell cannot be noted: it is asked again
+    30 seconds after that failed."""
+    world = World(work, "slow")
+    world.route("a", "tmux", "/s\t%1")
+    world.one_round(RUST)
+    with contextlib.closing(sqlite3.connect(world.rings, isolation_level=None)) as con:
+        con.execute("CREATE TRIGGER refuse BEFORE UPDATE ON rings BEGIN SELECT RAISE(ABORT, 'refused here'); END")
+    world.letter("a", "b")
+    world.say(sleep=5)
+    process = world.start(RUST, DOORBELL_POLL_SEC="0.1")
+    try:
+        wait(lambda: "refused here" in world.said(), "failing round")
+        failed = time.monotonic()
+        wait(lambda: len(world.asked()) > 1, "second try", 40)
+        took = time.monotonic() - failed
+    finally:
+        process.kill()
+        process.wait()
+    world.close()
+    return [] if 29 < took < 34 else [f"a slow bell that was not noted is rung again after {took:.1f}s"], 1
+
+
+def beside_a_writer(work):
+    """Problems when another program writes to the ledger of rings all the time."""
+    world = World(work, "writer")
+    for number, node in enumerate(NODES):
+        world.route(node, "tmux", f"/s\t%{number}")
+        world.letter(node, "b")
+    world.say(tmux=(1, "", "can't find pane"))
+    world.one_round(RUST)
+    before, until = len(world.asked()), time.monotonic() + 8
+    process = world.start(RUST, DOORBELL_POLL_SEC="0.1")
+    try:
+        with contextlib.closing(sqlite3.connect(world.rings, isolation_level=None, timeout=5)) as con:
+            while time.monotonic() < until:
+                con.execute("INSERT OR REPLACE INTO starts (id, at, mode) VALUES (99, 'x', 'x')")
+        rung = len(world.asked()) - before
+    finally:
+        process.kill()
+        process.wait()
+    world.close()
+    if rung < 50:
+        return [f"beside a writer only {rung} bells were rung"], 1
+    return [f"beside a writer: {world.said()[-300:]}"] if "round failed" in world.said() else [], 1
+
+
 def killed(work, number, took):
     """Problems of a doorbell that was killed at a moment of its rounds, and then of the next."""
     world = World(work, f"killed {number}")
@@ -664,7 +711,7 @@ def main():
     work = tempfile.mkdtemp(prefix="tabc-compare-doorbell-")
     try:
         with ThreadPoolExecutor(AT_ONCE) as pool:
-            alone = [pool.submit(without_end, part, work) for part in (running_on, cannot_open, starting, not_whole, resting, not_noted)]
+            alone = [pool.submit(without_end, part, work) for part in (running_on, cannot_open, starting, not_whole, resting, not_noted, slow_and_not_noted, beside_a_writer)]
             stories = list(pool.map(lambda n: story(work, n), range(STORIES)))
             alone = [one.result() for one in alone]
         world = World(work, "a whole round")

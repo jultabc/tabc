@@ -5,7 +5,7 @@ use crate::clock;
 use crate::error::Fault;
 use crate::ledger::Waiting;
 use rusqlite::config::DbConfig;
-use rusqlite::{params, params_from_iter, Connection, Transaction};
+use rusqlite::{params, params_from_iter, Connection, Transaction, TransactionBehavior};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -241,15 +241,26 @@ impl RingLedger {
     pub fn will_ring(&mut self, mail: &Waiting) -> Result<Begun, Fault> {
         let con = self.open()?;
         self.note(&con, mail, Outcome::Unknown)?;
-        self.wait_for(mail);
         Ok(Begun(con.last_insert_rowid()))
     }
 
     /// Notes what came of ringing the bell for this mail, in the place of what `will_ring` noted
-    /// or anew when that is gone; false when it is known from before.
+    /// or anew when that is gone; false when it is known from before. The bell is waited for from
+    /// now on when the outcome is unknown or cannot be noted.
     pub fn rang(&mut self, mail: &Waiting, begun: Begun, outcome: Outcome) -> Result<bool, Fault> {
+        let noted = self.replace(mail, begun, outcome);
+        if noted.is_err() || outcome == Outcome::Unknown {
+            self.wait_for(mail);
+        } else {
+            self.unknown_since.remove(&mail.node);
+        }
+        noted
+    }
+
+    fn replace(&mut self, mail: &Waiting, begun: Begun, outcome: Outcome) -> Result<bool, Fault> {
         let mut con = self.open()?;
-        let tx = con.transaction()?;
+        // Waits here for another program that writes.
+        let tx = con.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let is_known = self.is_known(&tx, mail, outcome, Some(begun.0))?;
         if is_known {
             tx.execute("DELETE FROM rings WHERE id = ?1", [begun.0])?;
@@ -263,10 +274,6 @@ impl RingLedger {
             }
         }
         tx.commit()?;
-        match outcome {
-            Outcome::Unknown => self.wait_for(mail),
-            _ => _ = self.unknown_since.remove(&mail.node),
-        }
         Ok(!is_known)
     }
 
@@ -283,7 +290,8 @@ impl RingLedger {
         Ok(!is_known)
     }
 
-    /// From now on the bell of this node is not rung for `UNKNOWN_WAIT`.
+    /// From now on this doorbell does not ring the bell of this node for `UNKNOWN_WAIT`. One that
+    /// is started anew does.
     fn wait_for(&mut self, mail: &Waiting) {
         self.unknown_since.insert(mail.node.clone(), Instant::now());
     }
