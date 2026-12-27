@@ -116,7 +116,7 @@ pub fn wait(given: &Given, out: &mut Printed) -> Result<(), Ending> {
             out.write()?;
         } else if let Some(start) = start {
             let path = marker_path(&bus).ok();
-            match path.and_then(|path| watch(&path, &start, &mut base, &PACE)) {
+            match path.and_then(|path| watch(|| read_marker(&path), &start, &mut base, &PACE)) {
                 Some(Read::Rose(ring)) => {
                     out.line(ring);
                     return Ok(());
@@ -152,17 +152,22 @@ fn read_marker(path: &Path) -> Option<(Marker, String)> {
     Some((marker, ring.to_string()))
 }
 
-/// Reads the marker until there is more unopened mail or tabd is to be asked. `start` is the count
-/// tabd says it wrote; `None` when the file does not hold that one or a later one.
-fn watch(path: &Path, start: &Marker, base: &mut Base, pace: &Pace) -> Option<Read> {
-    let (now, _) = read_marker(path)?;
+/// Looks at the marker until there is more unopened mail or tabd is to be asked. `start` is the
+/// count tabd says it wrote; `None` when the marker does not hold that one or a later one.
+fn watch(
+    mut look: impl FnMut() -> Option<(Marker, String)>,
+    start: &Marker,
+    base: &mut Base,
+    pace: &Pace,
+) -> Option<Read> {
+    let (now, _) = look()?;
     if now.boot != start.boot || now.seq < start.seq {
         return None;
     }
     let (mut last, mut moved, mut still) = (start.seq, Instant::now(), 0);
     for _ in 0..pace.readings {
         thread::sleep(pace.every);
-        match read_marker(path) {
+        match look() {
             Some((now, _)) if now.boot != start.boot => break,
             Some((now, ring)) if now.seq > last => {
                 if base.rises_to(now.unread) {
@@ -209,10 +214,9 @@ fn answer_until(
 mod tests {
     use super::*;
     use std::env;
-    use std::path::PathBuf;
 
-    const FAST: Pace = Pace {
-        every: Duration::from_millis(20),
+    const AT_ONCE: Pace = Pace {
+        every: Duration::ZERO,
         still: 5,
         readings: 15,
     };
@@ -222,75 +226,108 @@ mod tests {
         Marker { boot, seq, unread }
     }
 
-    /// Reads a file that holds each of these lines for a while, the last one to the end; returns
-    /// what came of it, the base after it, and how long the last line stood.
-    fn read(name: &str, base: u64, lines: Vec<String>) -> (Option<Read>, Option<u64>, Duration) {
-        let path: PathBuf =
-            env::temp_dir().join(format!("tabc-wait-{}-{name}", std::process::id()));
-        let new = path.with_extension("tmp");
-        let put = move |line: &str, path: &Path| {
-            fs::write(&new, line).unwrap();
-            fs::rename(&new, path).unwrap();
+    /// Finds these at the first readings, and the last one at all that follow. Returns what came of
+    /// it, the base after it, which was 1, and how often it was read.
+    fn read(found: Vec<Option<(Marker, &str)>>) -> (Option<Read>, Option<u64>, usize) {
+        let (mut base, mut times) = (Base(Some(1)), 0);
+        let look = || {
+            times += 1;
+            let now = found.get(times - 1).or(found.last())?.as_ref();
+            now.map(|(marker, ring)| {
+                let Marker { boot, seq, unread } = marker;
+                (count_of(boot, *seq, *unread), ring.to_string())
+            })
         };
-        put(&lines[0], &path);
-        let target = path.clone();
-        let writer = thread::spawn(move || {
-            for line in &lines[1..] {
-                thread::sleep(FAST.every * 2);
-                put(line, &target);
-            }
-            Instant::now()
-        });
-        let mut base = Base(Some(base));
-        let read = watch(&path, &count_of("b", 5, 1), &mut base, &FAST);
-        let ended = Instant::now();
-        let stood = ended.saturating_duration_since(writer.join().unwrap());
-        fs::remove_file(&path).unwrap();
-        (read, base.0, stood)
+        let read = watch(look, &count_of("b", 5, 1), &mut base, &AT_ONCE);
+        (read, base.0, times)
+    }
+
+    /// A line of the start of tabd that is asked first.
+    fn line(seq: u64, unread: u64, ring: &str) -> Option<(Marker, &str)> {
+        Some((count_of("b", seq, unread), ring))
     }
 
     #[test]
     fn a_rise_is_told_and_a_fall_is_followed() {
-        let line = |seq, unread, ring: &str| count_of("b", seq, unread).line(ring);
         let rose = |ring: &str| Some(Read::Rose(ring.to_string()));
-        let (found, _, _) = read("rise", 1, vec![line(5, 1, "x"), line(6, 2, "y z")]);
-        assert_eq!(found, rose("y z"));
-        let lines = vec![line(5, 1, "x"), line(6, 0, "x"), line(7, 1, "again")];
-        assert_eq!(read("fall", 1, lines).0, rose("again"));
-        let (found, _, _) = read("hidden", 1, vec![line(5, 1, "x"), line(6, 2, "a\u{202e}")]);
-        assert_eq!(found, rose("[dm/tac] 2 unread"));
-        let (found, base, _) = read("old", 1, vec![line(6, 1, "x"), line(6, 9, "x")]);
+        let (found, base, times) = read(vec![line(5, 1, "x"), line(6, 2, "y z")]);
+        assert_eq!((found, base, times), (rose("y z"), Some(2), 2));
+        let fell = vec![line(5, 1, "x"), line(6, 0, "x"), line(7, 1, "again")];
+        assert_eq!(read(fell).0, rose("again"));
+        let hidden = vec![line(5, 1, "x"), line(6, 2, "a\u{202e}")];
+        assert_eq!(read(hidden).0, rose("[dm/tac] 2 unread"));
+        let (found, base, _) = read(vec![line(6, 1, "x"), line(5, 9, "x")]);
         assert!(matches!(found, Some(Read::Ask { .. })));
         assert_eq!(base, Some(1));
     }
 
     #[test]
     fn tabd_is_asked_when_the_file_stands_still_or_is_of_another_start() {
-        let line = |boot: &str, seq| count_of(boot, seq, 1).line("x");
-        let still = FAST.every * (FAST.still - 1);
-        for last in [line("b", 6), "no line".to_string()] {
-            let (found, _, stood) = read("still", 1, vec![line("b", 5), last]);
-            assert!(matches!(found, Some(Read::Ask { .. })) && stood >= still / 2);
+        // The first reading does not count as one that stands still.
+        let still = 1 + AT_ONCE.still as usize;
+        let another = Some((count_of("c", 1, 1), "x"));
+        let new_lines = (5..5 + 40).map(|seq| line(seq, 1, "x")).collect();
+        for (n, (found, times)) in [
+            (vec![line(5, 1, "x")], still),
+            (vec![line(5, 1, "x"), None], still),
+            (
+                vec![line(5, 1, "x"), line(5, 1, "x"), line(6, 1, "x")],
+                2 + still,
+            ),
+            (vec![line(5, 1, "x"), line(6, 1, "x"), another], 3),
+            (new_lines, 1 + AT_ONCE.readings as usize),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (read, _, read_times) = read(found);
+            assert!(matches!(read, Some(Read::Ask { .. })), "{n}");
+            assert_eq!(read_times, times, "{n}");
         }
-        let (found, _, stood) = read("start", 1, vec![line("b", 5), line("c", 1)]);
-        assert!(matches!(found, Some(Read::Ask { .. })) && stood < still);
-        let many = (5..5 + 40).map(|seq| line("b", seq)).collect();
-        let began = Instant::now();
-        assert!(matches!(read("many", 1, many).0, Some(Read::Ask { .. })));
-        assert!(began.elapsed() >= FAST.every * FAST.readings);
     }
 
     #[test]
-    fn a_file_without_the_count_of_the_answer_is_not_read() {
-        for text in [
-            count_of("c", 5, 1).line("x"),
-            count_of("b", 4, 1).line("x"),
-            "v4".to_string(),
-        ] {
-            assert_eq!(read("none", 1, vec![text]).0, None);
+    fn what_tabd_has_to_answer_after_is_the_last_new_line() {
+        let slow = Pace {
+            every: Duration::from_millis(5),
+            ..AT_ONCE
+        };
+        let mut new_line = None;
+        let mut seq = 5;
+        let look = || {
+            if seq == 6 && new_line.is_none() {
+                new_line = Some(Instant::now());
+            }
+            let now = Some((count_of("b", seq, 1), "x".to_string()));
+            seq = 6;
+            now
+        };
+        let read = watch(look, &count_of("b", 5, 1), &mut Base(Some(1)), &slow);
+        let Some(Read::Ask { moved }) = read else {
+            panic!("{read:?}");
+        };
+        assert!(moved >= new_line.unwrap());
+    }
+
+    #[test]
+    fn a_marker_without_the_count_of_the_answer_is_not_read() {
+        for found in [Some((count_of("c", 5, 1), "x")), line(4, 1, "x"), None] {
+            assert_eq!(read(vec![found]), (None, Some(1), 1));
         }
-        let none = env::temp_dir().join("tabc-wait-no-such-file");
-        let start = count_of("b", 5, 1);
-        assert_eq!(watch(&none, &start, &mut Base(None), &FAST), None);
+    }
+
+    #[test]
+    fn a_marker_is_a_plain_file_with_one_line() {
+        let path = env::temp_dir().join(format!("tabc-wait-{}", std::process::id()));
+        assert_eq!(read_marker(&path), None);
+        fs::write(&path, count_of("b", 5, 1).line("x y")).unwrap();
+        assert_eq!(
+            read_marker(&path),
+            Some((count_of("b", 5, 1), "x y".into()))
+        );
+        fs::write(&path, "v4").unwrap();
+        assert_eq!(read_marker(&path), None);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(read_marker(&env::temp_dir()), None);
     }
 }

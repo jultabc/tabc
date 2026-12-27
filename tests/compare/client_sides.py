@@ -17,7 +17,8 @@ from dataclasses import dataclass
 import harness
 from rust_probe import ROOT, program
 
-PYTHON = (sys.executable, "-m", "tabus.cli")
+# Without the tables of file types of this machine (S3-D7).
+PYTHON = (sys.executable, "-c", "import mimetypes, runpy; mimetypes.knownfiles.clear(); runpy.run_module('tabus.cli', run_name='__main__', alter_sys=True)")
 RUST = (program("tabc"),)
 KEY = bytes(range(32))
 ACCEPT_LIMIT_SEC = harness.COMMAND_TIMEOUT_SEC
