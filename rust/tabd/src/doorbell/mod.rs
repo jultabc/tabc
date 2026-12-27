@@ -267,6 +267,7 @@ impl Doorbell {
     /// Rings for every node that has new mail. A node whose bell cannot be read is not rung and
     /// nothing is noted of it; the others are rung, and the round is one that failed.
     fn round(&mut self) -> Result<(), Trouble> {
+        self.rings.check().map_err(Trouble::with(RINGS))?;
         let told = self
             .codex
             .round(self.mode, &mut self.rings, &mut self.state);

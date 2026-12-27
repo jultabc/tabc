@@ -17,6 +17,9 @@ const PAGES_MOST: usize = 50;
 const TEXT: &str = "text";
 const USER_MESSAGE: &str = "userMessage";
 
+/// What a turn says of its items when they are left out.
+const NOT_LOADED: &str = "notLoaded";
+
 /// How long things may take.
 #[derive(Clone, Copy)]
 pub struct Limits {
@@ -242,28 +245,46 @@ fn text_or_none(raw: &Value) -> Result<String, Unavailable> {
     }
 }
 
+/// A list of things that each tell their kind, with that. A kind that is not known is none of
+/// ours; without one the thing is misshapen.
+fn kinds<'a>(raw: &'a Value) -> Result<Vec<(&'a str, &'a Value)>, Unavailable> {
+    let with_kind = |one: &'a Value| Some((one["type"].as_str()?, one));
+    let all = objects(raw)?.iter().map(with_kind);
+    all.collect::<Option<_>>().ok_or(Unavailable::BadShape)
+}
+
 fn item(raw: &Value) -> Result<Item, Unavailable> {
     object(raw)?;
     let id = text(&raw["id"])?;
     if id.is_empty() {
         return Err(Unavailable::BadShape);
     }
-    let texts = objects(&raw["input"])?
-        .iter()
-        .filter(|part| part["type"] == TEXT)
-        .map(|part| text(&part["text"]));
+    let texts = texts(&raw["input"])?;
     Ok(Item {
         id,
         client_id: text(&raw["clientUserMessageId"])?,
-        text: texts.collect::<Result<_, _>>()?,
+        text: texts.into_iter().flatten().collect(),
     })
 }
 
+/// The texts of an input; `None` for each part that is anything else.
+fn texts(raw: &Value) -> Result<Vec<Option<String>>, Unavailable> {
+    let part = |(kind, part): (&str, &Value)| match kind {
+        TEXT => text(&part["text"]).map(Some),
+        _ => Ok(None),
+    };
+    kinds(raw)?.into_iter().map(part).collect()
+}
+
 fn turn(raw: &Value) -> Result<Turn, Unavailable> {
-    let written = objects(&raw["items"])?
-        .iter()
-        .filter(|item| item["type"] == USER_MESSAGE);
-    let messages = written.map(message).collect::<Result<_, _>>()?;
+    if raw["itemsView"] == NOT_LOADED {
+        return Err(Unavailable::BadShape);
+    }
+    let items = kinds(&raw["items"])?.into_iter();
+    let written = items.filter(|(kind, _)| *kind == USER_MESSAGE);
+    let messages = written
+        .map(|(_, item)| message(item))
+        .collect::<Result<_, _>>()?;
     let started_at = match &raw["startedAt"] {
         Value::Null => None,
         told => Some(told.as_f64().ok_or(Unavailable::BadShape)?),
@@ -275,13 +296,11 @@ fn turn(raw: &Value) -> Result<Turn, Unavailable> {
 }
 
 fn message(raw: &Value) -> Result<Message, Unavailable> {
-    let only = match objects(&raw["content"])? {
-        [one] if one["type"] == TEXT => Some(text(&one["text"])?),
-        _ => None,
-    };
+    let mut texts = texts(&raw["content"])?;
+    let only = texts.pop().filter(|_| texts.is_empty());
     Ok(Message {
         client_id: text_or_none(&raw["clientId"])?,
-        text: only,
+        text: only.flatten(),
     })
 }
 
@@ -644,6 +663,95 @@ mod tests {
         let mut server = session("endless", SWITCHED, LIMITS, answers).0.unwrap();
         assert_eq!(server.queue("T"), unavailable(Unavailable::PageLimit));
         assert_eq!(server.calls as usize, 1 + PAGES_MOST);
+    }
+
+    /// The value with each part of it left out, and with each of another kind in its place; with
+    /// the names of the way to that part.
+    fn misshapen(value: &Value) -> Vec<(String, Value)> {
+        let others = [
+            json!(null),
+            json!(5),
+            json!("?"),
+            json!(true),
+            json!({}),
+            json!([]),
+        ];
+        let is_same_kind =
+            |a: &Value, b: &Value| std::mem::discriminant(a) == std::mem::discriminant(b);
+        let mut ways: Vec<String> = vec![String::new()];
+        let mut at = 0;
+        while at < ways.len() {
+            let way = ways[at].clone();
+            match value.pointer(&way).unwrap() {
+                Value::Object(all) => ways.extend(all.keys().map(|key| format!("{way}/{key}"))),
+                Value::Array(all) => ways.extend((0..all.len()).map(|n| format!("{way}/{n}"))),
+                _ => {}
+            }
+            at += 1;
+        }
+        let mut found = Vec::new();
+        for way in ways {
+            let part = value.pointer(&way).unwrap();
+            for other in others.iter().filter(|other| !is_same_kind(part, other)) {
+                let mut changed = value.clone();
+                *changed.pointer_mut(&way).unwrap() = other.clone();
+                found.push((format!("{way} = {other}"), changed));
+            }
+            let (above, key) = way.rsplit_once('/').unwrap_or_default();
+            let mut changed = value.clone();
+            if let Some(Value::Object(all)) = changed.pointer_mut(above) {
+                if all.remove(key).is_some() {
+                    found.push((format!("{way} left out"), changed));
+                }
+            }
+        }
+        found
+    }
+
+    /// The parts that may be nothing: what is told of them, and not that they are misshapen.
+    const MAY_BE_NOTHING: [&str; 2] = ["/clientId", "/startedAt"];
+
+    #[test]
+    fn no_part_of_an_answer_can_be_misshapen_and_change_what_is_understood() {
+        let input = json!([{"type": "text", "text": "a"}, {"type": "image", "url": "u"}]);
+        let waits = json!({"id": "a", "clientUserMessageId": "c", "input": input});
+        let message = json!({"type": "userMessage", "id": "m", "clientId": "c",
+            "content": [{"type": "text", "text": "a"}]});
+        let two = json!({"type": "userMessage", "id": "n", "clientId": "d", "content": input});
+        let turn = json!({"id": "t", "status": "completed", "itemsView": "summary",
+            "startedAt": 5, "items": [message, two, {"type": "reasoning", "id": "r"}]});
+        type Read = fn(&Value) -> Result<String, CallError>;
+        let reads: [(&str, Value, Read); 4] = [
+            ("item", waits, |raw| Ok(format!("{:?}", item(raw)?))),
+            ("turn", turn, |raw| Ok(format!("{:?}", super::turn(raw)?))),
+            ("refusal", json!({"code": -32600, "message": "x"}), |raw| {
+                Ok(format!("{:?}", refusal(raw)?))
+            }),
+            ("texts", input, |raw| Ok(format!("{:?}", texts(raw)?))),
+        ];
+        let mut tried = 0;
+        for (name, good, read) in reads {
+            let understood = read(&good).unwrap();
+            for (how, changed) in misshapen(&good) {
+                tried += 1;
+                let is_nothing = |part: &&str| {
+                    how.ends_with(&format!("{part} left out"))
+                        || how.ends_with(&format!("{part} = null"))
+                };
+                if MAY_BE_NOTHING.iter().any(is_nothing) {
+                    assert!(read(&changed).is_ok(), "{name}{how}");
+                    continue;
+                }
+                let is_right = match read(&changed) {
+                    Err(e) => e == Unavailable::BadShape.into(),
+                    Ok(now) => now == understood,
+                };
+                assert!(is_right, "{name}{how}: {:?}", read(&changed));
+            }
+        }
+        assert!(tried > 150, "{tried}");
+        let left_out = json!({"id": "t", "itemsView": "notLoaded", "items": []});
+        assert_eq!(super::turn(&left_out).err(), Some(Unavailable::BadShape));
     }
 
     #[test]

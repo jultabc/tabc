@@ -286,6 +286,7 @@ def set_pieces():
     return {
         "its bell is on again after the text was lost": [[letter], [lose], [quiet], [loud], []],
         "its bell is on again while the text of another was lost": [[letter], [lambda w: w.codex.take(first), quiet, more], [lose], [loud], []],
+        "its bell is on again, and a turn has the text from before it was off": [[letter, more], [quiet], [loud, lambda w: w.codex.take(first, is_before=True)], []],
         "read after an update without an answer was lost": [[letter], [letter, fault("queue/update", "done")], [lose], [read], [letter]],
         "its bell is on again while the text still tells of it": [[letter, more], [quiet, fault("queue/update", "refuse")], [loud], []],
         "a text of the version before is refused to be taken away": [[], [old(3), fault("queue/delete", "refuse")], [], [later], [later], []],
@@ -438,6 +439,7 @@ SUBMISSION = {"id": "other", "clientUserMessageId": "other", "input": []}
 OTHER_SHAPES = [
     {"error": None}, {"error": {}}, {"error": {"message": "unknown"}}, {"error": {"code": "-32600", "message": "x"}}, {"error": {"code": -32600}},
     {"error": {"code": -32600, "message": "x"}, "result": {}}, {"result": None}, {"result": {}}, {"result": {"queuedSubmission": SUBMISSION, "data": None, "deleted": 1}}, {},
+    {"result": {"queuedSubmission": {"id": "item1", "clientUserMessageId": "other", "input": [{}]}, "data": [{"id": "item1", "clientUserMessageId": "other", "input": [{}], "items": [{}]}], "deleted": None}},
 ]
 
 
@@ -474,6 +476,48 @@ def other_shapes(work, method):
             world.close()
         problems += problems_of(f"{shape} for {method}", checks)[0]
     return problems, len(OTHER_SHAPES)
+
+
+def misshapen_once(work, name, spoil):
+    """A turn took our text as it was before the last update, and an answer that tells of that is spoiled once.
+
+    The next good answer decides: the letter that the taken text did not tell of is told again.
+    """
+    world, thread = with_routes(work, f"spoiled {name}", a=1), THREADS[0]
+    codex = world.codex
+    try:
+        world.one_round(RUST)
+        world.letter("a")
+        world.one_round(RUST)
+        codex.take(thread, is_before=True)
+        turn = json.loads(json.dumps(codex.turns[thread][-1]))
+        spoil(turn)
+        codex.faults = {"turns/list": {"result": {"data": [turn], "nextCursor": None}}}
+        world.one_round(RUST)
+        checks = [("nothing is taken for known", world.phases()[thread] == "HELD"), ("the fault was told", not codex.faults)]
+        world.later(610)
+        world.one_round(RUST)
+        waiting = [one["input"][0]["text"] for one in codex.queues.get(thread, [])]
+        checks += [("one text waits", world.phases()[thread] == "HELD" and len(waiting) == 1), ("it tells of both letters", "2 unread" in "".join(waiting))]
+    finally:
+        world.close()
+    return problems_of(f"spoiled {name}", checks)
+
+
+def without_kind_of_text(turn):
+    del turn["items"][-1]["content"][0]["type"]
+
+
+def without_kind_of_items(turn):
+    for one in turn["items"]:
+        del one["type"]
+
+
+def without_items(turn):
+    turn.update(items=[], itemsView="notLoaded")
+
+
+SPOILED = {"kind of a text": without_kind_of_text, "kind of items": without_kind_of_items, "items": without_items}
 
 
 def turn_without_a_time(work):
@@ -656,6 +700,45 @@ def receipts_go_away(work):
     return problems_of("receipts go away", checks)
 
 
+def no_ledger_of_rings(work):
+    """The ledger of rings cannot be opened after rounds that were made: nobody is told until it is back."""
+    world, thread = with_routes(work, "no rings", a=1), THREADS[0]
+    world.one_round(RUST)
+    ends = ("", "-wal", "-shm")
+
+    def told():
+        return [one for one in world.codex.asked if one[0] in ("queue/add", "queue/update", "queue/delete")]
+
+    for end in ends:
+        if os.path.exists(world.rings + end):
+            os.rename(world.rings + end, world.rings + end + ".away")
+    os.mkdir(world.rings)
+    before = len(told())
+    world.letter("a")
+    world.letter("b")
+    process = world.start(RUST, DOORBELL_POLL_SEC="0.2")
+    try:
+        wait(lambda: "round failed" in world.said(), "round that failed")
+        time.sleep(1.5)
+        with open(os.path.join(world.home, "doorbell.json"), encoding="utf-8") as fh:
+            failing = json.load(fh)["failing"]
+        checks = [("nobody is told", len(told()) == before), ("the state names the ledger", (failing or {}).get("ledger") == "rings")]
+        if len(told()) != before:
+            return problems_of("no ledger of rings", checks)
+        os.rmdir(world.rings)
+        for end in ends:
+            if os.path.exists(world.rings + end + ".away"):
+                os.rename(world.rings + end + ".away", world.rings + end)
+        wait(lambda: world.read("SELECT 1 FROM rings WHERE recipient = 'b' AND outcome = 'QUEUED'"), "ring that is noted")
+        wait(lambda: world.read("SELECT 1 FROM rings WHERE recipient = 'a' AND outcome = 'UPDATED'"), "ring of the update")
+        checks += [("each is told once", len(told()) == before + 2)]
+    finally:
+        process.kill()
+        process.wait()
+        world.close()
+    return problems_of("no ledger of rings", checks)
+
+
 def one_thread_fails(work):
     """The record of the owner of one thread cannot be read."""
     world = with_routes(work, "one fails", a=1, b=1)
@@ -747,12 +830,13 @@ def main():
     work = tempfile.mkdtemp(prefix="tabc-compare-codex-")
     try:
         with ProcessPoolExecutor(AT_ONCE) as pool:
-            alone = [pool.submit(without_end, looked_again, work), pool.submit(without_end, one_thread_fails, work), pool.submit(without_end, runs_on, work), pool.submit(without_end, receipts_go_away, work), pool.submit(without_end, nothing_unwritten, work), pool.submit(without_end, turn_without_a_time, work)]
+            alone = [pool.submit(without_end, looked_again, work), pool.submit(without_end, one_thread_fails, work), pool.submit(without_end, no_ledger_of_rings, work), pool.submit(without_end, runs_on, work), pool.submit(without_end, receipts_go_away, work), pool.submit(without_end, nothing_unwritten, work), pool.submit(without_end, turn_without_a_time, work)]
             alone += [
                 pool.submit(without_end, unknown_taken_over, work, "Python to Rust", PYTHON, RUST),
                 pool.submit(without_end, unknown_taken_over, work, "Rust to Python", RUST, PYTHON),
             ]
             alone += [pool.submit(without_end, lost_answer, work, kind) for kind in ("queue", "turn", "never")]
+            alone += [pool.submit(without_end, misshapen_once, work, name, spoil) for name, spoil in SPOILED.items()]
             alone += [pool.submit(without_end, other_shapes, work, method) for method in ("queue/add", "queue/update", "queue/delete", "queue/list", "turns/list")]
             stories = [pool.submit(story, work, n) for n in range(STORIES + len(set_pieces()))]
             alone += [pool.submit(without_end, killed, work, method, is_done) for method in METHODS for is_done in (True, False)]
@@ -767,7 +851,7 @@ def main():
     finally:
         shutil.rmtree(work, ignore_errors=True)
     problems = [p for found, *_ in stories + alone + kills for p in found]
-    if missing := (HAPPENED | TAKEN_OVER) - set().union(*(words for _, words in stories)):
+    if not problems and (missing := (HAPPENED | TAKEN_OVER) - set().union(*(words for _, words in stories))):
         print(f"not measured: no story had {sorted(map(str, missing))}")
         return EXIT_UNMEASURED
     moments = {moment for _, _, *more in kills for moment in more[0]} if not problems else ()

@@ -167,6 +167,14 @@ impl RingLedger {
         Ok(())
     }
 
+    /// Reads what the bell rang for; when that fails, nobody may be told in this round.
+    pub fn check(&mut self) -> Result<(), Fault> {
+        let con = self.ledger.open()?;
+        con.prepare_cached("SELECT 1 FROM rings LIMIT 1")?
+            .exists([])?;
+        Ok(())
+    }
+
     /// Takes the unread mail of all nodes; notes the letters, and returns the round with the mail
     /// whose bell is to ring: some of it is newer than what the bell last rang for.
     pub fn look(&mut self, waiting: Vec<Waiting>) -> Result<Round, Fault> {
