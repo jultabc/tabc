@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use std::thread;
 use std::time::Instant;
 use tabc_core::clock;
+use tabc_core::consts::TITLES_MOST;
 use tabc_core::fields::{Field, Fields, NULL};
 use tabc_core::ledger::{Claimed, Ledger, Opened, Writer};
 use tabc_core::number::whole_number;
@@ -20,9 +21,8 @@ use tabc_core::number::whole_number;
 const PULL_DEFAULT: i64 = 10;
 const PULL_MOST: i64 = 50;
 
-/// How many titles `/mailbox` gives when no limit is asked for, and at most.
+/// How many titles `/mailbox` gives when no limit is asked for.
 const TITLES_DEFAULT: i64 = 50;
-const TITLES_MOST: i64 = 200;
 
 /// How many characters of an id a sentence shows.
 const ID_SHOWN: usize = 8;

@@ -12,10 +12,12 @@ socket, empty or with bytes of another program in it.
 3. The reader takes a part, or nothing, and keeps the pipe open: exit 1 after the time limit, and
    only what was taken whole is marked. Once with a pipe that another program filled.
 4. The output is a file: all are marked.
+5. Standard error goes into the same pipe or socket, and the reader closes: as in 1.
+6. Nobody reads standard error, or standard output of tabd: the exit code is the same.
 
 Exit codes: 0 all hold, 1 one of them does not, 2 something could not be run.
 
-Run: cargo build -p tabc --manifest-path rust/Cargo.toml
+Run: cargo build --manifest-path rust/Cargo.toml
      python3 tests/compare/taken_check.py
 """
 
@@ -31,7 +33,7 @@ import time
 
 import harness
 from client_compare import state_home
-from client_sides import RUST, Fixed, environment
+from client_sides import RUST, Fixed, answered, environment
 from letters_compare import DIVIDER, Post, id_of, message
 from rust_probe import program
 
@@ -46,6 +48,7 @@ LONGER_SEC = 4
 WORKERS = 24
 SLOW_PIECE, SLOW_PAUSE_SEC = 2_000, 0.002
 STEADY_LENGTH, STEADY_PIECE, STEADY_PAUSE_SEC = 7_000, 1_000, 0.9  # each letter over WAIT_SEC, and none fills a socket
+MERGED_TAKEN = 300
 ARGS = ("read", "--node", "a")
 
 
@@ -95,21 +98,21 @@ def whole_output(home, length):
     return done.stdout, [*starts[1:], done.stdout.index(b"\nread ")]
 
 
-def one(home, kind, length, other, size, stays=False, **how):
-    """Runs with a reader that takes `other` bytes of another program and `size` more. Returns
-    (exit code, what was taken, how many were marked READ, stderr, seconds)."""
+def one(home, kind, length, other, size, stays=False, merged=False, **how):
+    """Runs with a reader that takes `other` bytes of another program and `size` more; `merged`:
+    standard error goes the same way. Returns (exit code, what was taken, how many were marked READ, stderr, seconds)."""
     post = Post(letters(length))
     reader, writer = ends(kind)
     with Fixed(post) as server:
         other = fill(writer) if other == "full" else os.write(writer, b"x" * other) if other else 0
         began = time.monotonic()
-        run = subprocess.Popen([*RUST, *ARGS], env=environment(home, server.url), stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE)
+        run = subprocess.Popen([*RUST, *ARGS], env=environment(home, server.url), stdin=subprocess.DEVNULL, stdout=writer, stderr=writer if merged else subprocess.PIPE)
         os.close(writer)
         got = take(reader, other + size, **how)[other:] if size is not None else b""
         if not stays:
             os.close(reader)
         try:
-            err = run.communicate(timeout=harness.COMMAND_TIMEOUT_SEC)[1].decode("utf-8")
+            err = (run.communicate(timeout=harness.COMMAND_TIMEOUT_SEC)[1] or b"").decode("utf-8")
         except subprocess.TimeoutExpired as e:
             run.kill()
             raise harness.Unmeasured(f"no end: {kind} {length} {other} {size}") from e
@@ -118,10 +121,49 @@ def one(home, kind, length, other, size, stays=False, **how):
     return run.returncode, got, sum(state == "READ" for _, state in post.marks), err, time.monotonic() - began
 
 
+def lookup(first, _headers, _body):
+    """A server with one tac, which does whatever is asked."""
+    exact = {"name": "topic", "tac_id": id_of(9), "closed_at": None}
+    return answered(200, {"exact": exact, "similar": []} if "/tac_lookup" in first else {"ok": True, "msg": "done"})
+
+
+def unread_words(work):
+    """[(name, problem)] of part 6."""
+    home, tabd = state_home(work, "words"), (program("tabd"),)
+    nobody = f"http://127.0.0.1:{harness.server_harness.free_port()}"
+    lines = {
+        "no such command": (RUST, ("nonsense",), nobody), "no server": (RUST, ("who", "--node", "a"), nobody),
+        "the name of a tac": (RUST, ("tac", "close", "topic", "--node", "a"), lookup),
+        "a body as it is": (RUST, ("open", "--node", "a", "--id", id_of(0), "--raw"), Post(letters(300))),
+        "a state directory open to others": (RUST, ("tac", "close", id_of(9), "--node", "a"), lookup),
+        "tabd, no such option": (tabd, ("--nonsense",), nobody), "tabd, no server": (tabd, ("admin", "disable", "--node", "a", "--yes"), nobody),
+        "tabd, help": (tabd, ("--help",), nobody),
+    }
+    found = []
+    for name, (command, args, server) in lines.items():
+        def ended(shut):
+            os.chmod(home, 0o755 if "open to others" in name else 0o700)
+            reader, writer = os.pipe()
+            os.close(reader)
+            to = {**{"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}, **({shut: writer} if shut else {})}
+            with Fixed(server if callable(server) else answered(200, {})) as fixed:
+                url = fixed.url if callable(server) else server
+                done = subprocess.run([*command, *args], env=environment(home, url), stdin=subprocess.DEVNULL, timeout=harness.COMMAND_TIMEOUT_SEC, **to)
+            os.close(writer)
+            return done
+
+        shut = "stdout" if name == "tabd, help" else "stderr"
+        read, unread = ended(None), ended(shut)
+        right = getattr(read, shut) != b"" and read.returncode == unread.returncode and read.returncode in (0, 1, 2)
+        found.append((f"unread: {name}", "" if right else f"{read} {unread}"))
+    return found
+
+
 def main():
-    if not os.path.isfile(program("tabc")):
-        print("no tabc built: cargo build -p tabc --manifest-path rust/Cargo.toml")
-        return EXIT_UNMEASURED
+    for name in ("tabc", "tabd"):
+        if not os.path.isfile(program(name)):
+            print(f"no {name} built: cargo build --manifest-path rust/Cargo.toml")
+            return EXIT_UNMEASURED
     rng = random.Random(SEED)
     try:
         with tempfile.TemporaryDirectory(prefix="tabc-taken-") as work, concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
@@ -158,6 +200,11 @@ def main():
             steady = {"piece": STEADY_PIECE, "pause": STEADY_PAUSE_SEC}
             taken = [(*place, how) for place in places for how in ({}, slow)] + [(kind, STEADY_LENGTH, 0, steady) for kind in kinds]
             found = [*pool.map(cut, cuts), *pool.map(all_taken, taken)]
+            def merged(place):
+                code, _, marked, _, _ = one(home, *place, 0, MERGED_TAKEN, merged=True)
+                return f"{place}, with standard error", "" if (code, marked) == (1, 0) else f"exit {code}, {marked} marked"
+
+            found += [*pool.map(merged, [(kind, length) for kind in kinds for length in LENGTHS if length > MERGED_TAKEN]), *unread_words(work)]
             for length in LENGTHS:
                 post = Post(letters(length))
                 path = os.path.join(work, f"out{length}")

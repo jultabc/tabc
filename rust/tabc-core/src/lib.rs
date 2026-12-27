@@ -25,6 +25,7 @@ pub mod program;
 pub mod random;
 pub mod refusal;
 pub mod ring;
+pub mod say;
 pub mod sign;
 pub mod state_home;
 pub mod states;

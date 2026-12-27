@@ -10,11 +10,9 @@ use crate::python;
 use crate::refusal::failed;
 use crate::tac_lookup::id_of;
 use serde_json::{json, Map, Value};
+use tabc_core::consts::{HITS_MOST, SEARCH_TEXT_MOST};
 use tabc_core::number::whole_number;
 use tabc_core::text::{is_blank, lines, strip};
-
-const QUERY_CHARS_MAX: usize = 500;
-const FOUND_MOST: std::ops::RangeInclusive<i64> = 1..=200;
 
 /// What the words after an action are.
 #[derive(Clone, Copy, PartialEq)]
@@ -211,16 +209,15 @@ fn search(given: &Given, out: &mut Printed) -> Result<(), Ending> {
     let tac = given.get("tac").filter(|tac| !tac.is_empty());
     let tac = tac.map(|tac| id_of(&bus, tac)).transpose()?;
     let query = given.get("--query").unwrap_or_default();
-    if is_blank(query) || query.chars().count() > QUERY_CHARS_MAX {
+    if is_blank(query) || query.chars().count() > SEARCH_TEXT_MOST {
         out.line(format!(
-            "search requires --query with 1..{QUERY_CHARS_MAX} characters"
+            "search requires --query with 1..{SEARCH_TEXT_MOST} characters"
         ));
         return Err(Ending::said(REFUSED));
     }
     let limit = given.text("--limit");
-    if !whole_number(limit).is_some_and(|limit| FOUND_MOST.contains(&limit)) {
-        let (least, most) = (FOUND_MOST.start(), FOUND_MOST.end());
-        out.line(format!("limit must be from {least} to {most}"));
+    if !whole_number(limit).is_some_and(|limit| (1..=HITS_MOST).contains(&limit)) {
+        out.line(format!("limit must be from 1 to {HITS_MOST}"));
         return Err(Ending::said(REFUSED));
     }
     let mut target = format!("/tac_search?q={}&limit={limit}", encoded(query));

@@ -38,6 +38,7 @@ use print::Printed;
 use std::env;
 use std::process::ExitCode;
 use tabc_core::consts::PROTOCOL_VERSION;
+use tabc_core::say;
 
 fn main() -> ExitCode {
     let mut out = Printed::default();
@@ -51,7 +52,7 @@ fn main() -> ExitCode {
     };
     match ending.said {
         Said::Nothing => {}
-        Said::OfCommand(line) | Said::AsIs(line) => eprintln!("{line}"),
+        Said::OfCommand(line) | Said::AsIs(line) => say::problem(line),
     }
     ExitCode::from(ending.code)
 }

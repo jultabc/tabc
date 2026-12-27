@@ -14,7 +14,7 @@ use tabc_core::environment::{self, StatePaths};
 use tabc_core::error::CoreError;
 use tabc_core::sign::sign_b58;
 use tabc_core::text::strip;
-use tabc_core::{clock, key, state_home};
+use tabc_core::{clock, key, say, state_home};
 
 /// The variable that names the node when no option does.
 const NODE: &str = "TABC_NODE";
@@ -171,7 +171,7 @@ impl Bus {
         let changed = state_home::prepare(dir)
             .map_err(|e| Ending::because(FAILED, format!("{}: {e}", dir.display())))?;
         if let Some(changed) = changed {
-            eprintln!("tabus: {changed}");
+            say::problem(format_args!("tabus: {changed}"));
         }
         Ok(())
     }

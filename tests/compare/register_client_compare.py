@@ -293,6 +293,18 @@ def many_at_once(work):
     return f"{AT_ONCE} at once", "" if holds else f"{set(ends)} {len(server.got)} requests, {len(keys)} keys, {os.listdir(home)}"
 
 
+def bad_addresses(work):
+    """[(name, problem)]: an address that cannot be used ends the command before it makes a file."""
+    found = []
+    for n, url in enumerate(("https://127.0.0.1:1", "http://a:x", "nonsense", "ftp://a")):
+        home = os.path.join(work, f"address{n}")
+        os.mkdir(home, 0o700)
+        code, out, err = run(RUST, ("register", "--node", "a", "--kind", "x"), environment(home, url))
+        holds = code == 1 and out == "" and err.count("\n") == 1 and os.listdir(home) == []
+        found.append((f"the address {url}", "" if holds else f"{code} {out!r} {err!r} {os.listdir(home)}"))
+    return found
+
+
 REAL_LINES = (
     ("--node", "new", "--kind", "claude"), ("--node", "new", "--kind", "Claude", "--auto-enter", "off"), ("--node", "new", "--kind", "claude", "--release-terminal-route"), ("--node", "bot", "--kind", "script", "--program"), ("--node", "bot", "--kind", "script"), ("--node", "a", "--kind", "codex"),
     ("--node", "가", "--kind", "x"),
@@ -330,7 +342,7 @@ def main():
             measured = all_of(near, WORKERS_IN_TERMINALS)
             again = [(len(cases) + n, case) for (n, case), (_, problem) in zip(near, measured) if problem]
             found += [one for one in measured if not one[1]] + all_of(again, 1)
-            found.append(many_at_once(work))
+            found += [many_at_once(work), *bad_addresses(work)]
             harness.use_fake_tools(work, "#!/bin/sh\nexit 1\n")
             python = harness.python_build("python", ROOT)
             rust = harness.Build("rust", (program("tabd"),), RUST)

@@ -47,6 +47,7 @@ use tabc_core::consts::{EXIT_REFUSED, EXIT_TRY_AGAIN};
 use tabc_core::environment;
 use tabc_core::error::CoreError;
 use tabc_core::ledger::{self, Ledger, Place};
+use tabc_core::say;
 use tabc_core::state_home;
 use wake::Wake;
 
@@ -99,7 +100,7 @@ fn run(options: &Options) -> Result<(), NotStarted> {
     let listener = listen(&options.bind, port)?;
     let address = listener.local_addr().map_err(failed)?;
     if let Some(changed) = state_home::prepare(&paths.dir).map_err(failed)? {
-        eprintln!("tabd: {changed}");
+        say::problem(format_args!("tabd: {changed}"));
     }
     let held = lock::hold(&paths.ledger)?;
     let (_open, place) = checked(&held)?;
@@ -201,7 +202,7 @@ fn log_panics() {
 }
 
 fn not_answered(why: &str) -> ExitCode {
-    eprintln!("failed: {why}");
+    say::problem(format_args!("failed: {why}"));
     ExitCode::from(EXIT_FAILED)
 }
 
@@ -229,10 +230,10 @@ fn administer(line: &Value) -> ExitCode {
     let said = [&answer["msg"], &answer["error"]];
     let said = said.iter().find_map(|text| text.as_str()).unwrap_or("-");
     if answer["ok"] == true {
-        println!("{said}");
+        say::result(said);
         return ExitCode::SUCCESS;
     }
-    eprintln!("failed: {said}");
+    say::problem(format_args!("failed: {said}"));
     ExitCode::from(match answer["retry"] == AS_IS {
         true => EXIT_TRY_AGAIN,
         false => EXIT_FAILED,
@@ -248,12 +249,12 @@ fn main() -> ExitCode {
     let options = match options::parse(&args) {
         Ok(options::Asked::Serve(options)) => options,
         Ok(options::Asked::Print(text)) => {
-            println!("{text}");
+            say::result(text);
             return ExitCode::SUCCESS;
         }
         Ok(options::Asked::Admin(line)) => return administer(&line),
         Err(problem) => {
-            eprintln!("{}\ntabd: error: {problem}", options::USAGE);
+            say::problem(format_args!("{}\ntabd: error: {problem}", options::USAGE));
             return ExitCode::from(EXIT_REFUSED);
         }
     };

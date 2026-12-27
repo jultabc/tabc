@@ -438,7 +438,9 @@ pub const COMMANDS: &[Command] = &[
 mod tests {
     use super::*;
     use crate::help::help;
-    use crate::{attach, file, letter::rules, wait};
+    use crate::{attach, letter::rules, wait};
+    use tabc_core::consts::LETTERS_MOST;
+    use tabc_core::ledger::PAGE_MAX;
 
     #[test]
     fn the_help_names_the_limits_that_hold() {
@@ -449,7 +451,8 @@ mod tests {
             format!("{} to {}", failures.start(), failures.end()),
             format!("at least {}", attach::EVERY_MIN_SEC),
             format!("at most {}", rules::MAX_ATTACHMENTS),
-            format!("latest {}", file::SEARCHED_IN_TAC),
+            format!("latest {LETTERS_MOST}"),
+            format!("rows per page, 1 to {PAGE_MAX}"),
         ] {
             assert!(text.contains(&limit), "{limit}");
         }

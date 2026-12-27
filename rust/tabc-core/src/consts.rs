@@ -36,6 +36,14 @@ pub const SAME_ROUTE_KEPT: &str = "preserve-same-route";
 /// Stands before the adapter in the sentence of a registration that made a route.
 pub const ROUTE_MADE: &str = "route=";
 
+/// The most that one request gets: titles of a mailbox, hits of a search in tacs, letters of a tac.
+pub const TITLES_MOST: i64 = 200;
+pub const HITS_MOST: i64 = 200;
+pub const LETTERS_MOST: i64 = 200;
+
+/// Longest text to search tacs for, in characters.
+pub const SEARCH_TEXT_MOST: usize = 500;
+
 /// Exit codes: refused, trying again gives the same; and refused for now, trying again may work.
 pub const EXIT_REFUSED: u8 = 2;
 pub const EXIT_TRY_AGAIN: u8 = 75;

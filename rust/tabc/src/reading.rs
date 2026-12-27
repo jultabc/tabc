@@ -13,10 +13,9 @@ use crate::python;
 use crate::refusal::failed;
 use crate::status::NOT_CLEAR;
 use serde_json::{json, Map, Value};
+use tabc_core::consts::TITLES_MOST;
+use tabc_core::say;
 use tabc_core::states::{CLAIMED, INJECTED, READ, SETTLED};
-
-/// The most titles tabd lists at once.
-const MOST_LISTED: usize = 200;
 
 /// How `pull` can show messages.
 pub const TITLE: &str = "title";
@@ -137,7 +136,7 @@ pub fn read(given: &Given, out: &mut Printed) -> Result<(), Ending> {
     for title in titles {
         read += usize::from(read_one(&bus, node, title, &mut shown)?);
     }
-    let left = bus.get(&format!("/mailbox?node={node}&limit={MOST_LISTED}"))?;
+    let left = bus.get(&format!("/mailbox?node={node}&limit={TITLES_MOST}"))?;
     let unread = left.body.get("unread").filter(|_| left.is_ok());
     let Some(unread) = unread.and_then(Value::as_array) else {
         let why = left
@@ -149,7 +148,11 @@ pub fn read(given: &Given, out: &mut Printed) -> Result<(), Ending> {
              {NOT_CLEAR}"
         ));
     };
-    let more = if unread.len() >= MOST_LISTED { "+" } else { "" };
+    let more = if unread.len() >= TITLES_MOST as usize {
+        "+"
+    } else {
+        ""
+    };
     let mut end = format!("\nread {read} · {}{more} still unread", unread.len());
     if !unread.is_empty() {
         end += "\n  (arrived during this run or beyond --limit — run read again to see them)";
@@ -224,11 +227,11 @@ pub fn open(given: &Given, out: &mut Printed) -> Result<(), Ending> {
             Some(_) => need_text(message, "body")?,
             None => "",
         };
-        eprintln!("{}", head(message, &id));
+        say::problem(head(message, &id));
         shown.outlet.give(raw).map_err(|why| {
             Ending::because(FAILED, format!("stopped, {why}; {id} was not marked"))
         })?;
-        eprintln!("{}\n{TRAILER}{notes}", rule("="));
+        say::problem(format_args!("{}\n{TRAILER}{notes}", rule("=")));
     } else {
         shown.give(&format!(
             "{}\n{}{notes}",

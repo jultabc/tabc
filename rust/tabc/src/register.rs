@@ -1,6 +1,6 @@
 //! `register`: a node with its key, and the way it is notified.
 
-use crate::bus::{acting_node, Bus};
+use crate::bus::{acting_node, Bus, NotAsked};
 use crate::ending::{Ending, FAILED, REFUSED};
 use crate::fields::some;
 use crate::options::Given;
@@ -232,6 +232,7 @@ pub fn register(given: &Given, out: &mut Printed) -> Result<(), Ending> {
         return Err(refused(why, out));
     }
     let bus = Bus::of(Some(&node), out)?;
+    bus.address().map_err(NotAsked::NoAnswer)?;
     bus.prepare()?;
     let mut fields = who(&asked, &bus)?;
     if asked.program.is_some_and(|address| !address.is_empty()) {

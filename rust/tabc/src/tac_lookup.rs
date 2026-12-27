@@ -7,6 +7,7 @@ use crate::http::encoded;
 use crate::python;
 use serde_json::Value;
 use tabc_core::message_id::canonical;
+use tabc_core::say;
 use tabc_core::text::{is_blank, python_repr, strip};
 
 /// How many characters of a time are its date.
@@ -37,7 +38,7 @@ pub fn id_of(bus: &Bus, given: &str) -> Result<String, NotAsked> {
     if !exact.is_null() {
         let (name, id) = (shown(exact, "name")?, shown(exact, "tac_id")?);
         if !is_closed {
-            eprintln!("tac {name} = {id}");
+            say::problem(format_args!("tac {name} = {id}"));
             return Ok(id);
         }
         lines.push(format!(

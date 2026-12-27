@@ -7,21 +7,19 @@ use crate::request::Request;
 use crate::routes::Server;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use tabc_core::consts::{HITS_MOST, LETTERS_MOST, SEARCH_TEXT_MOST};
 use tabc_core::ledger::{Ledger, TacSearch, Writer};
 use tabc_core::refusal::Stopped;
 use tabc_core::text::{is_blank, strip};
 
-/// Longest text to find a tac by, and to search tacs for, in characters.
+/// Longest text to find a tac by, in characters.
 const NAME_MOST: usize = 200;
-const SEARCH_TEXT_MOST: usize = 500;
 
-/// How many hits `/tac_search` gives when no limit is asked for, and at most.
+/// How many hits `/tac_search` gives when no limit is asked for.
 const HITS_DEFAULT: i64 = 50;
-const HITS_MOST: i64 = 200;
 
-/// How many letters `/tac_messages` gives when no limit is asked for, and at most.
+/// How many letters `/tac_messages` gives when no limit is asked for.
 const LETTERS_DEFAULT: i64 = 50;
-const LETTERS_MOST: i64 = 200;
 
 /// `GET /tacs`: every tac, and whether all of them have a UUID for an id.
 pub fn list(server: &Server, _request: &Request, _node: &str) -> Result<Answer, Answer> {

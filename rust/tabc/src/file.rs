@@ -15,14 +15,12 @@ use serde_json::Value;
 use std::env;
 use std::path::{Path, PathBuf};
 use tabc_core::config::Config;
+use tabc_core::consts::LETTERS_MOST;
 use tabc_core::environment::{doorbell_ledger, StatePaths};
 use tabc_core::number::whole_number;
 use tabc_core::paths::{absolute, without_links};
 
 pub const GET: &str = "get";
-
-/// How many of the newest messages of a tac are searched for the id.
-pub const SEARCHED_IN_TAC: usize = 200;
 
 /// Prints a line whose parts come from a letter, tabd or the settings; returns the ending.
 fn end(code: u8, text: &str, out: &mut Printed) -> Ending {
@@ -112,7 +110,7 @@ fn body(bus: &Bus, given: &Given, out: &mut Printed) -> Result<String, Ending> {
         return text(&opened.body);
     };
     let tac = id_of(bus, tac)?;
-    let answer = bus.get(&format!("/tac_messages?tac={tac}&limit={SEARCHED_IN_TAC}"))?;
+    let answer = bus.get(&format!("/tac_messages?tac={tac}&limit={LETTERS_MOST}"))?;
     if !answer.is_ok() {
         let status = format!("the server answered {}", answer.status);
         return Err(refuse(
