@@ -12,7 +12,8 @@ socket, empty or with bytes of another program in it.
 3. The reader takes a part, or nothing, and keeps the pipe open: exit 1 after the time limit, and
    only what was taken whole is marked. Once with a pipe that another program filled.
 4. The output is a file: all are marked.
-5. Standard error goes into the same pipe or socket: as in 1, and as in 3 with twice the time.
+5. Standard error goes into the same pipe or socket: as in 1, and as in 3 with twice the time when
+   the pipe is full.
 6. Nobody reads standard error, or standard output of tabd, because the reader closed or because
    the pipe is full: the exit code is the same. When it is read only after the end, the words are the
    same too, and the end does not wait for that.
@@ -259,7 +260,8 @@ def main():
             def merged(case):
                 kind, length, other, size, stays = case
                 code, _, marked, _, took = one(home, kind, length, other, size, stays, merged=True)
-                right = (code, marked) == (1, 0) and (2 * WAIT_SEC if stays else 0) <= took < 2 * WAIT_SEC + LONGER_SEC
+                least = WAIT_SEC * (2 if other == "full" else stays)
+                right = (code, marked) == (1, 0) and least <= took < 2 * WAIT_SEC + LONGER_SEC
                 return f"{case}, with standard error", "" if right else f"exit {code}, {marked} marked, {took:.1f} s"
 
             together = [(kind, length, 0, MERGED_TAKEN, False) for kind in kinds for length in LENGTHS if length > MERGED_TAKEN]
