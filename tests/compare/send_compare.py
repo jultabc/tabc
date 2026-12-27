@@ -428,19 +428,13 @@ def killed(rust):
     took = None
     with rust.side() as side:
         world = side.world
-    tabd = world.server.tabd
     for number in range(KILLS):
-        port = harness.server_harness.free_port()
-        world.port = port
-        process = subprocess.Popen([*tabd, "--port", str(port)], env=world._env(world.server, "server", {}), stdout=subprocess.PIPE, text=True)
-        while "listening" not in (line := process.stdout.readline()):
-            if not line:
-                raise harness.Unmeasured(f"the server did not start again after {number} kills")
+        process = harness.listening(world)
         world.epoch = int(time.time())
         mid = f"{number:08x}-2222-4000-8000-000000000000"
         text = body(message_id=mid, to=["b", "d"], body="word " * 12_000)
         answer = []
-        sending = threading.Thread(target=lambda: answer.append(exchange(port, [signed(world, "a", "POST", "/send", text)])))
+        sending = threading.Thread(target=lambda: answer.append(exchange(world.port, [signed(world, "a", "POST", "/send", text)])))
         began = time.monotonic()
         sending.start()
         if took is None:

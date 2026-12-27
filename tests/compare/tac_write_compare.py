@@ -430,11 +430,7 @@ def killed(rust, asked, seen):
     the change is there and why it is there in part. Returns that reason, or ""."""
     world, took, cut, whole = rust.side.world, None, 0, 0
     for number in range(KILLS):
-        world.port = harness.server_harness.free_port()
-        process = subprocess.Popen([*world.server.tabd, "--port", str(world.port)], env=world._env(world.server, "server", {}), stdout=subprocess.PIPE, text=True)
-        while "listening" not in (line := process.stdout.readline()):
-            if not line:
-                raise harness.Unmeasured(f"the server did not start again after {number} kills")
+        process = harness.listening(world)
         request, answers = asked(number), []
         sending = threading.Thread(target=lambda: answers.append(rust.post(*request)))
         began = time.monotonic()

@@ -37,6 +37,7 @@ STEP_SECONDS = 10
 DAY_SECONDS = 86_400
 COMMAND_TIMEOUT_SEC = 60
 START_TIMEOUT_SEC = 15
+PORTS_TRIED = 5
 SEARCH_WORDS = ("hello", "안녕", "subject")
 SHARED = "<shared>/"  # stands for the shared directory in a step's arguments
 # Kinds that PRAGMA table_list gives a table; rows of a "shadow" table are not compared.
@@ -71,6 +72,23 @@ def kill_after(took, number, steps=20):
     """Seconds after which kill `number` comes: spread evenly from none to one and a half times
     what an uncut request took on this machine."""
     return took * 1.5 * (number % steps) / (steps - 1)
+
+
+def listening(world):
+    """Starts a server on the ledger of a world; returns its process once it listens on the port
+    that the world then has. Another port is taken when a program came to have that one."""
+    for _ in range(PORTS_TRIED):
+        world.port, line = server_harness.free_port(), ""
+        command = [*world.server.tabd, "--port", str(world.port)]
+        process = subprocess.Popen(command, env=world._env(world.server, "server", {}), stdout=subprocess.PIPE, text=True)
+        for line in process.stdout:
+            if "listening" in line:
+                return process
+        code = process.wait()
+        process.stdout.close()
+        if "already in use" not in line:
+            break
+    raise Unmeasured(f"the server ended before it listened, exit {code}: {line.strip()}")
 
 
 def python_build(name, root):

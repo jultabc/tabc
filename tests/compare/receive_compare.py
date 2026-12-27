@@ -414,11 +414,7 @@ def killed(rust):
     cut = lent = 0
     took = None
     for number in range(KILLS):
-        world.port = harness.server_harness.free_port()
-        process = subprocess.Popen([*world.server.tabd, "--port", str(world.port)], env=world._env(world.server, "server", {}), stdout=subprocess.PIPE, text=True)
-        while "listening" not in (line := process.stdout.readline()):
-            if not line:
-                raise harness.Unmeasured(f"the server did not start again after {number} kills")
+        process = harness.listening(world)
         world.epoch, answer = int(time.time()), []
         asking = threading.Thread(target=lambda: answer.append(exchange(world.port, [signed(world, "d", "GET", "/pull?node=d&limit=50")])))
         began = time.monotonic()
