@@ -53,13 +53,15 @@ pub fn find(processes: &impl Processes) -> Route {
             streams.contains(&true),
         )
     };
-    let proved = own().is_some_and(|before| {
-        terminal_behind(adapter, &target).as_ref() == Some(&before) && own() == Some(before)
-    });
-    match proved {
+    match leads_here(own, || terminal_behind(adapter, &target)) {
         true => Route::Proved { adapter, target },
         false => Route::Unproved,
     }
+}
+
+/// Whether the terminal of this process is the one behind the target, and still is afterwards.
+fn leads_here(own: impl Fn() -> Option<String>, behind: impl FnOnce() -> Option<String>) -> bool {
+    own().is_some_and(|before| behind().as_ref() == Some(&before) && own() == Some(before))
 }
 
 /// The adapter and the target the environment names.
@@ -187,6 +189,7 @@ end tell
 mod tests {
     use super::*;
     use crate::process::made_up::MadeUp;
+    use std::cell::RefCell;
 
     const TTY: &str = "ttys001";
     const FRONT: i32 = 10;
@@ -233,6 +236,21 @@ mod tests {
         for (n, change) in changes.iter().enumerate() {
             assert_eq!(of(*change, false), None, "change {n}");
         }
+    }
+
+    #[test]
+    fn a_terminal_that_changes_meanwhile_is_not_proved() {
+        let leads = |answers: [Option<&'static str>; 2], behind: Option<&str>| {
+            let answers = RefCell::new(answers.into_iter());
+            let own = || answers.borrow_mut().next()?.map(String::from);
+            leads_here(own, || behind.map(String::from))
+        };
+        let (here, other) = (Some(TTY), Some("ttys002"));
+        assert!(leads([here, here], here));
+        assert!(!leads([here, other], here));
+        assert!(!leads([here, None], here));
+        assert!(!leads([here, here], other));
+        assert!(!leads([None, None], None));
     }
 
     #[test]

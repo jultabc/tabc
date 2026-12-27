@@ -11,11 +11,12 @@ use crate::options::Given;
 use crate::print::Printed;
 use crate::python;
 use crate::refusal::{code_line, explain};
-use crate::{refusal, system, tac_lookup};
+use crate::{refusal, tac_lookup};
 use serde_json::{json, Map, Value};
 use std::fmt::Display;
 use std::fs;
 use tabc_core::random;
+use tabc_core::system;
 use tabc_core::text::strip;
 
 /// The exit code of a check whose message would be refused.

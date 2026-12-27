@@ -1,15 +1,23 @@
 //! What a command says to the one who started it. The exit code tells the outcome, also when
-//! nobody can read the words.
+//! nobody reads the words: a reader that takes nothing is not waited for longer than `Outlet` does.
 
+use crate::outlet::Outlet;
 use std::fmt::Display;
-use std::io::{self, Write};
+use std::io;
+use std::os::fd::AsFd;
 
 /// Writes a line to standard output.
 pub fn result(line: impl Display) {
-    let _ = writeln!(io::stdout().lock(), "{line}");
+    say(io::stdout(), line);
 }
 
 /// Writes a line to standard error.
 pub fn problem(line: impl Display) {
-    let _ = writeln!(io::stderr().lock(), "{line}");
+    say(io::stderr(), line);
+}
+
+fn say(stream: impl AsFd, line: impl Display) {
+    if let Ok(outlet) = Outlet::new(stream) {
+        let _ = outlet.write(&format!("{line}\n"));
+    }
 }

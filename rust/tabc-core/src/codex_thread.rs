@@ -195,7 +195,7 @@ fn home() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::made_up::MadeUp;
+    use crate::process::made_up::{MadeUp, Replaced};
 
     const HELPER: &str = "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.1/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)";
     const MANAGED_FILE: &str = "/people/u/.codex/packages/standalone/releases/0.180.0-x/bin/codex";
@@ -230,8 +230,11 @@ mod tests {
         all
     }
 
-    fn is_in(all: &MadeUp) -> bool {
-        in_codex(all, OWN, all.0[&OWN].session, || Some("/people/u".into())).is_some()
+    fn is_in(all: &impl Processes) -> bool {
+        in_codex(all, OWN, all.session(OWN).unwrap(), || {
+            Some("/people/u".into())
+        })
+        .is_some()
     }
 
     /// Whether it still counts after a change.
@@ -284,6 +287,20 @@ mod tests {
         ];
         for (n, change) in changes.iter().enumerate() {
             assert!(!after(managed(), *change), "change {n}");
+        }
+    }
+
+    #[test]
+    fn a_server_that_is_replaced_meanwhile_does_not_count() {
+        for all in [desktop(), managed()] {
+            let after = |change: fn(&mut MadeUp)| {
+                let mut later = all.clone();
+                change(&mut later);
+                is_in(&Replaced::new(all.clone(), SERVE, later))
+            };
+            assert!(after(|_| {}));
+            assert!(!after(|all| all.one(SERVE).arguments.push("x".into())));
+            assert!(!after(|all| drop(all.0.remove(&SERVE))));
         }
     }
 

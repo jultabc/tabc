@@ -1,6 +1,5 @@
 //! Folders and files opened one name at a time from an open folder, never through a link.
 
-use crate::system::checked;
 use std::ffi::CString;
 use std::fs::File;
 use std::io;
@@ -8,6 +7,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use tabc_core::new_file::OWNER_ONLY;
+use tabc_core::system::checked;
 
 const FOLDER: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
 

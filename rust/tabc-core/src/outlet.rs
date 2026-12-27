@@ -1,4 +1,5 @@
-//! Standard output that tells whether the reader took what was written.
+//! Standard output or standard error that waits only so long for the reader, and tells whether it
+//! took what was written.
 //!
 //! A pipe or a socket holds what was written until the reader takes it. Of a file or a terminal,
 //! written is taken.
@@ -29,18 +30,18 @@ enum Kind {
     Other,
 }
 
-/// Standard output. A thread of its own writes. When a write blocks, this one can stop waiting;
-/// the program then ends with the write undone.
+/// A stream to write to. A thread of its own writes. When a write blocks, this one can stop
+/// waiting; the program then ends with the write undone.
 pub struct Outlet {
     file: File,
     kind: Kind,
     pieces: Sender<Vec<u8>>,
-    written: Receiver<io::Result<()>>,
+    done: Receiver<io::Result<()>>,
 }
 
 impl Outlet {
-    pub fn new() -> io::Result<Outlet> {
-        let file = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    pub fn new(stream: impl AsFd) -> io::Result<Outlet> {
+        let file = File::from(stream.as_fd().try_clone_to_owned()?);
         let info = file.metadata()?.file_type();
         let kind = match (info.is_fifo(), info.is_socket()) {
             (true, _) => Kind::Pipe,
@@ -49,10 +50,10 @@ impl Outlet {
         };
         let mut writer = file.try_clone()?;
         let (pieces, waiting) = mpsc::channel::<Vec<u8>>();
-        let (done, written) = mpsc::channel();
+        let (tell, done) = mpsc::channel();
         thread::spawn(move || {
             for piece in waiting {
-                if done.send(writer.write_all(&piece)).is_err() {
+                if tell.send(writer.write_all(&piece)).is_err() {
                     break;
                 }
             }
@@ -61,19 +62,32 @@ impl Outlet {
             file,
             kind,
             pieces,
-            written,
+            done,
         })
     }
 
     /// Writes the text and waits until the reader has taken all that was written. The error is a
     /// sentence: the reader closed, took nothing for `TAKEN_WAIT`, or cannot be asked.
     pub fn give(&self, text: &str) -> Result<(), String> {
+        let mut watch = self.written(text)?;
+        while watch.look()? > 0 {
+            thread::sleep(PAUSE);
+        }
+        Ok(())
+    }
+
+    /// Writes the text, and does not wait until it is taken. The error is as that of `give`.
+    pub fn write(&self, text: &str) -> Result<(), String> {
+        self.written(text).map(|_| ())
+    }
+
+    fn written(&self, text: &str) -> Result<Watch<'_>, String> {
         let mut watch = Watch::new(self);
         for piece in text.as_bytes().chunks(PIECE) {
-            let gone = || "standard output cannot be written".to_string();
+            let gone = || "nothing can be written".to_string();
             self.pieces.send(piece.to_vec()).map_err(|_| gone())?;
             loop {
-                match self.written.recv_timeout(PAUSE) {
+                match self.done.recv_timeout(PAUSE) {
                     Ok(Ok(())) => break,
                     Ok(Err(e)) => return Err(crate::system::why(&e)),
                     Err(RecvTimeoutError::Timeout) => watch.look()?,
@@ -82,10 +96,7 @@ impl Outlet {
             }
             watch.since = Instant::now();
         }
-        while watch.look()? > 0 {
-            thread::sleep(PAUSE);
-        }
-        Ok(())
+        Ok(watch)
     }
 }
 

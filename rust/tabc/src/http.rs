@@ -1,11 +1,11 @@
 //! One HTTP request on a connection of its own.
 
-use crate::system;
 use std::error::Error;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
+use tabc_core::system;
 
 /// How long one step of a request waits: connecting, or one read or write.
 const STEP: Duration = Duration::from_secs(40);

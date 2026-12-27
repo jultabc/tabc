@@ -277,6 +277,7 @@ mod system {
 #[cfg(test)]
 pub mod made_up {
     use super::*;
+    use std::cell::Cell;
     use std::collections::HashMap;
 
     /// Each with its session and the file its standard input is.
@@ -314,6 +315,53 @@ pub mod made_up {
 
         pub fn one(&mut self, pid: i32) -> &mut One {
             self.0.get_mut(&pid).unwrap()
+        }
+    }
+
+    /// Processes that are others from the second look at one of them on.
+    pub struct Replaced {
+        first: MadeUp,
+        pid: i32,
+        later: MadeUp,
+        looks: Cell<usize>,
+    }
+
+    impl Replaced {
+        pub fn new(first: MadeUp, pid: i32, later: MadeUp) -> Replaced {
+            let looks = Cell::new(0);
+            Replaced {
+                first,
+                pid,
+                later,
+                looks,
+            }
+        }
+
+        fn now(&self) -> &MadeUp {
+            match self.looks.get() > 1 {
+                true => &self.later,
+                false => &self.first,
+            }
+        }
+    }
+
+    impl Processes for Replaced {
+        fn row(&self, pid: i32) -> Option<Row> {
+            self.looks
+                .update(|looks| looks + usize::from(pid == self.pid));
+            self.now().row(pid)
+        }
+        fn arguments(&self, pid: i32) -> Option<Vec<OsString>> {
+            self.now().arguments(pid)
+        }
+        fn executable(&self, pid: i32) -> Option<PathBuf> {
+            self.now().executable(pid)
+        }
+        fn session(&self, pid: i32) -> Option<i32> {
+            self.now().session(pid)
+        }
+        fn input(&self, pid: i32) -> Option<PathBuf> {
+            self.now().input(pid)
         }
     }
 

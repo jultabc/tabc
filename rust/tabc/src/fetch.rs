@@ -5,7 +5,6 @@
 
 use crate::folder::{chain_of, names, Folder};
 use crate::letter::make::MAX_FILE_BYTES;
-use crate::system;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -16,6 +15,7 @@ use std::path::{Path, PathBuf};
 use tabc_core::canonical::hex;
 use tabc_core::paths::without_links;
 use tabc_core::random::hexadecimal;
+use tabc_core::system;
 
 const OTHER_SIZE: &str = "size differs from the letter";
 const TEMP_PREFIX: &str = ".tabc-part-";

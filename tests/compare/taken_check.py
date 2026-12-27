@@ -12,8 +12,11 @@ socket, empty or with bytes of another program in it.
 3. The reader takes a part, or nothing, and keeps the pipe open: exit 1 after the time limit, and
    only what was taken whole is marked. Once with a pipe that another program filled.
 4. The output is a file: all are marked.
-5. Standard error goes into the same pipe or socket, and the reader closes: as in 1.
-6. Nobody reads standard error, or standard output of tabd: the exit code is the same.
+5. Standard error goes into the same pipe or socket: as in 1, and as in 3 with twice the time.
+6. Nobody reads standard error, or standard output of tabd, because the reader closed or because
+   the pipe is full: the exit code is the same. When it is read only after the end, the words are the
+   same too, and the end does not wait for that.
+7. Nobody reads the log of tabd, a full pipe: it serves, and what is read afterwards is the log.
 
 Exit codes: 0 all hold, 1 one of them does not, 2 something could not be run.
 
@@ -29,7 +32,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.request
 
 import harness
 from client_compare import state_home
@@ -45,6 +50,7 @@ OTHERS = (0, 5_000)
 LETTERS = 3
 WAIT_SEC = 5  # TAKEN_WAIT of outlet.rs
 LONGER_SEC = 4
+LOGGED = 20
 WORKERS = 24
 SLOW_PIECE, SLOW_PAUSE_SEC = 2_000, 0.002
 STEADY_LENGTH, STEADY_PIECE, STEADY_PAUSE_SEC = 7_000, 1_000, 0.9  # each letter over WAIT_SEC, and none fills a socket
@@ -115,7 +121,9 @@ def one(home, kind, length, other, size, stays=False, merged=False, **how):
             err = (run.communicate(timeout=harness.COMMAND_TIMEOUT_SEC)[1] or b"").decode("utf-8")
         except subprocess.TimeoutExpired as e:
             run.kill()
-            raise harness.Unmeasured(f"no end: {kind} {length} {other} {size}") from e
+            run.communicate()
+            os.close(reader)
+            return None, b"", 0, f"no end: {kind} {length} {other} {size}", time.monotonic() - began
         if stays:
             os.close(reader)
     return run.returncode, got, sum(state == "READ" for _, state in post.marks), err, time.monotonic() - began
@@ -141,22 +149,67 @@ def unread_words(work):
     }
     found = []
     for name, (command, args, server) in lines.items():
-        def ended(shut):
+        def ended(shut, is_full=False, is_late=False):
             os.chmod(home, 0o755 if "open to others" in name else 0o700)
             reader, writer = os.pipe()
-            os.close(reader)
+            if is_full:
+                fill(writer)
+            elif not is_late:
+                os.close(reader)
             to = {**{"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}, **({shut: writer} if shut else {})}
             with Fixed(server if callable(server) else answered(200, {})) as fixed:
                 url = fixed.url if callable(server) else server
-                done = subprocess.run([*command, *args], env=environment(home, url), stdin=subprocess.DEVNULL, timeout=harness.COMMAND_TIMEOUT_SEC, **to)
-            os.close(writer)
-            return done
+                try:
+                    done = subprocess.run([*command, *args], env=environment(home, url), stdin=subprocess.DEVNULL, timeout=WAIT_SEC - 1 if is_late else harness.COMMAND_TIMEOUT_SEC, **to)
+                    if is_late:
+                        setattr(done, shut, os.read(reader, 65_536))
+                    return done
+                except subprocess.TimeoutExpired:
+                    return subprocess.CompletedProcess(args, None)
+                finally:
+                    os.close(writer)
+                    if is_full or is_late:
+                        os.close(reader)
 
         shut = "stdout" if name == "tabd, help" else "stderr"
-        read, unread = ended(None), ended(shut)
-        right = getattr(read, shut) != b"" and read.returncode == unread.returncode and read.returncode in (0, 1, 2)
-        found.append((f"unread: {name}", "" if right else f"{read} {unread}"))
+        read = ended(None)
+        for why, unread in (("closed", ended(shut)), ("full", ended(shut, is_full=True))):
+            right = getattr(read, shut) != b"" and read.returncode == unread.returncode and read.returncode in (0, 1, 2)
+            found.append((f"unread, {why}: {name}", "" if right else f"{read} {unread}"))
+        late = ended(shut, is_late=True)
+        same = [(done.returncode, done.stdout, done.stderr) for done in (read, late)]
+        found.append((f"read after the end: {name}", "" if same[0] == same[1] else f"{read} {late}"))
     return found
+
+
+def unread_log(work):
+    """[(name, problem)] of part 7."""
+    port, (reader, writer) = harness.server_harness.free_port(), os.pipe()
+    filled = fill(writer)
+    env = environment(state_home(work, "log"), f"http://127.0.0.1:{port}")
+    process = subprocess.Popen([program("tabd"), "--port", str(port)], env=env, stdin=subprocess.DEVNULL, stdout=writer, stderr=writer)
+    os.close(writer)
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    answered_at, until = [], time.monotonic() + LONGER_SEC
+    while len(answered_at) < LOGGED and time.monotonic() < until and process.poll() is None:
+        try:
+            with direct.open(f"http://127.0.0.1:{port}/health", timeout=LONGER_SEC) as answer:
+                answered_at += [time.monotonic()] if answer.status == 200 else []
+        except OSError:
+            time.sleep(0.02)
+    if len(answered_at) < LOGGED:
+        harness.server_harness.stop(process)
+        os.close(reader)
+        return [("the log is a full pipe", f"{len(answered_at)} of {LOGGED} answers")]
+    late = threading.Timer(LONGER_SEC, process.kill)
+    late.start()
+    text = take(reader, filled)[filled:]
+    while b"left out" not in text and (more := os.read(reader, 65_536)):
+        text += more
+    late.cancel()
+    harness.server_harness.stop(process)
+    os.close(reader)
+    return [("the log is a full pipe", "" if b"left out" in text else repr(text))]
 
 
 def main():
@@ -200,11 +253,16 @@ def main():
             steady = {"piece": STEADY_PIECE, "pause": STEADY_PAUSE_SEC}
             taken = [(*place, how) for place in places for how in ({}, slow)] + [(kind, STEADY_LENGTH, 0, steady) for kind in kinds]
             found = [*pool.map(cut, cuts), *pool.map(all_taken, taken)]
-            def merged(place):
-                code, _, marked, _, _ = one(home, *place, 0, MERGED_TAKEN, merged=True)
-                return f"{place}, with standard error", "" if (code, marked) == (1, 0) else f"exit {code}, {marked} marked"
 
-            found += [*pool.map(merged, [(kind, length) for kind in kinds for length in LENGTHS if length > MERGED_TAKEN]), *unread_words(work)]
+            def merged(case):
+                kind, length, other, size, stays = case
+                code, _, marked, _, took = one(home, kind, length, other, size, stays, merged=True)
+                right = (code, marked) == (1, 0) and (2 * WAIT_SEC if stays else 0) <= took < 2 * WAIT_SEC + LONGER_SEC
+                return f"{case}, with standard error", "" if right else f"exit {code}, {marked} marked, {took:.1f} s"
+
+            together = [(kind, length, 0, MERGED_TAKEN, False) for kind in kinds for length in LENGTHS if length > MERGED_TAKEN]
+            together += [("pipe", length, "full", None, True) for length in LENGTHS] + [("socket", LENGTHS[-1], 0, 0, True)]
+            found += [*pool.map(merged, together), *unread_words(work), *unread_log(work)]
             for length in LENGTHS:
                 post = Post(letters(length))
                 path = os.path.join(work, f"out{length}")

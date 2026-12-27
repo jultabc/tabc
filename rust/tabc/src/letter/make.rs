@@ -2,7 +2,6 @@
 
 use super::rules::{FILE, IMAGE, MAX_ATTACHMENTS};
 use super::{judge, mime, parse, rules, Judged, V1};
-use crate::system;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
@@ -10,6 +9,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use tabc_core::canonical::hex;
 use tabc_core::letter::BODY_BYTES_MAX;
+use tabc_core::system;
 
 /// The largest file that a letter names; a larger one cannot be fetched.
 pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;

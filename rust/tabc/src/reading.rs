@@ -7,13 +7,14 @@ use crate::fields::{list, need, need_text, short_id, shown, some, start, ID_SHOW
 use crate::http::{NO_JSON, NO_UTF_8};
 use crate::letter::view::{render, TRAILER};
 use crate::options::Given;
-use crate::outlet::Outlet;
 use crate::print::Printed;
 use crate::python;
 use crate::refusal::failed;
 use crate::status::NOT_CLEAR;
 use serde_json::{json, Map, Value};
+use std::io;
 use tabc_core::consts::TITLES_MOST;
+use tabc_core::outlet::Outlet;
 use tabc_core::say;
 use tabc_core::states::{CLAIMED, INJECTED, READ, SETTLED};
 
@@ -36,7 +37,7 @@ struct Shown {
 
 impl Shown {
     fn new() -> Result<Shown, Ending> {
-        let outlet = Outlet::new()
+        let outlet = Outlet::new(io::stdout())
             .map_err(|e| Ending::because(FAILED, format!("standard output cannot be used: {e}")))?;
         Ok(Shown {
             outlet,
