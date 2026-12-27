@@ -1,4 +1,7 @@
-//! The characters that Unicode 14 did not have and a later version does.
+//! The kinds of characters as Unicode 14 has them.
+
+use icu_properties::props::GeneralCategory;
+use icu_properties::CodePointMapData;
 
 /// Runs of characters, first and last, in order. Each run is unassigned in Unicode 14 from end to
 /// end; some of its characters have since been assigned.
@@ -92,8 +95,16 @@ const RUNS: &[(u32, u32)] = &[
     (0x3134b, 0xe0000),
 ];
 
+/// The kind of a character; unassigned when only a later version has it.
+pub fn category(c: char) -> GeneralCategory {
+    match is_newer(c) {
+        true => GeneralCategory::Unassigned,
+        false => CodePointMapData::<GeneralCategory>::new().get(c),
+    }
+}
+
 /// Whether `c` is in one of the runs.
-pub fn is_newer(c: char) -> bool {
+fn is_newer(c: char) -> bool {
     let c = u32::from(c);
     let after = RUNS.partition_point(|&(first, _)| first <= c);
     after > 0 && c <= RUNS[after - 1].1

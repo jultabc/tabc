@@ -7,7 +7,7 @@ use super::node_route::{
 use super::receive::is_removed;
 use super::Writer;
 use crate::clock;
-use crate::consts::PROTOCOL_VERSION;
+use crate::consts::{PROTOCOL_VERSION, ROUTE_MADE};
 use crate::error::CoreError;
 use crate::key::is_safe_node_id;
 use crate::text::python_repr;
@@ -273,7 +273,7 @@ fn said(
     } = asked.route;
     if let (Some(claim), Some(adapter)) = (claim, adapter) {
         let auto_enter = if claim.auto_enter { "on" } else { "off" };
-        text += &format!(", route={adapter}, auto_enter={auto_enter}");
+        text += &format!(", {ROUTE_MADE}{adapter}, auto_enter={auto_enter}");
         if !claim.owners.is_empty() {
             text += &format!(" (took over route from: {})", claim.owners.join(", "));
         }

@@ -21,6 +21,21 @@ pub const MAX_PORT_DIGITS: usize = 5;
 /// The rules of the messages between tabd and its clients.
 pub const PROTOCOL_VERSION: &str = "tabus.v1";
 
+/// The headers that sign a request: the node, the time and the signature.
+pub const SIGNING_HEADERS: [&str; 3] = ["X-Node", "X-Node-Ts", "X-Node-Sig"];
+
+/// The error for a path that tabd does not know.
+pub const NO_PATH: &str = "not found";
+
+/// The code of a refusal whose shortened id fits several messages.
+pub const REPLY_TARGET_AMBIGUOUS: &str = "REPLY_TARGET_AMBIGUOUS";
+
+/// What a registration says of an automatic Enter setting that was not given.
+pub const SAME_ROUTE_KEPT: &str = "preserve-same-route";
+
+/// Stands before the adapter in the sentence of a registration that made a route.
+pub const ROUTE_MADE: &str = "route=";
+
 /// Exit codes: refused, trying again gives the same; and refused for now, trying again may work.
 pub const EXIT_REFUSED: u8 = 2;
 pub const EXIT_TRY_AGAIN: u8 = 75;

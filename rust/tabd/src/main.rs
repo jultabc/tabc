@@ -10,7 +10,6 @@ mod answer;
 mod changes;
 mod doorbell;
 mod gate;
-mod home;
 mod length;
 mod limits;
 mod lock;
@@ -18,13 +17,11 @@ mod log;
 mod options;
 mod presence;
 mod query;
-mod random;
 mod reading;
 mod reads;
 mod receive;
 mod registering;
 mod request;
-mod ring;
 mod routes;
 mod send;
 mod serve;
@@ -50,6 +47,7 @@ use tabc_core::consts::{EXIT_REFUSED, EXIT_TRY_AGAIN};
 use tabc_core::environment;
 use tabc_core::error::CoreError;
 use tabc_core::ledger::{self, Ledger, Place};
+use tabc_core::state_home;
 use wake::Wake;
 
 const EXIT_FAILED: u8 = 1;
@@ -100,7 +98,9 @@ fn run(options: &Options) -> Result<(), NotStarted> {
     };
     let listener = listen(&options.bind, port)?;
     let address = listener.local_addr().map_err(failed)?;
-    home::prepare(&paths.dir).map_err(failed)?;
+    if let Some(changed) = state_home::prepare(&paths.dir).map_err(failed)? {
+        eprintln!("tabd: {changed}");
+    }
     let held = lock::hold(&paths.ledger)?;
     let (_open, place) = checked(&held)?;
     let wake = Arc::new(Wake::new(&paths.dir, address.port(), place.clone()).map_err(failed)?);

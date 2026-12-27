@@ -13,10 +13,15 @@ pub const CLAIMED: &str = "CLAIMED";
 /// The state of a delivery that was opened and not yet marked read.
 pub const INJECTED: &str = "INJECTED";
 
-/// The states of a message that was dealt with: marked read, and then done.
-const READ: &str = "READ";
+/// The state of a message that was marked read.
+pub const READ: &str = "READ";
+/// The state of one that is done.
 const PROCESSED: &str = "PROCESSED";
+/// The states of a message that was dealt with.
 pub const SETTLED: &[&str] = &[READ, PROCESSED];
+
+/// The states a message reaches once it was opened, in the order they follow each other.
+pub const OPENED: &[&str] = &[INJECTED, READ, PROCESSED];
 
 /// The state of a delivery that is not handed out: too many tries, or a message with a fault.
 pub const DEAD: &str = "DEAD";
@@ -74,7 +79,11 @@ mod tests {
     fn no_other_source_writes_a_state_as_text() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut found = Vec::new();
-        for src in [manifest.join("src"), manifest.join("../tabd/src")] {
+        for src in [
+            manifest.join("src"),
+            manifest.join("../tabd/src"),
+            manifest.join("../tabc/src"),
+        ] {
             sources(&src, &mut found);
         }
         assert!(found.len() > 10, "no sources were found");

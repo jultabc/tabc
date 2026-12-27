@@ -1,10 +1,7 @@
 //! The files that wake a waiting session: one for each node that asked, rewritten while it waits.
 
-use crate::home::{MODE as DIR_MODE, OF_OTHERS};
 use crate::log;
-use crate::random;
 use crate::reads::status_answer;
-use crate::ring;
 use crate::serve;
 use crate::user;
 use serde_json::{json, Value};
@@ -17,20 +14,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
-use tabc_core::canonical::hex_sha256;
 use tabc_core::error::CoreError;
 use tabc_core::ledger::Place;
+use tabc_core::random;
+use tabc_core::ring;
+use tabc_core::state_home::{MODE as DIR_MODE, OF_OTHERS};
 use tabc_core::states::UNOPENED;
+use tabc_core::wake_marker::{self, Marker, DIR_NAME};
 
-/// The rules of the line in a file.
-const VERSION: &str = "v4";
-
-/// The directory below the state directory that holds one directory for each port.
-const DIR_NAME: &str = "wake";
 const FILE_MODE: u32 = 0o600;
-
-/// How many characters of the hash of a node name its file has.
-const NAME_CHARS: usize = 32;
 
 /// Random bytes in the mark of one start of the server, and in the name of a new file.
 const BOOT_BYTES: usize = 8;
@@ -71,12 +63,11 @@ struct Counted {
 impl Wake {
     /// Takes the state directory, the port and the ledger of the server.
     pub fn new(state_dir: &Path, port: u16, ledger: Place) -> io::Result<Wake> {
-        let wake_dir = state_dir.join(DIR_NAME);
         Ok(Wake {
             ledger,
-            port_dir: wake_dir.join(port.to_string()),
+            port_dir: wake_marker::port_dir(state_dir, port),
             shown_dir: format!("{DIR_NAME}/{port}"),
-            wake_dir,
+            wake_dir: state_dir.join(DIR_NAME),
             boot: random::hexadecimal::<BOOT_BYTES>()?,
             owner: user::own(),
             count: status_answer,
@@ -160,12 +151,17 @@ impl Wake {
     fn record(&self, node: &str, waiting: &mut Waiting) -> Result<Counted, CoreError> {
         let status = (self.count)(&self.ledger, node)?;
         waiting.seq += 1;
-        let unread: i64 = UNOPENED
+        let unread: u64 = UNOPENED
             .iter()
-            .filter_map(|state| status["by_state"][state].as_i64())
+            .filter_map(|state| status["by_state"][state].as_u64())
             .sum();
         let ring = ring::in_one_line(status["ring"].as_str(), unread);
-        let line = format!("{VERSION} {} {} {unread} {ring}\n", self.boot, waiting.seq);
+        let line = Marker {
+            boot: self.boot.clone(),
+            seq: waiting.seq,
+            unread,
+        }
+        .line(&ring);
         let lean = self
             .write(node, &line)
             .map(|()| json!({"boot": self.boot, "seq": waiting.seq, "unread": unread}));
@@ -182,11 +178,11 @@ impl Wake {
                 ));
             }
         }
-        let name = &hex_sha256(node)[..NAME_CHARS];
+        let name = wake_marker::file_name(node);
         random::hexadecimal::<TMP_BYTES>()
             .and_then(|random| {
                 let new = self.port_dir.join(format!("{name}.{random}.tmp"));
-                replace(&new, &self.port_dir.join(name), line)
+                replace(&new, &self.port_dir.join(&name), line)
             })
             .map_err(|e| format!("write failed ({})", e.kind()))
     }
@@ -258,7 +254,7 @@ mod tests {
     }
 
     fn line_of(wake: &Wake, node: &str) -> String {
-        fs::read_to_string(wake.port_dir.join(&hex_sha256(node)[..NAME_CHARS])).unwrap()
+        fs::read_to_string(wake.port_dir.join(wake_marker::file_name(node))).unwrap()
     }
 
     #[test]

@@ -10,6 +10,7 @@ const HOME: &str = "HOME";
 const STATE_DIR: &str = "TABC_HOME";
 const LEDGER: &str = "TABC_DB";
 const DOORBELL_SPOOL: &str = "TABC_DOORBELL_SPOOL";
+const DOORBELL_LEDGER: &str = "DOORBELL_LEDGER";
 const DOORBELL_FAIL: &str = "TABC_DOORBELL_FAIL";
 pub const BUS_URL: &str = "TABC_BUS_URL";
 pub const DOORBELL_POLL_SEC: &str = "DOORBELL_POLL_SEC";
@@ -50,6 +51,12 @@ pub fn doorbell_spool(state_dir: &Path) -> PathBuf {
         },
         PathBuf::from,
     )
+}
+
+/// Takes the state directory; returns the ledger of the doorbell.
+pub fn doorbell_ledger(state_dir: &Path) -> PathBuf {
+    let usual = || state_dir.join("data").join("doorbell_ring.db");
+    env::var_os(DOORBELL_LEDGER).map_or_else(usual, PathBuf::from)
 }
 
 /// The setting that makes every doorbell fail, as it is written, when it is on.

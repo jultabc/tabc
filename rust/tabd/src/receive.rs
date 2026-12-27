@@ -4,7 +4,7 @@
 use crate::answer::Answer;
 use crate::changes::own_fields;
 use crate::limits::{PULL_HOLD, PULL_TICK};
-use crate::query::{self, whole_number};
+use crate::query;
 use crate::reads::OWN_MAILBOX_ONLY;
 use crate::request::Request;
 use crate::routes::Server;
@@ -14,6 +14,7 @@ use std::time::Instant;
 use tabc_core::clock;
 use tabc_core::fields::{Field, Fields, NULL};
 use tabc_core::ledger::{Claimed, Ledger, Opened, Writer};
+use tabc_core::number::whole_number;
 
 /// How many messages `/pull` gives when no limit is asked for, and at most.
 const PULL_DEFAULT: i64 = 10;

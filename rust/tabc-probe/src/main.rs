@@ -4,6 +4,7 @@
 
 mod dump;
 mod names;
+mod processes;
 mod settings;
 
 use std::collections::HashMap;
@@ -109,6 +110,7 @@ fn run(args: &[OsString]) -> Result<String, ExitCode> {
         "name-keys" => names::keys(need_path(&o, "--names")?).map_err(unreadable),
         "name-refusals" => names::refusals(need_path(&o, "--names")?).map_err(unreadable),
         "settings" => settings::read(need_path(&o, "--config")?).map_err(refused),
+        "processes" => processes::seen(need(&o, "--pids")?).ok_or(ExitCode::from(EXIT_USAGE)),
         "state-paths" => settings::state_paths().map_err(unreadable),
         _ => Err(ExitCode::from(EXIT_USAGE)),
     }

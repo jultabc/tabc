@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Check that the Rust `tabc read` marks READ only what the reader of its output took.
+
+A server made here gives three letters and counts the marks. The output goes into a pipe or a
+socket, empty or with bytes of another program in it.
+
+1. The reader takes a number of bytes chosen at random (SEED) and closes. A letter of which not
+   every byte was taken must stay unread; a letter must be marked when a byte of the next one was
+   taken; the exit code is 1.
+2. The reader takes everything, at once or slowly: all are marked, exit 0.
+3. The reader takes a part, or nothing, and keeps the pipe open: exit 1 after the time limit, and
+   only what was taken whole is marked. Once with a pipe that another program filled.
+4. The output is a file: all are marked.
+
+Exit codes: 0 all hold, 1 one of them does not, 2 something could not be run.
+
+Run: cargo build -p tabc --manifest-path rust/Cargo.toml
+     python3 tests/compare/taken_check.py
+"""
+
+import concurrent.futures
+import itertools
+import os
+import random
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+import harness
+from client_compare import state_home
+from client_sides import RUST, Fixed, environment
+from letters_compare import DIVIDER, Post, id_of, message
+from rust_probe import program
+
+EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
+SEED = 20261227
+LENGTHS = (300, 3_000, 20_000, 65_536)
+CUTS = 20
+OTHERS = (0, 5_000)
+LETTERS = 3
+WAIT_SEC = 5  # TAKEN_WAIT of outlet.rs
+LONGER_SEC = 4
+WORKERS = 24
+SLOW_PIECE, SLOW_PAUSE_SEC = 2_000, 0.002
+ARGS = ("read", "--node", "a")
+
+
+def ends(kind):
+    """(the end that reads, the end that writes) as file descriptors."""
+    if kind == "pipe":
+        return os.pipe()
+    one, two = socket.socketpair()
+    return one.detach(), two.detach()
+
+
+def fill(writer):
+    """Puts bytes into the pipe until no more go in; returns how many."""
+    os.set_blocking(writer, False)
+    put = 0
+    for size in (4096, 512, 1):
+        try:
+            while True:
+                put += os.write(writer, b"x" * size)
+        except BlockingIOError:
+            pass
+    os.set_blocking(writer, True)
+    return put
+
+
+def take(reader, size, piece=65_536, pause=0):
+    """Reads up to `size` bytes."""
+    got = b""
+    while len(got) < size:
+        more = os.read(reader, min(piece, size - len(got)))
+        if not more:
+            break
+        got += more
+        time.sleep(pause)
+    return got
+
+
+def letters(length):
+    return {id_of(n): message(n, chr(97 + n) * length) for n in range(LETTERS)}
+
+
+def whole_output(home, length):
+    """(all that is printed, where each letter ends in it)."""
+    with Fixed(Post(letters(length))) as server:
+        done = subprocess.run([*RUST, *ARGS], env=environment(home, server.url), capture_output=True, timeout=harness.COMMAND_TIMEOUT_SEC)
+    starts = [done.stdout.index(f"\n{DIVIDER}\nid      {id_of(n)}".encode()) for n in range(LETTERS)]
+    return done.stdout, [*starts[1:], done.stdout.index(b"\nread ")]
+
+
+def one(home, kind, length, other, size, stays=False, **how):
+    """Runs with a reader that takes `other` bytes of another program and `size` more. Returns
+    (exit code, what was taken, how many were marked READ, stderr, seconds)."""
+    post = Post(letters(length))
+    reader, writer = ends(kind)
+    with Fixed(post) as server:
+        other = fill(writer) if other == "full" else os.write(writer, b"x" * other) if other else 0
+        began = time.monotonic()
+        run = subprocess.Popen([*RUST, *ARGS], env=environment(home, server.url), stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE)
+        os.close(writer)
+        got = take(reader, other + size, **how)[other:] if size is not None else b""
+        if not stays:
+            os.close(reader)
+        try:
+            err = run.communicate(timeout=harness.COMMAND_TIMEOUT_SEC)[1].decode("utf-8")
+        except subprocess.TimeoutExpired as e:
+            run.kill()
+            raise harness.Unmeasured(f"no end: {kind} {length} {other} {size}") from e
+        if stays:
+            os.close(reader)
+    return run.returncode, got, sum(state == "READ" for _, state in post.marks), err, time.monotonic() - began
+
+
+def main():
+    if not os.path.isfile(program("tabc")):
+        print("no tabc built: cargo build -p tabc --manifest-path rust/Cargo.toml")
+        return EXIT_UNMEASURED
+    rng = random.Random(SEED)
+    try:
+        with tempfile.TemporaryDirectory(prefix="tabc-taken-") as work, concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+            home = state_home(work, "home")
+            whole = {length: whole_output(home, length) for length in LENGTHS}
+
+            def cut(case):
+                kind, length, other, size, stays = case
+                code, got, marked, err, took = one(home, kind, length, other, size, stays)
+                text, stops = whole[length]
+                least, most = sum(stop < len(got) for stop in stops), sum(stop <= len(got) for stop in stops)
+                name = f"{kind}, {length} bytes, {other} before, {size} taken{', kept open' if stays else ''}"
+                right = got == text[: len(got)] and least <= marked <= most and code == 1 and err.count("\n") == 1 and "stopped" in err
+                right = right and (WAIT_SEC <= took < WAIT_SEC + LONGER_SEC if stays else took < WAIT_SEC)
+                return name, "" if right else f"exit {code}, {marked} marked, {least} to {most} taken whole, {took:.1f} s, {err!r}"
+
+            def all_taken(case):
+                kind, length, other, how = case
+                text, _ = whole[length]
+                code, got, marked, err, _ = one(home, kind, length, other, len(text), **how)
+                # With the last byte taken the reader closes, maybe before the program looks.
+                right = got == text and marked == LETTERS and (code == 0 or "the reader closed" in err)
+                return f"{kind}, {length} bytes, {other} before, all taken {how}", "" if right else f"exit {code}, {marked} marked, {err!r}"
+
+            kinds = ("pipe", "socket")
+            places = list(itertools.product(kinds, LENGTHS, OTHERS))
+            cuts = [(*place, rng.randrange(whole[place[1]][1][-1]), False) for place in places for _ in range(CUTS)]
+            # Just before, at and just after the end of the first letter.
+            cuts += [(*place, whole[place[1]][1][0] + step, False) for place in places for step in (-1, 0, 1)]
+            cuts += [(kind, length, 0, size, True) for kind in kinds for length in LENGTHS for size in (0, 700, whole[length][1][0] - 1)]
+            cuts += [("pipe", length, "full", None, True) for length in LENGTHS]
+            slow = {"piece": SLOW_PIECE, "pause": SLOW_PAUSE_SEC}
+            found = [*pool.map(cut, cuts), *pool.map(all_taken, [(*place, how) for place in places for how in ({}, slow)])]
+            for length in LENGTHS:
+                post = Post(letters(length))
+                path = os.path.join(work, f"out{length}")
+                with Fixed(post) as server, open(path, "wb") as out:
+                    code = subprocess.run([*RUST, *ARGS], env=environment(home, server.url), stdout=out, timeout=harness.COMMAND_TIMEOUT_SEC).returncode
+                with open(path, "rb") as fh:
+                    text = fh.read()
+                marked = sum(state == "READ" for _, state in post.marks)
+                found.append((f"a file, {length} bytes", "" if (code, text, marked) == (0, whole[length][0], LETTERS) else f"exit {code}, {marked} marked"))
+    except harness.Unmeasured as e:
+        print(f"could not be measured: {e}")
+        return EXIT_UNMEASURED
+    wrong = [(name, problem) for name, problem in found if problem]
+    for name, problem in wrong:
+        print(f"  {name}\n      {problem}")
+    if wrong:
+        print(f"RESULT: {len(wrong)} of {len(found)} do not hold")
+        return EXIT_WRONG
+    print(f"RESULT: all {len(found)} hold")
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

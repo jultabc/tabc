@@ -1,9 +1,9 @@
-//! The doorbell line: one line built from a node's unread senders.
+//! The doorbell line: one line that says which mail of a node is unread.
 
+use crate::ledger::UnreadSender;
+use crate::text::is_blank;
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
-use tabc_core::ledger::UnreadSender;
-use tabc_core::text::is_blank;
 
 /// The line for mail that came to the node alone, and for mail that came through a tac.
 const RING: &str = "[dm] {unread} unread · from: {who}";
@@ -62,7 +62,7 @@ const NOT_SHOWN: &[RangeInclusive<char>] = &[
 
 /// Takes the doorbell line of a node and how many letters it has not opened; returns the line when
 /// it can be shown as one line, else one that names the number alone.
-pub fn in_one_line(ring: Option<&str>, unopened: i64) -> String {
+pub fn in_one_line(ring: Option<&str>, unopened: u64) -> String {
     let hidden = |c: char| NOT_SHOWN.iter().any(|range| range.contains(&c));
     ring.filter(|text| {
         !is_blank(text) && text.chars().count() <= SHOWN_MAX && !text.contains(hidden)

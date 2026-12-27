@@ -29,7 +29,7 @@ OWN_GROUP_CALLS = {"setsid", "setpgid", "setpgrp"}
 OWN_GROUP_ARGUMENTS = {"start_new_session", "process_group", "preexec_fn"}
 
 
-PROGRAM, OTHER = compare_all.PROGRAMS  # their names
+PROGRAM, *OTHERS = compare_all.PROGRAMS  # their names
 
 
 def artifact(executable, name=PROGRAM):
@@ -45,9 +45,9 @@ def builds(*said):
 
 
 LIBRARY = artifact(None, "tabc_core")
-BESIDE = artifact(sys.executable, OTHER)
+BESIDE = [artifact(sys.executable, name) for name in OTHERS]
 FINISHED = json.dumps({"reason": "build-finished", "success": True})
-BUILT = builds(LIBRARY, artifact(sys.executable), BESIDE, FINISHED)
+BUILT = builds(LIBRARY, artifact(sys.executable), *BESIDE, FINISHED)
 
 HOLDS = "print('RESULT: 0 wrong')"
 DIFFERS = "print('RESULT: 1 wrong'); raise SystemExit(1)"
@@ -162,7 +162,7 @@ class All(unittest.TestCase):
     def test_no_built_program_runs_nothing(self):
         ran = os.path.join(self.directory, "ran")
         self.write(one=f"open({ran!r}, 'w'); {HOLDS}")
-        self.assertEqual(self.answer({"one.py": LIMIT}, build=builds(BESIDE))[0], 2)
+        self.assertEqual(self.answer({"one.py": LIMIT}, build=builds(*BESIDE))[0], 2)
         for name, said in (
             ("nothing said", [""]),
             ("only another program", [LIBRARY, FINISHED]),
@@ -174,7 +174,7 @@ class All(unittest.TestCase):
             ("not JSON", [artifact(sys.executable), "warning"]),
         ):
             with self.subTest(name):
-                self.assertEqual(self.answer({"one.py": LIMIT}, build=builds(*said, BESIDE))[0], 2)
+                self.assertEqual(self.answer({"one.py": LIMIT}, build=builds(*said, *BESIDE))[0], 2)
                 self.assertFalse(os.path.exists(ran))
 
     def test_a_missing_module_is_not_measured(self):
@@ -196,7 +196,7 @@ class All(unittest.TestCase):
 
     def test_comparisons_run_the_program_just_built(self):
         """An older one in cargo's usual place, or one named by the caller, is not used."""
-        built = {name: os.path.join(self.directory, "elsewhere-" + name) for name in (PROGRAM, OTHER)}
+        built = {name: os.path.join(self.directory, "elsewhere-" + name) for name in compare_all.PROGRAMS}
         for path in built.values():
             with open(path, "wb"):
                 pass

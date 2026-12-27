@@ -4,17 +4,15 @@
 use crate::log;
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tabc_core::clock;
 use tabc_core::error::CoreError;
 use tabc_core::fields::{Field, Fields, NULL};
 use tabc_core::ledger::{Activity, Ledger, Place, Seen, Writer};
-use tabc_core::text::strip;
+use tabc_core::program::{run, Failure, SCRIPT_RUNNER};
+use tabc_core::text::{lines, strip};
 
 /// The AppleScript that lists every terminal tab with whether it is working: one line for each,
 /// its name, a tab, `true` or `false`.
@@ -30,10 +28,8 @@ end repeat
 return out
 end tell"#;
 
-/// The program that runs the script, how long it may take, and how often it is looked at.
-const PROBE_PROGRAM: &str = "osascript";
+/// How long the script may take.
 const PROBE_LIMIT: Duration = Duration::from_secs(3);
-const PROBE_POLL: Duration = Duration::from_millis(10);
 
 /// Most characters of a failed query's error text that are kept.
 const REASON_MAX: usize = 120;
@@ -110,7 +106,7 @@ fn terminal_readings() -> Vec<Reading> {
     };
     let at = clock::now_iso();
     let mut found = Vec::new();
-    for line in lines_of(&output) {
+    for line in lines(&output) {
         let Some((name, working)) = line.split_once('\t') else {
             continue;
         };
@@ -130,49 +126,26 @@ fn terminal_readings() -> Vec<Reading> {
 }
 
 /// Runs the terminal query once; returns what it printed. The error is a sentence for the log:
-/// the program did not start, did not end within `PROBE_LIMIT` (and was ended), failed, or printed
-/// text that is not UTF-8.
+/// the program did not start, did not end within `PROBE_LIMIT` (and was ended), could not be
+/// awaited or read, failed, or printed text that is not UTF-8.
 fn terminal_output() -> Result<String, String> {
-    let mut child = Command::new(PROBE_PROGRAM)
-        .args(["-e", ITERM_PROBE])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("could not run the terminal query: {e}"))?;
-    let (stdout, stderr) = (collect(child.stdout.take()), collect(child.stderr.take()));
-    let deadline = Instant::now() + PROBE_LIMIT;
-    let too_slow = || {
-        format!(
+    let ended = run(SCRIPT_RUNNER, &["-e", ITERM_PROBE], PROBE_LIMIT).map_err(|e| match e {
+        Failure::NotStarted(e) => format!("could not run the terminal query: {e}"),
+        Failure::TooSlow => format!(
             "terminal query took more than {} seconds",
             PROBE_LIMIT.as_secs()
-        )
-    };
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(PROBE_POLL),
-            Ok(None) => {
-                end(&mut child);
-                return Err(too_slow());
-            }
-            Err(e) => {
-                end(&mut child);
-                return Err(format!("could not wait for the terminal query: {e}"));
-            }
+        ),
+        Failure::NotAwaited(e) => format!("could not wait for the terminal query: {e}"),
+        Failure::Unread(e) => {
+            format!("the answer of the terminal query cannot be read: {e}")
         }
-    };
-    let left = || deadline.saturating_duration_since(Instant::now());
-    let (Ok(out), Ok(err)) = (stdout.recv_timeout(left()), stderr.recv_timeout(left())) else {
-        return Err(too_slow());
-    };
-    let unread = |e: io::Error| format!("the answer of the terminal query cannot be read: {e}");
-    let (out, err) = (out.map_err(unread)?, err.map_err(unread)?);
-    let (Ok(out), Ok(err)) = (String::from_utf8(out), String::from_utf8(err)) else {
+    })?;
+    let (Ok(out), Ok(err)) = (String::from_utf8(ended.out), String::from_utf8(ended.err)) else {
         return Err("terminal query printed text that is not UTF-8".to_string());
     };
-    if !status.success() {
-        let code = status
+    if !ended.status.success() {
+        let code = ended
+            .status
             .code()
             .map_or("signal".to_string(), |c| c.to_string());
         let reason: String = strip(&err).chars().take(REASON_MAX).collect();
@@ -184,50 +157,6 @@ fn terminal_output() -> Result<String, String> {
         return Err(format!("terminal query failed (code {code}): {reason}"));
     }
     Ok(out)
-}
-
-/// Takes a pipe; returns what will be read from it to its end, or why it could not be, in
-/// another thread.
-fn collect(pipe: Option<impl Read + Send + 'static>) -> Receiver<io::Result<Vec<u8>>> {
-    let (send, receive) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let read = match pipe {
-            Some(mut pipe) => pipe.read_to_end(&mut bytes).map(|_| bytes),
-            None => Err(io::Error::other("no pipe")),
-        };
-        // Dropped when nothing waits for it any more.
-        let _ = send.send(read);
-    });
-    receive
-}
-
-/// Ends a process and collects it.
-fn end(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Takes text; returns its lines the way Python's `str.splitlines` cuts them.
-fn lines_of(text: &str) -> Vec<&str> {
-    const CUTS: &str = "\n\r\u{b}\u{c}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}";
-    let mut lines = Vec::new();
-    let (mut start, mut chars) = (0, text.char_indices().peekable());
-    while let Some((i, c)) = chars.next() {
-        if !CUTS.contains(c) {
-            continue;
-        }
-        lines.push(&text[start..i]);
-        start = i + c.len_utf8();
-        if c == '\r' && chars.peek().is_some_and(|(_, next)| *next == '\n') {
-            chars.next();
-            start += 1;
-        }
-    }
-    if start < text.len() {
-        lines.push(&text[start..]);
-    }
-    lines
 }
 
 /// Returns what the session files say of their nodes. A file that cannot be used is skipped and
@@ -318,13 +247,6 @@ fn process_text(fields: &Fields) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lines_are_cut_where_python_cuts_them() {
-        assert_eq!(lines_of("a\nb\r\nc\rd\u{2028}e"), ["a", "b", "c", "d", "e"]);
-        assert_eq!(lines_of("a\n\nb\n"), ["a", "", "b"]);
-        assert!(lines_of("").is_empty());
-    }
 
     #[test]
     fn a_pid_is_text_or_a_whole_number() {

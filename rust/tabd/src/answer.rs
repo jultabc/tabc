@@ -3,6 +3,7 @@
 use crate::log;
 use serde_json::{json, Value};
 use std::io::{self, Write};
+use tabc_core::consts::NO_PATH;
 use tabc_core::error::CoreError;
 use tabc_core::refusal::Refusal;
 
@@ -104,7 +105,7 @@ impl Answer {
     }
 
     pub fn not_found() -> Answer {
-        Answer::sentence(404, "not found")
+        Answer::sentence(404, NO_PATH)
     }
 
     /// The answer when the server itself failed. Nothing was stored.

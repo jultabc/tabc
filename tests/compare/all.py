@@ -27,7 +27,7 @@ import traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 MANIFEST = os.path.join(os.path.dirname(os.path.dirname(HERE)), "rust", "Cargo.toml")
 # The programs the comparisons call, and the variable that tells them where each one is.
-PROGRAMS = {"tabc-probe": "COMPARE_PROBE", "tabd": "COMPARE_TABD"}
+PROGRAMS = {"tabc-probe": "COMPARE_PROBE", "tabd": "COMPARE_TABD", "tabc": "COMPARE_TABC"}
 BUILD = ("cargo", "build", "--locked", "--manifest-path", MANIFEST)
 BUILD += tuple(word for name in PROGRAMS for word in ("-p", name))
 BUILD += ("--message-format", "json-render-diagnostics")
@@ -51,12 +51,20 @@ COMPARISONS = {
     "receive_compare.py": 600,
     "wake_compare.py": 600,
     "back_compare.py": 600,
+    "client_compare.py": 600,
+    "process_compare.py": 300,
+    "register_client_compare.py": 600,
+    "letters_compare.py": 600,
+    "tac_file_compare.py": 600,
+    "taken_check.py": 300,
     "turns_compare.py": 300,
+    "wait_compare.py": 300,
 }
 PARTS = (
     "all.py",
     "cases_config.py",
     "cases_send.py",
+    "client_sides.py",
     "config_refusals.py",
     "harness.py",
     "ledger_states.py",

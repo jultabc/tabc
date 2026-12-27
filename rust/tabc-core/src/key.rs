@@ -1,7 +1,8 @@
-//! Node key file location and reading. Never creates a key file.
+//! Node key files: where they are, reading them and making a new one.
 
 use crate::consts::{KEY_FILE_PREFIX, SECRET_KEY_LEN};
 use crate::error::CoreError;
+use crate::{new_file, random};
 use std::path::{Path, PathBuf};
 
 /// Whether a node id is non-empty and only ASCII letters, digits, '-' or '_'.
@@ -33,6 +34,18 @@ pub fn read_secret(home: &Path, node: &str) -> Result<[u8; SECRET_KEY_LEN], Core
     let path = key_path(home, node)?;
     let raw = std::fs::read(&path).map_err(|e| CoreError::KeyUnreadable(e.to_string()))?;
     parse_secret(&raw)
+}
+
+/// Makes a new key file for a node that has none, for its owner only. A file that is there is not
+/// touched.
+pub fn ensure(home: &Path, node: &str) -> Result<(), CoreError> {
+    let path = key_path(home, node)?;
+    if path.exists() {
+        return Ok(());
+    }
+    random::bytes::<SECRET_KEY_LEN>()
+        .and_then(|secret| new_file::make(&path, &secret))
+        .map_err(|e| CoreError::KeyNotMade(e.to_string()))
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use crate::request::Request;
 use std::time::SystemTime;
 use tabc_core::canonical::canonical_request;
 use tabc_core::clock;
+use tabc_core::consts::SIGNING_HEADERS;
 use tabc_core::fields::Field;
 use tabc_core::ledger::Ledger;
 use tabc_core::verify::verify_b58;
@@ -65,7 +66,7 @@ fn signer(
     request: &Request,
     key_of: impl FnOnce(&str) -> Result<Result<String, &'static str>, Answer>,
 ) -> Result<Signer, Answer> {
-    let [node, ts, sig] = ["X-Node", "X-Node-Ts", "X-Node-Sig"].map(|h| request.header(h));
+    let [node, ts, sig] = SIGNING_HEADERS.map(|h| request.header(h));
     let deny = |reason: &str| deny(request, reason);
     if node.is_empty() || ts.is_empty() || sig.is_empty() {
         return Err(deny("missing X-Node / X-Node-Ts / X-Node-Sig header"));

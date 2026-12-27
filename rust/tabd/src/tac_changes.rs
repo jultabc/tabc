@@ -4,11 +4,11 @@
 use crate::answer::Answer;
 use crate::changes::{self, texts};
 use crate::log;
-use crate::random;
 use crate::request::Request;
 use crate::routes::Server;
 use tabc_core::fields::Field;
 use tabc_core::ledger::{NewTac, Writer};
+use tabc_core::random;
 use tabc_core::refusal::Stopped;
 
 /// Takes what became of a change that `node` signed; notes one that was made in the log, with what

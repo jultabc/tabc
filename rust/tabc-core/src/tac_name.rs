@@ -1,11 +1,10 @@
 //! Which text can be the name of a tac, and what makes two of them the same name.
 
 use crate::text::strip;
-use crate::unicode_14;
+use crate::unicode_14::category;
 use icu_casemap::CaseMapper;
 use icu_normalizer::ComposingNormalizer;
 use icu_properties::props::GeneralCategory;
-use icu_properties::CodePointMapData;
 
 /// Why nothing, or white space alone, is no name.
 pub const NO_NAME: &str = "a tac name must be text with at least one visible character";
@@ -17,10 +16,9 @@ pub fn check(text: &str) -> Result<&str, &'static str> {
     if name.is_empty() {
         return Err(NO_NAME);
     }
-    let categories = CodePointMapData::<GeneralCategory>::new();
     let is_invisible = |c| {
         matches!(
-            categories.get(c),
+            category(c),
             GeneralCategory::Control
                 | GeneralCategory::Format
                 | GeneralCategory::Surrogate
@@ -28,10 +26,7 @@ pub fn check(text: &str) -> Result<&str, &'static str> {
                 | GeneralCategory::Unassigned
         )
     };
-    if name
-        .chars()
-        .any(|c| is_invisible(c) || unicode_14::is_newer(c))
-    {
+    if name.chars().any(is_invisible) {
         return Err(
             "a tac name must not contain control, format, surrogate, private-use or unassigned \
              characters",
@@ -58,7 +53,7 @@ fn is_simple(c: char) -> bool {
 }
 
 /// Takes text; returns it with every character case folded (full folding, no language's own).
-fn fold(text: &str) -> String {
+pub fn fold(text: &str) -> String {
     let mapper = CaseMapper::new();
     let mut folded = String::with_capacity(text.len());
     let mut rest = text;

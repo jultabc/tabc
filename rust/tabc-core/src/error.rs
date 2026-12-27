@@ -9,6 +9,8 @@ pub enum CoreError {
     UnsafeNodeId(String),
     /// Key file could not be read (missing, unreadable).
     KeyUnreadable(String),
+    /// A new key file could not be made.
+    KeyNotMade(String),
     /// Key file does not hold exactly the expected number of bytes.
     KeyLength(usize),
     /// Text holds a character outside the base58 alphabet.
@@ -38,6 +40,7 @@ impl fmt::Display for CoreError {
         match self {
             CoreError::UnsafeNodeId(n) => write!(f, "node id is not safe as a file name: {n:?}"),
             CoreError::KeyUnreadable(m) => write!(f, "node key file cannot be read: {m}"),
+            CoreError::KeyNotMade(m) => write!(f, "node key file cannot be made: {m}"),
             CoreError::KeyLength(n) => write!(f, "node key file is corrupt (got {n} bytes)"),
             CoreError::NotBase58(c) => write!(f, "not a base58 character: {c:?}"),
             CoreError::Config(m) => write!(f, "{m}"),

@@ -1,4 +1,5 @@
-//! Where the state directory and the ledger are. Nothing is created or changed here.
+//! Where the state directory and the ledger are, and paths in their plain form. Nothing is created
+//! or changed here.
 
 use crate::consts::{LEDGER_NAME, STATE_DIR_NAME};
 use crate::text::{strip_end, strip_start};
@@ -20,15 +21,7 @@ pub fn state_dir(
 ) -> io::Result<PathBuf> {
     let chosen = strip_path(tabc_home.unwrap_or_default());
     if !chosen.is_empty() {
-        let mut full = Vec::new();
-        if chosen[0] != SLASH {
-            full.extend_from_slice(current_dir()?.as_os_str().as_bytes());
-            if full.last() != Some(&SLASH) {
-                full.push(SLASH);
-            }
-        }
-        full.extend_from_slice(chosen);
-        return Ok(OsString::from_vec(plain(&full)).into());
+        return absolute(OsStr::from_bytes(chosen), current_dir);
     }
     let home = match home {
         Some(home) => home.to_owned(),
@@ -50,6 +43,55 @@ pub fn ledger_path(tabc_db: Option<&OsStr>, state_dir: &Path) -> PathBuf {
         Some(path) => path.into(),
         None => state_dir.join(LEDGER_NAME),
     }
+}
+
+/// The path from "/" on, without `.` and `..` parts and doubled or trailing slashes. Links are not
+/// followed.
+pub fn absolute(
+    path: &OsStr,
+    current_dir: impl FnOnce() -> io::Result<PathBuf>,
+) -> io::Result<PathBuf> {
+    let mut full = Vec::new();
+    if path.as_bytes().first() != Some(&SLASH) {
+        full.extend_from_slice(current_dir()?.as_os_str().as_bytes());
+        if full.last() != Some(&SLASH) {
+            full.push(SLASH);
+        }
+    }
+    full.extend_from_slice(path.as_bytes());
+    Ok(OsString::from_vec(plain(&full)).into())
+}
+
+/// How many links are followed in one path.
+const MOST_LINKS: usize = 40;
+
+/// Takes an absolute path; returns it without links. A part that is not there stays as it is.
+pub fn without_links(path: &Path) -> PathBuf {
+    let mut real = PathBuf::from("/");
+    let mut links = 0;
+    let parts = |path: &Path| -> Vec<OsString> {
+        let parts = path.iter().filter(|part| *part != "/" && *part != ".");
+        parts.rev().map(Into::into).collect()
+    };
+    let mut rest = parts(path);
+    while let Some(part) = rest.pop() {
+        if part == ".." {
+            real.pop();
+            continue;
+        }
+        let next = real.join(part);
+        match std::fs::read_link(&next) {
+            Ok(target) if links < MOST_LINKS => {
+                links += 1;
+                if target.is_absolute() {
+                    real = PathBuf::from("/");
+                }
+                rest.extend(parts(&target));
+            }
+            _ => real = next,
+        }
+    }
+    real
 }
 
 /// Whether `path` is absolute and written without `.` or `..` parts and without a doubled or
