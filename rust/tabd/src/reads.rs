@@ -5,7 +5,6 @@ use crate::log;
 use crate::presence;
 use crate::query;
 use crate::request::Request;
-use crate::ring::ring_text;
 use crate::routes::Server;
 use serde_json::{json, Value};
 use std::time::Instant;
@@ -13,6 +12,7 @@ use tabc_core::clock;
 use tabc_core::error::CoreError;
 use tabc_core::ledger::{thread_page, Ledger, Place, PAGE_MAX, SENT_MOST};
 use tabc_core::refusal::Stopped;
+use tabc_core::ring::ring_text;
 
 /// The messages `/sent` gives when no limit is asked for.
 const SENT_DEFAULT: i64 = 20;

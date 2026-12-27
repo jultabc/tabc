@@ -620,6 +620,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tabc"
+version = "0.0.0"
+dependencies = [
+ "httparse",
+ "libc",
+ "serde_json",
+ "sha2",
+ "tabc-core",
+]
+
+[[package]]
 name = "tabc-core"
 version = "0.0.0"
 dependencies = [
@@ -627,6 +638,7 @@ dependencies = [
  "icu_casemap",
  "icu_normalizer",
  "icu_properties",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

@@ -6,12 +6,12 @@ use crate::refusal::{never, Refusal, Stopped};
 use crate::text::is_blank;
 use serde_json::json;
 
-const BODY_BYTES_MAX: usize = 65_536;
+pub const BODY_BYTES_MAX: usize = 65_536;
 const SUBJECT_BYTES_MAX: usize = 1_024;
 const UNIT: &str = "utf8_bytes";
 
-const PRIORITIES: &[&str] = &["now", "next", "batch"];
-const PRIORITY_DEFAULT: &str = "next";
+pub const PRIORITIES: &[&str] = &["now", "next", "batch"];
+pub const PRIORITY_DEFAULT: &str = "next";
 
 /// The sentence of a body that is missing and of one that is too large.
 const BODY_MISSING_OR_TOO_LARGE: &str = "body is missing or too large";

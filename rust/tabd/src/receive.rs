@@ -4,7 +4,7 @@
 use crate::answer::Answer;
 use crate::changes::own_fields;
 use crate::limits::{PULL_HOLD, PULL_TICK};
-use crate::query::{self, whole_number};
+use crate::query;
 use crate::reads::OWN_MAILBOX_ONLY;
 use crate::request::Request;
 use crate::routes::Server;
@@ -12,16 +12,17 @@ use serde_json::{json, Value};
 use std::thread;
 use std::time::Instant;
 use tabc_core::clock;
+use tabc_core::consts::TITLES_MOST;
 use tabc_core::fields::{Field, Fields, NULL};
 use tabc_core::ledger::{Claimed, Ledger, Opened, Writer};
+use tabc_core::number::whole_number;
 
 /// How many messages `/pull` gives when no limit is asked for, and at most.
 const PULL_DEFAULT: i64 = 10;
 const PULL_MOST: i64 = 50;
 
-/// How many titles `/mailbox` gives when no limit is asked for, and at most.
+/// How many titles `/mailbox` gives when no limit is asked for.
 const TITLES_DEFAULT: i64 = 50;
-const TITLES_MOST: i64 = 200;
 
 /// How many characters of an id a sentence shows.
 const ID_SHOWN: usize = 8;

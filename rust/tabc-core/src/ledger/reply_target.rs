@@ -1,6 +1,7 @@
 //! The message a reply target names: which messages a node may see, the shape of a target, and
 //! finding the one message a full or a short id stands for.
 
+use crate::consts::REPLY_TARGET_AMBIGUOUS;
 use crate::refusal::{never, Refusal, Stopped};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::json;
@@ -64,7 +65,7 @@ fn unavailable(target: &str, internal: &'static str) -> Box<Refusal> {
 fn ambiguous(target: &str, candidates: &[String], total: i64) -> Box<Refusal> {
     never(
         format!("reply target ambiguous: {target} matches {total} messages"),
-        "REPLY_TARGET_AMBIGUOUS",
+        REPLY_TARGET_AMBIGUOUS,
         "type more of the id",
         json!({
             "field": "reply_to",

@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::process::{self, Command};
 use std::sync::OnceLock;
 use tabc_core::clock;
+use tabc_core::consts::SAME_ROUTE_KEPT;
 use tabc_core::fields::{Field, Fields, BOOLEAN};
 use tabc_core::ledger::{Ledger, NotRegistered, Registered, Registration, Route, Writer};
 use tabc_core::refusal::Refusal;
@@ -117,7 +118,7 @@ fn registered(done: Registered, asked: bool) -> Answer {
     let mut body = json!({
         "ok": true,
         "msg": done.sentence,
-        "auto_enter_policy": "preserve-same-route",
+        "auto_enter_policy": SAME_ROUTE_KEPT,
     });
     if let Some(released) = done.released {
         body["released_routes"] = json!(released);

@@ -1,12 +1,14 @@
 //! Random bytes of the operating system, and what is made of them.
 
+use crate::canonical::hex;
+use crate::message_id::grouped;
 use std::fs::File;
 use std::io::{self, Read};
-use tabc_core::canonical::hex;
 
 const SOURCE: &str = "/dev/urandom";
 
-fn bytes<const SIZE: usize>() -> io::Result<[u8; SIZE]> {
+/// So many random bytes.
+pub fn bytes<const SIZE: usize>() -> io::Result<[u8; SIZE]> {
     let mut bytes = [0; SIZE];
     File::open(SOURCE)?.read_exact(&mut bytes)?;
     Ok(bytes)
@@ -22,15 +24,7 @@ pub fn uuid() -> io::Result<String> {
     let mut bytes = bytes::<16>()?;
     bytes[6] = bytes[6] & 0x0f | 0x40;
     bytes[8] = bytes[8] & 0x3f | 0x80;
-    let text = hex(&bytes);
-    let groups = [
-        &text[..8],
-        &text[8..12],
-        &text[12..16],
-        &text[16..20],
-        &text[20..],
-    ];
-    Ok(groups.join("-"))
+    Ok(grouped(&hex(&bytes)))
 }
 
 #[cfg(test)]
