@@ -105,8 +105,7 @@ impl<'a> Watch<'a> {
         }
     }
 
-    /// Returns how many bytes the reader has not taken; of a socket, 1 stands for any number that
-    /// is not 0. The error is a sentence.
+    /// Returns how many bytes the reader has not taken. The error is a sentence.
     fn look(&mut self) -> Result<usize, String> {
         let fd = self.outlet.file.as_raw_fd();
         let left = match self.outlet.kind {
@@ -157,7 +156,7 @@ mod ask {
         usize::try_from(info.st_size).map_err(io::Error::other)
     }
 
-    /// 0 when the reader of a socket has taken everything, else 1.
+    /// How many bytes a socket holds; all it can hold while less than its low-water mark is free.
     pub fn left_in_socket(fd: RawFd) -> io::Result<usize> {
         let mut size: libc::c_int = 0;
         let mut length = size_of::<libc::c_int>() as libc::socklen_t;
@@ -167,7 +166,7 @@ mod ask {
             libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDBUF, place, &mut length)
         })?;
         let free = writable(fd)?.map_or(0, |event| event.data);
-        Ok(usize::from(free != size as isize))
+        Ok((size as isize).abs_diff(free))
     }
 
     /// Whether nobody can read any more.
@@ -175,7 +174,7 @@ mod ask {
         Ok(writable(fd)?.is_some_and(|event| event.flags & libc::EV_EOF != 0))
     }
 
-    /// The event for writing, `None` when there is none now: little is free.
+    /// The event for writing; `None` while less than the low-water mark is free.
     fn writable(fd: RawFd) -> io::Result<Option<libc::kevent>> {
         // SAFETY: the events and the time live through the calls, and the counts are theirs; the
         // queue is closed once, here.

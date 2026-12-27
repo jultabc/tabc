@@ -7,7 +7,8 @@ socket, empty or with bytes of another program in it.
 1. The reader takes a number of bytes chosen at random (SEED) and closes. A letter of which not
    every byte was taken must stay unread; a letter must be marked when a byte of the next one was
    taken; the exit code is 1.
-2. The reader takes everything, at once or slowly: all are marked, exit 0.
+2. The reader takes everything, at once or slowly, also with a letter that takes
+   longer than the time limit: all are marked, exit 0.
 3. The reader takes a part, or nothing, and keeps the pipe open: exit 1 after the time limit, and
    only what was taken whole is marked. Once with a pipe that another program filled.
 4. The output is a file: all are marked.
@@ -44,6 +45,7 @@ WAIT_SEC = 5  # TAKEN_WAIT of outlet.rs
 LONGER_SEC = 4
 WORKERS = 24
 SLOW_PIECE, SLOW_PAUSE_SEC = 2_000, 0.002
+STEADY_LENGTH, STEADY_PIECE, STEADY_PAUSE_SEC = 7_000, 1_000, 0.9  # each letter over WAIT_SEC, and none fills a socket
 ARGS = ("read", "--node", "a")
 
 
@@ -124,7 +126,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="tabc-taken-") as work, concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
             home = state_home(work, "home")
-            whole = {length: whole_output(home, length) for length in LENGTHS}
+            whole = {length: whole_output(home, length) for length in (*LENGTHS, STEADY_LENGTH)}
 
             def cut(case):
                 kind, length, other, size, stays = case
@@ -139,10 +141,11 @@ def main():
             def all_taken(case):
                 kind, length, other, how = case
                 text, _ = whole[length]
-                code, got, marked, err, _ = one(home, kind, length, other, len(text), **how)
+                code, got, marked, err, took = one(home, kind, length, other, len(text), **how)
                 # With the last byte taken the reader closes, maybe before the program looks.
                 right = got == text and marked == LETTERS and (code == 0 or "the reader closed" in err)
-                return f"{kind}, {length} bytes, {other} before, all taken {how}", "" if right else f"exit {code}, {marked} marked, {err!r}"
+                right = right and (how is not steady or took > WAIT_SEC)
+                return f"{kind}, {length} bytes, {other} before, all taken {how}", "" if right else f"exit {code}, {marked} marked, {took:.1f} s, {err!r}"
 
             kinds = ("pipe", "socket")
             places = list(itertools.product(kinds, LENGTHS, OTHERS))
@@ -152,7 +155,9 @@ def main():
             cuts += [(kind, length, 0, size, True) for kind in kinds for length in LENGTHS for size in (0, 700, whole[length][1][0] - 1)]
             cuts += [("pipe", length, "full", None, True) for length in LENGTHS]
             slow = {"piece": SLOW_PIECE, "pause": SLOW_PAUSE_SEC}
-            found = [*pool.map(cut, cuts), *pool.map(all_taken, [(*place, how) for place in places for how in ({}, slow)])]
+            steady = {"piece": STEADY_PIECE, "pause": STEADY_PAUSE_SEC}
+            taken = [(*place, how) for place in places for how in ({}, slow)] + [(kind, STEADY_LENGTH, 0, steady) for kind in kinds]
+            found = [*pool.map(cut, cuts), *pool.map(all_taken, taken)]
             for length in LENGTHS:
                 post = Post(letters(length))
                 path = os.path.join(work, f"out{length}")
