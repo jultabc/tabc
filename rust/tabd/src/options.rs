@@ -6,6 +6,8 @@ use std::slice::Iter;
 use tabc_core::consts::{DEFAULT_BUS_HOST, PROTOCOL_VERSION};
 
 pub const USAGE: &str = "usage: tabd [-h] [-v] [--port PORT] [--bind BIND]
+       tabd doorbell
+       tabd admin doorbell
        tabd admin disable --node NODE [--by BY] --yes
        tabd admin enable --node NODE [--by BY]
        tabd admin purge --node NODE [--by BY] --yes
@@ -15,6 +17,9 @@ pub const USAGE: &str = "usage: tabd [-h] [-v] [--port PORT] [--bind BIND]
 /// The word before an admin action, and the option that confirms one that is hard to undo.
 const ADMIN: &str = "admin";
 const YES: &str = "--yes";
+
+/// The word that rings bells, and after `admin` the one that asks whether it does.
+const DOORBELL: &str = "doorbell";
 
 /// `port` is `None` when the settings decide it.
 #[derive(Debug, PartialEq)]
@@ -30,16 +35,23 @@ pub enum Asked {
     Print(String),
     /// Ask the running server this.
     Admin(Value),
+    /// Ring the bells of nodes with unread mail.
+    Doorbell,
+    /// Show whether another process does that.
+    DoorbellState,
 }
 
 /// Takes the arguments after the program name. A value follows its option or stands after "=";
 /// of a repeated option the last one counts. The error is a sentence for the user.
 pub fn parse(args: &[String]) -> Result<Asked, String> {
-    if let Some((ADMIN, rest)) = args
-        .split_first()
-        .map(|(first, rest)| (first.as_str(), rest))
-    {
-        return parse_admin(rest);
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        [DOORBELL] => return Ok(Asked::Doorbell),
+        [DOORBELL, "-h" | "--help"] => return Ok(Asked::Print(USAGE.to_string())),
+        [DOORBELL, more, ..] => return Err(unrecognized(more)),
+        [ADMIN, DOORBELL] => return Ok(Asked::DoorbellState),
+        [ADMIN, ..] => return parse_admin(&args[1..]),
+        _ => {}
     }
     let mut options = Options {
         port: None,
@@ -151,6 +163,19 @@ mod tests {
             &["admin", "disable", "--node", "a"],
             &["admin", "purge", "--node", "a"],
             &["admin", "rotate-key", "--node", "a", "--pubkey", "k"],
+        ] {
+            assert!(parsed(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn the_doorbell_takes_nothing_more() {
+        assert_eq!(parsed(&["doorbell"]), Ok(Asked::Doorbell));
+        assert_eq!(parsed(&["admin", "doorbell"]), Ok(Asked::DoorbellState));
+        for wrong in [
+            &["doorbell", "--port", "9"][..],
+            &["admin", "doorbell", "x"],
+            &["--port", "9", "doorbell"],
         ] {
             assert!(parsed(wrong).is_err(), "{wrong:?}");
         }

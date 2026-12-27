@@ -14,11 +14,11 @@ use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const TMUX: &str = "tmux";
-const ITERM: &str = "iterm2";
+pub const TMUX: &str = "tmux";
+pub const ITERM: &str = "iterm2";
 
 /// Between the socket and the pane of a tmux target.
-const PANE: char = '\t';
+pub const PANE: char = '\t';
 
 const TMUX_LIMIT: Duration = Duration::from_secs(2);
 const ITERM_LIMIT: Duration = Duration::from_secs(5);
@@ -130,10 +130,7 @@ fn owns(processes: &impl Processes, pid: i32, terminal: &str) -> bool {
 pub fn terminal_behind(adapter: &str, target: &str) -> Option<String> {
     let ended = match adapter {
         TMUX => {
-            let (socket, pane) = target.split_once(PANE)?;
-            if socket.is_empty() || pane.is_empty() {
-                return None;
-            }
+            let (socket, pane) = tmux_pane(target)?;
             let args = [
                 "-S",
                 socket,
@@ -143,10 +140,10 @@ pub fn terminal_behind(adapter: &str, target: &str) -> Option<String> {
                 pane,
                 "#{pane_tty}",
             ];
-            run("tmux", &args, TMUX_LIMIT)
+            run(TMUX, &args, TMUX_LIMIT)
         }
         ITERM => {
-            let session = target.rsplit(':').next().filter(|id| !id.is_empty())?;
+            let session = iterm_session(target)?;
             run(SCRIPT_RUNNER, &["-e", &iterm_script(session)], ITERM_LIMIT)
         }
         _ => return None,
@@ -162,7 +159,33 @@ pub fn terminal_behind(adapter: &str, target: &str) -> Option<String> {
 
 /// The AppleScript that returns the terminal of the one session with this identifier.
 fn iterm_script(session: &str) -> String {
-    let session = session.replace('\\', "\\\\").replace('"', "\\\"");
+    let one = r#"    if (count of matches) is 1 then
+        return tty of item 1 of matches
+    end if
+    return """#;
+    with_iterm_sessions(session, one)
+}
+
+/// Text as it stands between quotes in AppleScript.
+pub fn script_text(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// The identifier of the session a target of iTerm names; `None` when it names none.
+pub fn iterm_session(target: &str) -> Option<&str> {
+    target.rsplit(':').next().filter(|id| !id.is_empty())
+}
+
+/// The socket and the pane a target of tmux names; `None` when it does not name both.
+pub fn tmux_pane(target: &str) -> Option<(&str, &str)> {
+    let (socket, pane) = target.split_once(PANE)?;
+    (!socket.is_empty() && !pane.is_empty()).then_some((socket, pane))
+}
+
+/// The AppleScript that finds the sessions of iTerm with this identifier, `matches`, and does
+/// `then`.
+pub fn with_iterm_sessions(session: &str, then: &str) -> String {
+    let session = script_text(session);
     format!(
         r#"
 tell application "iTerm2"
@@ -176,10 +199,7 @@ tell application "iTerm2"
             end repeat
         end repeat
     end repeat
-    if (count of matches) is 1 then
-        return tty of item 1 of matches
-    end if
-    return ""
+{then}
 end tell
 "#
     )

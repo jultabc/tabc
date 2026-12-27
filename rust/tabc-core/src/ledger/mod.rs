@@ -24,6 +24,7 @@ mod tac_read;
 mod tac_write;
 mod tacs;
 mod thread;
+mod waiting;
 mod write;
 
 pub use admin::Purged;
@@ -38,8 +39,10 @@ pub use send::Sent;
 pub use sent::SENT_MOST;
 pub use tac_read::{Named, TacSearch};
 pub use tac_write::NewTac;
+pub use tacs::is_uuid;
 pub use tacs::NOT_MEMBER;
 pub use thread::{thread_page, Page, ThreadRow, PAGE_MAX};
+pub use waiting::{bell, waiting, Bell, Waiting};
 pub use write::{Activity, Seen, Writer};
 
 use crate::error::CoreError;

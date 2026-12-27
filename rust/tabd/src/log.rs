@@ -135,12 +135,15 @@ pub fn change(what: &str, signer: &str, said: &[(&str, Option<&str>)]) {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read};
+    use std::os::unix::net::UnixStream;
     use std::time::Instant;
 
     #[test]
     fn a_log_that_nobody_reads_holds_up_one_line_and_no_more() {
         const WAIT: Duration = Duration::from_millis(200);
-        let (mut reader, writer) = io::pipe().unwrap();
+        const LIMIT: Duration = Duration::from_secs(10);
+        let (mut reader, writer) = UnixStream::pair().unwrap();
+        reader.set_read_timeout(Some(LIMIT)).unwrap();
         let log = Log::to(writer, WAIT);
         log.line("first");
         let mut first = [0; 13];

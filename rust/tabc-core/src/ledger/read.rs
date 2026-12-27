@@ -84,7 +84,8 @@ pub struct Snapshot<'a> {
     tx: Transaction<'a>,
 }
 
-fn read_only(path: &Path) -> rusqlite::Result<Connection> {
+/// Opens an existing ledger file read-only.
+pub(super) fn read_only(path: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let con = Connection::open_with_flags(path, flags)?;
     con.busy_timeout(LEDGER_BUSY_TIMEOUT)?;

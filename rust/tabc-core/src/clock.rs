@@ -5,6 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
+/// How many seconds the clocks of Seoul are ahead of UTC.
+const SEOUL_AHEAD: i64 = 9 * 3600;
+
 /// The years a stored time can have.
 const YEARS: std::ops::RangeInclusive<i64> = 1..=9999;
 
@@ -45,6 +48,11 @@ pub fn is_writable(moment: i64) -> bool {
 /// The time now: `YYYY-MM-DDTHH:MM:SS+00:00` in UTC.
 pub fn now_iso() -> String {
     iso_utc(now())
+}
+
+/// The time now in Seoul, as the ledger of the doorbell has it.
+pub fn now_iso_seoul() -> String {
+    iso_utc(now() + SEOUL_AHEAD).replace("+00:00", "+09:00")
 }
 
 /// Takes seconds since 1970; returns that time as `YYYY-MM-DDTHH:MM:SS+00:00` in UTC.

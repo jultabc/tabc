@@ -59,6 +59,7 @@ COMPARISONS = {
     "taken_check.py": 300,
     "turns_compare.py": 300,
     "wait_compare.py": 300,
+    "doorbell_compare.py": 600,
 }
 PARTS = (
     "all.py",

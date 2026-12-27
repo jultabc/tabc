@@ -20,7 +20,7 @@ pub(super) fn active_member() -> String {
 }
 
 /// Whether `text` is a UUID in lowercase with hyphens.
-pub(super) fn is_uuid(text: &str) -> bool {
+pub fn is_uuid(text: &str) -> bool {
     let groups: Vec<&str> = text.split('-').collect();
     groups.iter().map(|g| g.len()).eq(UUID_GROUPS)
         && groups
