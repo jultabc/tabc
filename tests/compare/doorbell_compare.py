@@ -8,7 +8,11 @@
 2. Starting: the exit codes, the lock between the two, the mode, the config, a signal.
 3. One doorbell that runs on: a bell with an unknown outcome waits 30 seconds, rounds that are
    alike are noted once a minute, a ledger that cannot be opened is named and found again.
-4. Killed anywhere in a round and started again: no letter stays without a bell.
+4. A ledger of letters without a column or a table, or with a route that cannot be read: the
+   round failed, nothing is noted of that node, and its bell rings when the ledger is whole.
+5. A ledger of rings that takes no new bell: nothing is typed. One that does not take what came of
+   a bell: nothing is typed again within 30 seconds.
+6. Killed anywhere in a round and started again: no letter stays without a bell.
 
 `osascript` and `tmux` are scripts made here. Every ledger is in a new temporary directory.
 Exit codes: 0 all hold, 1 one of them does not, 2 something could not be run.
@@ -30,6 +34,7 @@ import sys
 import tempfile
 import time
 import traceback
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
 from harness import Unmeasured
@@ -38,7 +43,7 @@ from rust_probe import ROOT, program
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
 SHAPE = os.path.join(ROOT, "rust", "tabc-core", "src", "ledger", "shape.sql")
 PYTHON, RUST = (sys.executable, "-m", "tabus.doorbell"), (program("tabd"), "doorbell")
-STORIES, STEPS, KILLS, AT_ONCE = 12, 14, 40, 6
+STORIES, STEPS, KILLS, AT_ONCE = 12, 14, 40, 8
 LIMIT_SEC, LOOK_SEC = 30, 0.02
 NODES = "abcdef"
 THREAD = "0a1b2c3d-0000-4000-8000-0123456789ab"
@@ -75,7 +80,15 @@ ROUTES = [
     ("tmux", "/tmp/s,1\t%9"), ("tmux", "/tmp/s"), ("tmux", "\t%9"), ("tmux", "/s\t%9\t%8"),
     ("codex-queue", THREAD), ("codex-queue", "no thread"), ("beep", "x"),
 ]
-NAMES = ["a", "b", 'qu"o\\te', "tab\there", "한글 🐳", "line\nend"]
+NAMES = ["a", "b", 'qu"o\\te', "tab\there", "한글 🐳", "line\nend", "del\x7fc1\x9bend"]
+
+
+def is_control(character):
+    return unicodedata.category(character) == "Cc"
+
+
+def without_control(text):
+    return "".join(c for c in text if not is_control(c))
 
 
 class PythonFailed(Exception):
@@ -189,13 +202,14 @@ class World:
         found = []
         for name, *args in self.asked():
             if name == "tmux":
-                found.append((name, *("".join(c for c in one if c >= " ") if n == 6 else one for n, one in enumerate(args))))
+                found.append((name, *(without_control(one) if n == 6 else one for n, one in enumerate(args))))
                 continue
             script = args[1]
             parts = re.search(r'\(id of s\) is ("(?:[^"\\]|\\.)*") .*write text ("(?:[^"\\]|\\.)*") newline NO', script, re.S)
             if parts is None or args[0] != "-e":
                 raise Unmeasured(f"no such script is known: {script!r}")
-            found.append((name, *parts.groups(), "(ASCII character 13) newline NO" in script and "return -2" in script))
+            session, text = parts.groups()
+            found.append((name, session, without_control(text), "(ASCII character 13) newline NO" in script and "return -2" in script))
         return found
 
     def seen(self):
@@ -227,11 +241,11 @@ def said_of_bell(found):
     return node, unread, outcome, adapter if named else "-", fit if named and fit not in ("-1", "-") else None
 
 
-def wait(happened, what):
-    until = time.monotonic() + LIMIT_SEC
+def wait(happened, what, limit=LIMIT_SEC):
+    until = time.monotonic() + limit
     while not happened():
         if time.monotonic() > until:
-            raise Unmeasured(f"no {what} within {LIMIT_SEC}s")
+            raise Unmeasured(f"no {what} within {limit}s")
         time.sleep(LOOK_SEC)
 
 
@@ -293,7 +307,7 @@ def told(work, number):
             if found[name][part] != want:
                 pairs = [(w, g) for w, g in zip(want, found[name][part]) if w != g][:2]
                 problems.append(f"story {number}, {name}: {part} differ ({len(want)} and {len(found[name][part])}): {pairs}")
-    if any(c < " " for one in raw["rust"] if one[0] == "tmux" for c in one[-1]):
+    if any(is_control(c) and (c != "\n" or one[0] == "tmux") for one in raw["rust"] for c in one[-1]):
         problems.append(f"story {number}: Rust typed a control character")
     told = found["python"]
     if told["times"] != [True]:
@@ -362,7 +376,7 @@ def starting(work):
     if shown(world)[0] != 1 or not shown(world)[1]["stopped_at"]:
         problems.append("a doorbell that was stopped is shown as one that works")
     state = state_of(world)
-    for at, stopped, want in ((OLD, None, 1), (state["at"], None, 0)):
+    for at, stopped, want in ((OLD, None, 1), (state["at"], None, 0), ("2999-01-01T00:00:00+00:00", None, 1)):
         with open(os.path.join(world.home, "doorbell.json"), "w", encoding="utf-8") as fh:
             json.dump({**state, "at": at, "stopped_at": stopped}, fh)
         if shown(world)[0] != want:
@@ -371,7 +385,7 @@ def starting(work):
     if shown(world)[0] != 1:
         problems.append("without a state file there is no error")
     world.close()
-    return problems, 15
+    return problems, 16
 
 
 def shown(world):
@@ -399,6 +413,8 @@ def running_on(work):
         time.sleep(3)
         if len(world.asked()) != 1:
             problems.append(f"a bell with an unknown outcome was rung {len(world.asked())} times in 3 seconds")
+        if not state_of(world)["round_at"]:
+            problems.append("after its first rounds the state has no round")
         world.letter("b", "a")
         wait(lambda: len(world.asked()) > 1, "bell of another node")
         world.say()
@@ -412,10 +428,10 @@ def running_on(work):
             problems.append(f"rounds noted within a minute: {rounds}")
         # The ledger of letters goes away and comes back.
         os.rename(world.db, world.db + ".away")
-        wait(lambda: state_of(world)["failing"], "failing round")
-        failing = state_of(world)["failing"]
-        if failing["ledger"] != "letters" or failing["code"] != 14:
-            problems.append(f"a ledger that is not there is shown as {failing}")
+        # The round in which it goes away can fail with another code.
+        wait(lambda: (state_of(world)["failing"] or {}).get("code") == 14, "failing round")
+        if state_of(world)["failing"]["ledger"] != "letters":
+            problems.append(f"a ledger that is not there is shown as {state_of(world)['failing']}")
         if shown(world)[0] != 1:
             problems.append("a doorbell whose rounds fail is shown as one that works")
         world.letter("a", "b")
@@ -426,13 +442,21 @@ def running_on(work):
         for end in ("", "-wal", "-shm"):
             os.rename(world.rings + end, world.rings + end + ".old")
         wait(lambda: world.count("rounds") > 0, "round in a new ledger")
+        # The file stays, and a table in it goes away.
+        for table in ("observations", "rounds", "rings"):
+            with contextlib.closing(sqlite3.connect(world.rings, isolation_level=None, timeout=5)) as con:
+                con.execute(f"DROP TABLE {table}")
+            before = len(world.asked())
+            world.letter("a", "b")
+            wait(lambda: len(world.asked()) > before, f"bell after {table} went away")
+            wait(lambda: not state_of(world)["failing"], f"round that is made after {table} went away")
         if process.poll() is not None:
             problems.append(f"it ended with {process.returncode}")
     finally:
         process.kill()
         process.wait()
     world.close()
-    return problems, 9
+    return problems, 13
 
 
 def cannot_open(work):
@@ -492,6 +516,115 @@ def cannot_open(work):
     return problems, 5
 
 
+def not_whole(work):
+    """Problems with a ledger of letters that lacks something, and with a route of no text."""
+    problems = []
+    cases = [
+        ("broadcast", "ALTER TABLE messages RENAME COLUMN broadcast TO old", "ALTER TABLE messages RENAME COLUMN old TO broadcast"),
+        ("auto_enter", "ALTER TABLE tab_routes RENAME COLUMN auto_enter TO old", "ALTER TABLE tab_routes RENAME COLUMN old TO auto_enter"),
+        ("removed_nodes", "ALTER TABLE removed_nodes RENAME TO old", "ALTER TABLE old RENAME TO removed_nodes"),
+        ("bell of a", "UPDATE tab_routes SET target = x'00ff' WHERE node_id = 'a'", "UPDATE tab_routes SET target = '/s\t%1' WHERE node_id = 'a'"),
+    ]
+    for lacks, spoil, mend in cases:
+        for mode, outcome in (("LIVE", "SUCCESS"), ("SHADOW", "SHADOW_ONLY")):
+            world, case = World(work, f"{lacks} {mode}"), f"{mode}, {lacks}"
+            for number, node in enumerate("ab", 1):
+                world.route(node, "tmux", f"/s\t%{number}")
+                world.letter(node, "c")
+            world.con.execute(spoil)
+            process = world.start(RUST, DOORBELL_MODE=mode, DOORBELL_POLL_SEC="0.1")
+            try:
+                wait(lambda: world.count("rounds") > 2, "rounds")
+                failing, code = state_of(world)["failing"], shown(world)[0]
+                if code != 1 or not failing or failing["ledger"] != "letters" or lacks not in failing["why"]:
+                    problems.append(f"{case}: shown with exit {code}, {failing}")
+                if not re.search(f"round failed.*ledger of letters: .*{lacks}", world.said()):
+                    problems.append(f"{case}: not told: {world.said()[-400:]}")
+                if {status for (status,) in world.read("SELECT status FROM rounds")} != {"ERROR"}:
+                    problems.append(f"{case}: a round that failed is noted as made")
+                rings = world.read("SELECT recipient, outcome FROM rings")
+                if rings != ([("b", outcome)] if lacks == "bell of a" else []):
+                    problems.append(f"{case}: rings {rings}")
+                world.con.execute(mend)
+                wait(lambda: not state_of(world)["failing"], "state without a failure")
+                rings = sorted(world.read("SELECT recipient, outcome FROM rings"))
+                if rings != [("a", outcome), ("b", outcome)] or len(world.asked()) != (2 if mode == "LIVE" else 0):
+                    problems.append(f"{case}: when it is whole again {rings}, asked {len(world.asked())} times")
+            finally:
+                process.kill()
+                process.wait()
+            world.close()
+    return problems, 5 * 2 * len(cases)
+
+
+def resting(work):
+    """Problems of a Rust doorbell that waits long for its next round."""
+    world = World(work, "resting")
+    process = world.start(RUST, DOORBELL_POLL_SEC="600")
+    try:
+        wait(lambda: world.count("rounds") > 0, "a round")
+        time.sleep(1)
+        first = state_of(world)
+        wait(lambda: state_of(world)["at"] != first["at"], "newer state while it rests", 90)
+        last, rounds = state_of(world), world.count("rounds")
+    finally:
+        process.kill()
+        process.wait()
+    world.close()
+    alike = {**last, "at": first["at"]} == first and rounds == 1
+    return [] if alike else [f"a doorbell at rest: {first}, then {last}, {rounds} rounds"], 1
+
+
+def not_noted(work):
+    """Problems with a ledger of rings that takes no new bell, or not what came of one."""
+    problems = []
+    for refused, typed, outcomes in (("INSERT", 0, []), ("UPDATE", 1, ["UNKNOWN"])):
+        world = World(work, f"no {refused}")
+        world.route("a", "tmux", "/s\t%1")
+        world.one_round(RUST)
+        with contextlib.closing(sqlite3.connect(world.rings, isolation_level=None)) as con:
+            con.execute(f"CREATE TRIGGER refuse BEFORE {refused} ON rings BEGIN SELECT RAISE(ABORT, 'refused here'); END")
+        world.letter("a", "b")
+        process = world.start(RUST, DOORBELL_POLL_SEC="0.1")
+        try:
+            wait(lambda: state_of(world)["failing"] or state_of(world)["pid"] == process.pid and world.asked(), "failing round")
+            time.sleep(3)
+            if len(world.asked()) != typed:
+                problems.append(f"{refused} refused: typed {len(world.asked())} times in 3 seconds")
+            if "ledger of rings: refused here" not in world.said():
+                problems.append(f"{refused} refused: not told")
+            rings = [outcome for (outcome,) in world.read("SELECT outcome FROM rings")]
+            if rings != outcomes:
+                problems.append(f"{refused} refused: rings {rings}")
+        finally:
+            process.kill()
+            process.wait()
+        with contextlib.closing(sqlite3.connect(world.rings, isolation_level=None)) as con:
+            con.execute("DROP TRIGGER refuse")
+        world.one_round(RUST)
+        if len(world.asked()) != typed + 1 or ("SUCCESS",) not in world.read("SELECT outcome FROM rings"):
+            problems.append(f"{refused} refused: afterwards typed {len(world.asked())} times")
+        world.close()
+    world = World(work, "gone while typing")
+    world.route("a", "tmux", "/s\t%1")
+    world.letter("a", "b")
+    world.say(sleep=1)
+    process = world.start(RUST, DOORBELL_POLL_SEC="0.1")
+    try:
+        wait(lambda: world.asked(), "bell")
+        with contextlib.closing(sqlite3.connect(world.rings, isolation_level=None, timeout=5)) as con:
+            con.execute("DELETE FROM rings")
+        time.sleep(3)
+        rings = world.read("SELECT outcome FROM rings")
+        if len(world.asked()) != 1 or rings != [("SUCCESS",)]:
+            problems.append(f"its row is gone while it types: typed {len(world.asked())} times, rings {rings}")
+    finally:
+        process.kill()
+        process.wait()
+    world.close()
+    return problems, 9
+
+
 def killed(work, number, took):
     """Problems of a doorbell that was killed at a moment of its rounds, and then of the next."""
     world = World(work, f"killed {number}")
@@ -531,7 +664,7 @@ def main():
     work = tempfile.mkdtemp(prefix="tabc-compare-doorbell-")
     try:
         with ThreadPoolExecutor(AT_ONCE) as pool:
-            alone = [pool.submit(without_end, part, work) for part in (running_on, cannot_open, starting)]
+            alone = [pool.submit(without_end, part, work) for part in (running_on, cannot_open, starting, not_whole, resting, not_noted)]
             stories = list(pool.map(lambda n: story(work, n), range(STORIES)))
             alone = [one.result() for one in alone]
         world = World(work, "a whole round")
@@ -541,10 +674,12 @@ def main():
         world.say(sleep=0.02)
         started = time.monotonic()
         process = world.start(RUST)
-        wait(lambda: world.count("rings") == 3, "three rings")
-        took = time.monotonic() - started
-        process.kill()
-        process.wait()
+        try:
+            wait(lambda: len(world.read("SELECT 1 FROM rings WHERE outcome = 'SUCCESS'")) == 3, "three rings")
+            took = time.monotonic() - started
+        finally:
+            process.kill()
+            process.wait()
         world.close()
         kills = []
         while len(kills) < KILLS and sum(bool(found) for found, _ in kills) < KILLS_WRONG:

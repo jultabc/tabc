@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 use tabc_core::ring_ledger::Mode;
 use tabc_core::{clock, expiry, new_file};
 
@@ -15,7 +15,7 @@ const NAME: &str = "doorbell.json";
 const NEW_NAME: &str = "doorbell.json.new";
 
 /// How long the file stays as it is while nothing changes.
-const WRITE_AGAIN: Duration = Duration::from_secs(60);
+pub const WRITE_AGAIN: Duration = Duration::from_secs(60);
 
 /// How old the file of a doorbell that works can be: a few times `WRITE_AGAIN`.
 const FRESH_SEC: f64 = 180.0;
@@ -31,7 +31,7 @@ pub struct State {
     round_at: Option<String>,
     failing: Option<Failing>,
     stopped: bool,
-    written: Option<Instant>,
+    written: Option<SystemTime>,
     is_told: bool,
 }
 
@@ -57,24 +57,22 @@ impl State {
 
     /// Notes that the doorbell is at work, in the middle of a round too.
     pub fn beat(&mut self) {
-        if self.written.is_none_or(|at| at.elapsed() >= WRITE_AGAIN) {
+        // The clock that also goes on while the computer sleeps; it can be set back.
+        let age = self.written.and_then(|at| at.elapsed().ok());
+        if age.is_none_or(|age| age >= WRITE_AGAIN) {
             self.write();
         }
     }
 
     /// Notes a round that was made; returns how many failed right before it.
     pub fn round_done(&mut self) -> u64 {
-        self.round_at = Some(clock::now_iso());
-        match self.failing.take() {
-            Some(failing) => {
-                self.write();
-                failing.rounds
-            }
-            None => {
-                self.beat();
-                0
-            }
+        let is_first = self.round_at.replace(clock::now_iso()).is_none();
+        let failed = self.failing.take().map_or(0, |failing| failing.rounds);
+        match is_first || failed > 0 {
+            true => self.write(),
+            false => self.beat(),
         }
+        failed
     }
 
     /// Notes a round that failed; returns how many did, one after the other.
@@ -121,7 +119,7 @@ impl State {
             FAILING: failing,
             STOPPED: self.stopped.then_some(&now),
         });
-        self.written = Some(Instant::now());
+        self.written = Some(SystemTime::now());
         let written = replace(&self.dir, format!("{content:#}\n").as_bytes());
         if let Err(e) = &written {
             if !self.is_told {
@@ -152,10 +150,12 @@ pub fn read(dir: &Path) -> Result<(String, bool), String> {
     let at = state[AT].as_str().unwrap_or_default();
     let age = expiry::moment(at).map(|at| -clock::seconds_until(at));
     let age = age.ok_or_else(|| unread(format!("{AT} is no time")))?;
-    let is_working = state[STOPPED].is_null() && state[FAILING].is_null() && age < FRESH_SEC;
+    let is_fresh = age.abs() < FRESH_SEC;
+    let is_working = state[STOPPED].is_null() && state[FAILING].is_null() && is_fresh;
     let word = match (&state[STOPPED], &state[FAILING]) {
         (Value::String(at), _) => format!("stopped at {at}"),
         _ if age >= FRESH_SEC => format!("not running, last seen {age:.0} seconds ago"),
+        _ if !is_fresh => format!("not known: last seen {:.0} seconds from now", -age),
         (_, Value::Null) => "running".to_string(),
         _ => "running, and its rounds fail".to_string(),
     };

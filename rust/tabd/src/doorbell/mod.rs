@@ -2,7 +2,8 @@
 //! only reads the ledger of letters, and keeps its own of what it rang.
 //!
 //! Exit codes: 0 a signal ended it after its round, 1 it could not start, 2 its mode is no mode,
-//! 75 another doorbell works for this state directory.
+//! 75 another doorbell works for this state directory. It also ends with 1 when it can no longer
+//! wait for a signal.
 
 mod state;
 mod terminal;
@@ -13,11 +14,11 @@ use crate::EXIT_FAILED;
 use state::State;
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tabc_core::codex_thread;
 use tabc_core::config::Config;
 use tabc_core::consts::{EXIT_REFUSED, EXIT_TRY_AGAIN};
@@ -75,10 +76,7 @@ fn tell(text: impl fmt::Display) {
 /// Rings until a signal comes.
 pub fn run() -> ExitCode {
     match start() {
-        Ok((doorbell, stop)) => {
-            doorbell.work(&stop);
-            ExitCode::SUCCESS
-        }
+        Ok((doorbell, stop)) => ExitCode::from(doorbell.work(&stop)),
         Err(NotStarted(code, why)) => {
             tell(format_args!("{why} — not started"));
             ExitCode::from(code)
@@ -202,17 +200,34 @@ fn hold(dir: &Path) -> Result<File, NotStarted> {
 }
 
 impl Doorbell {
-    fn work(mut self, stop: &Stop) {
-        let why = loop {
+    /// Makes rounds until a signal comes; returns the exit code.
+    fn work(mut self, stop: &Stop) -> u8 {
+        let (code, why) = loop {
             self.round_told();
-            match stop.wait(self.interval) {
+            match self.rest(stop) {
                 Ok(None) => {}
-                Ok(Some(signal)) => break format!("by signal {signal}"),
-                Err(e) => break format!("waiting failed: {e}"),
+                Ok(Some(signal)) => break (0, format!("by signal {signal}")),
+                Err(e) => break (EXIT_FAILED, format!("waiting failed: {e}")),
             }
         };
         self.state.stop();
         tell(format_args!("stopped: {why}"));
+        code
+    }
+
+    /// Waits until the next round, and keeps the state fresh; returns the signal that came.
+    fn rest(&mut self, stop: &Stop) -> io::Result<Option<i32>> {
+        let began = Instant::now();
+        loop {
+            let left = self.interval.saturating_sub(began.elapsed());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            if let Some(signal) = stop.wait(left.min(state::WRITE_AGAIN))? {
+                return Ok(Some(signal));
+            }
+            self.state.beat();
+        }
     }
 
     fn round_told(&mut self) {
@@ -237,39 +252,49 @@ impl Doorbell {
         }
     }
 
+    /// Rings for every node that has new mail. A node whose bell cannot be read is not rung and
+    /// nothing is noted of it; the others are rung, and the round is one that failed.
     fn round(&mut self) -> Result<(), Trouble> {
         let waiting = waiting(&self.letters).map_err(Trouble::with(LETTERS))?;
-        let to_ring = self.rings.round(waiting).map_err(Trouble::with(RINGS))?;
-        for mail in to_ring {
-            self.ring(&mail)?;
+        let round = self.rings.look(waiting).map_err(Trouble::with(RINGS))?;
+        let mut first = None;
+        for mail in &round.to_ring {
+            match bell(&self.letters, &mail.node) {
+                Ok((senders, bell)) => self.ring(mail, &senders, bell)?,
+                Err(Fault { code, why }) => {
+                    let why = format!("bell of {}: {why}", mail.node);
+                    first.get_or_insert(Trouble::with(LETTERS)(Fault { code, why }));
+                }
+            }
             self.state.beat();
         }
-        Ok(())
+        match first {
+            Some(trouble) => Err(trouble),
+            None => self.rings.made(&round).map_err(Trouble::with(RINGS)),
+        }
     }
 
     /// Rings for the mail of one node, notes what came of it, and tells it when that is new. A
     /// node whose bell is the queue of a Codex thread is left out.
-    fn ring(&mut self, mail: &Waiting) -> Result<(), Trouble> {
+    fn ring(
+        &mut self,
+        mail: &Waiting,
+        senders: &[UnreadSender],
+        bell: Option<Bell>,
+    ) -> Result<(), Trouble> {
         let is_quiet = self.mode == Mode::Shadow && !mail.has_broadcast;
-        let found = bell(&self.letters, &mail.node);
-        if let Ok((_, Some(bell))) = &found {
+        if let Some(bell) = &bell {
             let is_codex = bell.adapter == codex_thread::ADAPTER;
             if is_codex && (is_uuid(&bell.target) || !is_quiet) {
                 return Ok(());
             }
         }
-        let rung = match (is_quiet, found) {
-            (true, _) => Rung::without_route(Outcome::ShadowOnly),
-            (false, Ok((senders, bell))) => deliver(&senders, bell),
-            (false, Err(fault)) => {
-                let trouble = Trouble::with(LETTERS)(fault);
-                let node = &mail.node;
-                tell(format_args!("the bell of {node} is not known: {trouble}"));
-                Rung::without_route(Outcome::Unknown)
-            }
+        let wanted = match is_quiet {
+            true => Err(Outcome::ShadowOnly),
+            false => to_type(senders, bell),
         };
-        let note = self.rings.rang(mail, rung.outcome);
-        if note.map_err(Trouble::with(RINGS))? {
+        let (is_new, rung) = self.typed(mail, wanted).map_err(Trouble::with(RINGS))?;
+        if is_new {
             tell(format_args!(
                 "{} {} unread={} -> {} (adapter {}, {} matched)",
                 self.mode.word(),
@@ -282,6 +307,34 @@ impl Doorbell {
         }
         Ok(())
     }
+
+    /// Types the line where the bell is, or takes the outcome of a bell with none; notes what came
+    /// of it, and returns that with whether it is new.
+    fn typed(
+        &mut self,
+        mail: &Waiting,
+        wanted: Result<(String, Bell), Outcome>,
+    ) -> Result<(bool, Rung), Fault> {
+        let (line, bell) = match wanted {
+            Ok(wanted) => wanted,
+            Err(outcome) => {
+                let rung = Rung {
+                    outcome,
+                    adapter: "-".to_string(),
+                    fit: None,
+                };
+                return Ok((self.rings.left(mail, outcome)?, rung));
+            }
+        };
+        let begun = self.rings.will_ring(mail)?;
+        let (outcome, fit) = terminal::ring(&bell, &line);
+        let rung = Rung {
+            outcome,
+            adapter: bell.adapter,
+            fit,
+        };
+        Ok((self.rings.rang(mail, begun, outcome)?, rung))
+    }
 }
 
 /// What came of ringing one bell: the outcome, the adapter and how many terminals fit, when that
@@ -292,33 +345,13 @@ struct Rung {
     fit: Option<i64>,
 }
 
-impl Rung {
-    fn without_route(outcome: Outcome) -> Rung {
-        Rung {
-            outcome,
-            adapter: "-".to_string(),
-            fit: None,
-        }
-    }
-}
-
-/// Types the line on these senders where the bell is.
-fn deliver(senders: &[UnreadSender], bell: Option<Bell>) -> Rung {
+/// The line on these senders and the bell to type it at, or the outcome when there is none.
+fn to_type(senders: &[UnreadSender], bell: Option<Bell>) -> Result<(String, Bell), Outcome> {
     if senders.is_empty() {
-        return Rung::without_route(Outcome::Stale);
+        return Err(Outcome::Stale);
     }
-    let Some(line) = ring_text(senders) else {
-        return Rung::without_route(Outcome::Unknown);
-    };
-    let Some(bell) = bell else {
-        return Rung::without_route(Outcome::NotMine);
-    };
-    let (outcome, fit) = terminal::ring(&bell, &line);
-    Rung {
-        outcome,
-        adapter: bell.adapter,
-        fit,
-    }
+    let line = ring_text(senders).ok_or(Outcome::Unknown)?;
+    Ok((line, bell.ok_or(Outcome::NotMine)?))
 }
 
 #[cfg(test)]
@@ -342,9 +375,8 @@ mod tests {
             (vec![], Some(bell()), Outcome::Stale),
             (vec![sender("")], Some(bell()), Outcome::Unknown),
             (vec![sender("a")], None, Outcome::NotMine),
-            (vec![sender("a")], Some(bell()), Outcome::Unsupported),
         ] {
-            assert_eq!(deliver(&senders, bell).outcome, want);
+            assert_eq!(to_type(&senders, bell), Err(want));
         }
     }
 }

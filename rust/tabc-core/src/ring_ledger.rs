@@ -5,7 +5,7 @@ use crate::clock;
 use crate::error::Fault;
 use crate::ledger::Waiting;
 use rusqlite::config::DbConfig;
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, params_from_iter, Connection, Transaction};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -105,6 +105,16 @@ pub struct Start {
 /// The number of nodes with unread mail, of their letters, and of the bells to ring.
 type Counts = [usize; 3];
 
+/// A round that began.
+pub struct Round {
+    /// The mail whose bell is to ring.
+    pub to_ring: Vec<Waiting>,
+    counts: Counts,
+}
+
+/// The row of a bell that is being rung.
+pub struct Begun(i64);
+
 /// The file is opened for each use, so that it can be replaced while the doorbell runs.
 pub struct RingLedger {
     path: PathBuf,
@@ -169,9 +179,9 @@ impl RingLedger {
         Ok(())
     }
 
-    /// Takes the unread mail of all nodes; notes the letters and the round, and returns the mail
+    /// Takes the unread mail of all nodes; notes the letters, and returns the round with the mail
     /// whose bell is to ring: some of it is newer than what the bell last rang for.
-    pub fn round(&mut self, waiting: Vec<Waiting>) -> Result<Vec<Waiting>, Fault> {
+    pub fn look(&mut self, waiting: Vec<Waiting>) -> Result<Round, Fault> {
         let mut con = self.open()?;
         let tx = con.transaction()?;
         note_letters(&tx, &waiting)?;
@@ -185,34 +195,40 @@ impl RingLedger {
                 to_ring.push(one);
             }
         }
+        tx.commit()?;
         let counts = [nodes, letters, to_ring.len()];
+        Ok(Round { to_ring, counts })
+    }
+
+    /// Notes a round that was made to its end, unless one like it was noted within `ROUND_WAIT`.
+    pub fn made(&mut self, round: &Round) -> Result<(), Fault> {
+        let counts = round.counts;
         let is_noted = self
             .noted
             .is_some_and(|(before, at)| before == counts && at.elapsed() < ROUND_WAIT);
-        if !is_noted {
-            tx.execute(
-                "INSERT INTO rounds (at, mode, status, recipients, unread, would_ring) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    clock::now_iso_seoul(),
-                    self.mode.word(),
-                    ROUND_OK,
-                    counts[0] as i64,
-                    counts[1] as i64,
-                    counts[2] as i64
-                ],
-            )?;
+        if is_noted {
+            return Ok(());
         }
-        tx.commit()?;
-        if !is_noted {
-            self.noted = Some((counts, Instant::now()));
-        }
-        Ok(to_ring)
+        self.open()?.execute(
+            "INSERT INTO rounds (at, mode, status, recipients, unread, would_ring) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                clock::now_iso_seoul(),
+                self.mode.word(),
+                ROUND_OK,
+                counts[0] as i64,
+                counts[1] as i64,
+                counts[2] as i64
+            ],
+        )?;
+        self.noted = Some((counts, Instant::now()));
+        Ok(())
     }
 
-    /// Notes a round that failed.
+    /// Notes a round that failed. The tables are made again when one is missing.
     pub fn round_failed(&mut self, why: &str) -> Result<(), Fault> {
         self.noted = None;
+        self.made = None;
         self.open()?.execute(
             "INSERT INTO rounds (at, mode, status, err) VALUES (?1, ?2, ?3, ?4)",
             [&clock::now_iso_seoul(), self.mode.word(), ROUND_FAILED, why],
@@ -220,25 +236,82 @@ impl RingLedger {
         Ok(())
     }
 
-    /// Notes what came of ringing the bell for this mail; false when that is noted already.
-    pub fn rang(&mut self, mail: &Waiting, outcome: Outcome) -> Result<bool, Fault> {
-        match outcome {
-            Outcome::Unknown => self.unknown_since.insert(mail.node.clone(), Instant::now()),
-            _ => self.unknown_since.remove(&mail.node),
-        };
-        let mode = self.mode.word();
+    /// Notes, before a terminal is written to, that it is not known what comes of it. When this
+    /// fails, nothing may be written.
+    pub fn will_ring(&mut self, mail: &Waiting) -> Result<Begun, Fault> {
         let con = self.open()?;
-        let known = con
-            .query_row(
-                "SELECT 1 FROM rings \
-                  WHERE recipient = ?1 AND high_id = ?2 AND mode = ?3 AND outcome = ?4 LIMIT 1",
-                params![mail.node, mail.highest, mode, outcome.word()],
-                |_| Ok(()),
-            )
-            .optional()?;
-        if known.is_some() {
-            return Ok(false);
+        self.note(&con, mail, Outcome::Unknown)?;
+        self.wait_for(mail);
+        Ok(Begun(con.last_insert_rowid()))
+    }
+
+    /// Notes what came of ringing the bell for this mail, in the place of what `will_ring` noted
+    /// or anew when that is gone; false when it is known from before.
+    pub fn rang(&mut self, mail: &Waiting, begun: Begun, outcome: Outcome) -> Result<bool, Fault> {
+        let mut con = self.open()?;
+        let tx = con.transaction()?;
+        let is_known = self.is_known(&tx, mail, outcome, Some(begun.0))?;
+        if is_known {
+            tx.execute("DELETE FROM rings WHERE id = ?1", [begun.0])?;
+        } else {
+            let changed = tx.execute(
+                "UPDATE rings SET outcome = ?2, at = ?3 WHERE id = ?1",
+                params![begun.0, outcome.word(), clock::now_iso_seoul()],
+            )?;
+            if changed == 0 {
+                self.note(&tx, mail, outcome)?;
+            }
         }
+        tx.commit()?;
+        match outcome {
+            Outcome::Unknown => self.wait_for(mail),
+            _ => _ = self.unknown_since.remove(&mail.node),
+        }
+        Ok(!is_known)
+    }
+
+    /// Notes why no terminal is written to for this mail; false when that is known from before.
+    pub fn left(&mut self, mail: &Waiting, outcome: Outcome) -> Result<bool, Fault> {
+        let con = self.open()?;
+        let is_known = self.is_known(&con, mail, outcome, None)?;
+        if !is_known {
+            self.note(&con, mail, outcome)?;
+        }
+        if outcome == Outcome::Unknown {
+            self.wait_for(mail);
+        }
+        Ok(!is_known)
+    }
+
+    /// From now on the bell of this node is not rung for `UNKNOWN_WAIT`.
+    fn wait_for(&mut self, mail: &Waiting) {
+        self.unknown_since.insert(mail.node.clone(), Instant::now());
+    }
+
+    /// Whether the outcome for this mail is noted in another row than `own`.
+    fn is_known(
+        &self,
+        con: &Connection,
+        mail: &Waiting,
+        outcome: Outcome,
+        own: Option<i64>,
+    ) -> rusqlite::Result<bool> {
+        con.query_row(
+            "SELECT EXISTS (SELECT 1 FROM rings \
+              WHERE recipient = ?1 AND high_id = ?2 AND mode = ?3 AND outcome = ?4 \
+                AND id IS NOT ?5)",
+            params![
+                mail.node,
+                mail.highest,
+                self.mode.word(),
+                outcome.word(),
+                own
+            ],
+            |r| r.get(0),
+        )
+    }
+
+    fn note(&self, con: &Connection, mail: &Waiting, outcome: Outcome) -> rusqlite::Result<()> {
         con.execute(
             "INSERT INTO rings (recipient, high_id, unread, mode, outcome, at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -246,12 +319,12 @@ impl RingLedger {
                 mail.node,
                 mail.highest,
                 mail.letters.len() as i64,
-                mode,
+                self.mode.word(),
                 outcome.word(),
                 clock::now_iso_seoul()
             ],
         )?;
-        Ok(true)
+        Ok(())
     }
 }
 
