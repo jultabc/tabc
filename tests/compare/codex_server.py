@@ -2,7 +2,8 @@
 
 A fault is told for the next call of a method: `refuse` answers with an error, `close` ends the
 connection before it is done, `done` after it is done, `shape` answers with something else and
-`writer` that another program writes to the thread.
+`writer` that another program writes to the thread. An answer in place of a word is given after
+the call is done.
 """
 
 import json
@@ -112,12 +113,17 @@ class Codex:
             self.asked.append((name, params["threadId"], params.get("queuedSubmissionId"), params.get("clientUserMessageId"), text))
             self.meanwhile.pop(name, lambda: None)()
             fault = self.faults.pop(name, None)
-            if fault in REFUSED:
+            is_answer = isinstance(fault, dict)
+            if not is_answer and fault in REFUSED:
                 return {"error": REFUSED[fault]}
             if fault == "close":
                 return None
             result = self._do(name, params, text)
+            if result is None:
+                return {"error": {"code": -32600, "message": "not found"}}
         time.sleep(self.wait.get(name, 0))
+        if is_answer:
+            return fault
         if fault == "done":
             return None
         return {"result": "not what was asked for" if fault == "shape" else result}
@@ -137,6 +143,7 @@ class Codex:
             for one in found:
                 one["before"] = one["input"]
                 one["input"] = [{"type": "text", "text": text}]
+            return {"queuedSubmission": found[0]} if found else None
         if name == "queue/delete":
             self.queues[thread] = [one for one in queue if one["id"] != item]
             return {"deleted": bool(found)}

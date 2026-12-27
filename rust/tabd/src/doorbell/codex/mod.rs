@@ -71,7 +71,7 @@ impl Unavailable {
 pub enum CallError {
     /// The server answered that it does not do it.
     Refused {
-        code: Option<i64>,
+        code: i64,
         message: String,
     },
     Unavailable(Unavailable),
@@ -87,10 +87,7 @@ impl fmt::Display for CallError {
     /// Its kind and its code, without the words of the server.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CallError::Refused { code: None, .. } => write!(f, "refused"),
-            CallError::Refused {
-                code: Some(code), ..
-            } => write!(f, "refused {code}"),
+            CallError::Refused { code, .. } => write!(f, "refused {code}"),
             CallError::Unavailable(why) => write!(f, "{}", why.word()),
         }
     }

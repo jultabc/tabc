@@ -75,7 +75,7 @@ const NOT_DELETED: Why = Why("deleted_false", None);
 impl From<&CallError> for Why {
     fn from(e: &CallError) -> Why {
         match e {
-            CallError::Refused { code, .. } => Why(REFUSED, *code),
+            CallError::Refused { code, .. } => Why(REFUSED, Some(*code)),
             CallError::Unavailable(why) => Why(why.word(), None),
         }
     }
@@ -431,7 +431,7 @@ impl<'a> Step<'a> {
         let (began, mut read) = (Instant::now(), 0);
         let found = server.turns(self.id, |turn| {
             read += 1;
-            if turn.started_at < since {
+            if turn.started_at.is_some_and(|at| at < since) {
                 return Break(None);
             }
             let mut messages = turn.messages.into_iter();
@@ -511,7 +511,7 @@ fn refused(e: CallError) -> Result<Why, CallError> {
 fn is_other_writer(e: &CallError) -> bool {
     let (its_code, words) = OTHER_WRITER;
     matches!(e, CallError::Refused { code, message }
-        if *code == Some(its_code) && message.contains(words))
+        if *code == its_code && message.contains(words))
 }
 
 fn is_in(items: &[Item], row: &Thread) -> bool {

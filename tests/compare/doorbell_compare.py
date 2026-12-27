@@ -444,6 +444,15 @@ def running_on(work):
         os.rename(world.db + ".away", world.db)
         wait(lambda: ("a", 3) in world.read("SELECT recipient, high_id FROM rings WHERE outcome = 'SUCCESS'"), "bell after it came back")
         wait(lambda: not state_of(world)["failing"], "state without a failure")
+        # The files beside the ledger of rings are taken away: what comes then is there for others.
+        for end in ("-wal", "-shm"):
+            os.unlink(world.rings + end)
+        world.letter("a", "b")
+        wait(lambda: ("a", 4) in world.read("SELECT recipient, high_id FROM rings WHERE outcome = 'SUCCESS'"), "ring that others see")
+        rung = len(world.asked())
+        time.sleep(1)
+        if len(world.asked()) != rung:
+            problems.append("bells are rung again after the files beside the ledger went away")
         # The ledger of rings is taken away: the next round makes another with its tables.
         for end in ("", "-wal", "-shm"):
             os.rename(world.rings + end, world.rings + end + ".old")
@@ -462,7 +471,7 @@ def running_on(work):
         process.kill()
         process.wait()
     world.close()
-    return problems, 13
+    return problems, 15
 
 
 def cannot_open(work):
@@ -722,6 +731,7 @@ def beside_a_writer(work):
         with contextlib.closing(sqlite3.connect(world.rings, isolation_level=None, timeout=5)) as con:
             while time.monotonic() < until:
                 con.execute("INSERT OR REPLACE INTO starts (id, at, mode) VALUES (99, 'x', 'x')")
+                time.sleep(0.001)  # so that another program gets its turn
                 if time.monotonic() > more_at:
                     more_at = time.monotonic() + 0.1
                     for node in NODES:

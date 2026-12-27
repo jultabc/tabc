@@ -205,8 +205,9 @@ def step(world, dice):
             world.later()
         else:
             letter()
-        # What a text that was not put there leaves behind is told of in lost_answers.
-        codex.faults = {method: dice.choice(["refuse", "done"] + (["close", "shape"] if method != "queue/add" else []) + ["writer"])}
+        # What a text that was not put there leaves behind is told of in lost_answer, and an
+        # answer that is no refusal and no result in other_shapes.
+        codex.faults = {method: dice.choice(["refuse", "done"] + (["close"] if method != "queue/add" else []) + (["shape"] if method not in ("queue/add", "queue/update") else []) + ["writer"])}
 
     def edit():
         codex.edit(thread, "written by hand")
@@ -431,6 +432,64 @@ def lost_answer(work, kind):
     finally:
         world.close()
     return problems_of(f"no answer, {kind}", checks)
+
+
+SUBMISSION = {"id": "other", "clientUserMessageId": "other", "input": []}
+OTHER_SHAPES = [
+    {"error": None}, {"error": {}}, {"error": {"message": "unknown"}}, {"error": {"code": "-32600", "message": "x"}}, {"error": {"code": -32600}},
+    {"error": {"code": -32600, "message": "x"}, "result": {}}, {"result": None}, {"result": {}}, {"result": {"queuedSubmission": SUBMISSION, "data": None, "deleted": 1}}, {},
+]
+
+
+def other_shapes(work, method):
+    """An answer that is no refusal and no result says nothing of what was done: no second text is put there."""
+    before = {"queue/add": "ADD_INTENT", "queue/update": "UPDATE_INTENT", "queue/delete": "DELETE_INTENT", "queue/list": "HELD", "turns/list": "HELD"}[method]
+    problems = []
+    for n, shape in enumerate(OTHER_SHAPES):
+        world, thread = with_routes(work, f"shape {method.replace('/', ' ')} {n}", a=1), THREADS[0]
+        codex = world.codex
+        try:
+            if method != "queue/add":
+                world.one_round(RUST)
+            if method == "queue/delete":
+                world.read_all("a")
+            elif method != "queue/add":
+                world.letter("a")
+            if method == "turns/list":
+                codex.take(thread)
+            codex.faults = {method: shape}
+            world.one_round(RUST)
+            checks = [("nothing is taken for known", world.phases()[thread] == before), ("the fault was told", not codex.faults)]
+            world.later(610)
+            world.one_round(RUST)
+            world.one_round(RUST)
+            adds = sum(one[:2] == ("queue/add", thread) for one in codex.asked)
+            waiting = [one["input"][0]["text"] for one in codex.queues.get(thread, [])]
+            checks += [
+                ("no second text", adds == (2 if method == "turns/list" else 1) and len(waiting) == (0 if method == "queue/delete" else 1)),
+                ("the text is right", method == "queue/delete" or f"{1 if method == 'queue/add' else 2} unread" in waiting[0]),
+                ("it is known in the end", world.phases()[thread] == ("IDLE" if method == "queue/delete" else "HELD")),
+            ]
+        finally:
+            world.close()
+        problems += problems_of(f"{shape} for {method}", checks)[0]
+    return problems, len(OTHER_SHAPES)
+
+
+def turn_without_a_time(work):
+    """A turn that does not tell when it began is passed over, and our text is found in the one before."""
+    world, thread = with_routes(work, "turn without a time", a=1), THREADS[0]
+    codex = world.codex
+    try:
+        world.one_round(RUST)
+        codex.take(thread)
+        codex.turn(thread)
+        codex.turns[thread][-1]["startedAt"] = None
+        world.one_round(RUST)
+        checks = [("our text was found", world.phases()[thread] == "IDLE")]
+    finally:
+        world.close()
+    return problems_of("turn without a time", checks)
 
 
 def unknown_taken_over(work, name, first, then):
@@ -688,12 +747,13 @@ def main():
     work = tempfile.mkdtemp(prefix="tabc-compare-codex-")
     try:
         with ProcessPoolExecutor(AT_ONCE) as pool:
-            alone = [pool.submit(without_end, looked_again, work), pool.submit(without_end, one_thread_fails, work), pool.submit(without_end, runs_on, work), pool.submit(without_end, receipts_go_away, work), pool.submit(without_end, nothing_unwritten, work)]
+            alone = [pool.submit(without_end, looked_again, work), pool.submit(without_end, one_thread_fails, work), pool.submit(without_end, runs_on, work), pool.submit(without_end, receipts_go_away, work), pool.submit(without_end, nothing_unwritten, work), pool.submit(without_end, turn_without_a_time, work)]
             alone += [
                 pool.submit(without_end, unknown_taken_over, work, "Python to Rust", PYTHON, RUST),
                 pool.submit(without_end, unknown_taken_over, work, "Rust to Python", RUST, PYTHON),
             ]
             alone += [pool.submit(without_end, lost_answer, work, kind) for kind in ("queue", "turn", "never")]
+            alone += [pool.submit(without_end, other_shapes, work, method) for method in ("queue/add", "queue/update", "queue/delete", "queue/list", "turns/list")]
             stories = [pool.submit(story, work, n) for n in range(STORIES + len(set_pieces()))]
             alone += [pool.submit(without_end, killed, work, method, is_done) for method in METHODS for is_done in (True, False)]
             kills = [pool.submit(without_end, killed_anywhere, work, n) for n in range(KILLS)]

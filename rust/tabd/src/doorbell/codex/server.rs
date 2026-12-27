@@ -44,8 +44,8 @@ pub struct Item {
 /// A turn of a thread, with what the user wrote in it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
-    /// In seconds since 1970; 0 when it is not told.
-    pub started_at: f64,
+    /// In seconds since 1970, when it is told.
+    pub started_at: Option<f64>,
     pub messages: Vec<Message>,
 }
 
@@ -98,8 +98,11 @@ impl Server {
             "threadId": thread, "clientUserMessageId": client_id, "input": input(text),
         });
         let result = self.call("thread/queue/add", asked)?;
-        let added = item(object(&result).map(|_| &result["queuedSubmission"])?)?;
-        Ok(added.id)
+        let added = item(&result["queuedSubmission"])?;
+        match added.client_id == client_id {
+            true => Ok(added.id),
+            false => Err(Unavailable::BadShape.into()),
+        }
     }
 
     /// Puts another text in place of one that waits.
@@ -107,7 +110,11 @@ impl Server {
         let asked = json!({
             "threadId": thread, "queuedSubmissionId": id, "input": input(text),
         });
-        self.call("thread/queue/update", asked).map(drop)
+        let result = self.call("thread/queue/update", asked)?;
+        match item(&result["queuedSubmission"])?.id == id {
+            true => Ok(()),
+            false => Err(Unavailable::BadShape.into()),
+        }
     }
 
     /// Takes one out of the queue; returns whether the server says that it did.
@@ -149,7 +156,7 @@ impl Server {
             let mut result = self.call(method, asked.clone())?;
             object(&result)?;
             objects(&result["data"])?;
-            let next = text(&result["nextCursor"])?;
+            let next = text_or_none(&result["nextCursor"])?;
             if let Value::Array(entries) = result["data"].take() {
                 for entry in entries {
                     if let Break(found) = look(entry)? {
@@ -189,13 +196,11 @@ impl Server {
             if answer.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;
             }
-            if let Some(refusal) = answer.get("error") {
-                return Err(CallError::Refused {
-                    code: refusal["code"].as_i64(),
-                    message: refusal["message"].as_str().unwrap_or_default().into(),
-                });
-            }
-            return Ok(answer.remove("result").ok_or(Unavailable::BadShape)?);
+            return match (answer.remove("result"), answer.remove("error")) {
+                (Some(result), None) => Ok(result),
+                (None, Some(error)) => Err(refusal(&error)?),
+                _ => Err(Unavailable::BadShape.into()),
+            };
         }
     }
 }
@@ -208,21 +213,32 @@ fn object(raw: &Value) -> Result<&Map<String, Value>, Unavailable> {
     raw.as_object().ok_or(Unavailable::BadShape)
 }
 
-/// A list of objects; none is an empty one.
+/// The refusal in an answer: a code and words.
+fn refusal(raw: &Value) -> Result<CallError, Unavailable> {
+    Ok(CallError::Refused {
+        code: raw["code"].as_i64().ok_or(Unavailable::BadShape)?,
+        message: text(&raw["message"])?,
+    })
+}
+
 fn objects(raw: &Value) -> Result<&[Value], Unavailable> {
     match raw {
-        Value::Null => Ok(&[]),
         Value::Array(all) if all.iter().all(Value::is_object) => Ok(all),
         _ => Err(Unavailable::BadShape),
     }
 }
 
-/// A text; none is an empty one.
 fn text(raw: &Value) -> Result<String, Unavailable> {
+    raw.as_str()
+        .map(str::to_string)
+        .ok_or(Unavailable::BadShape)
+}
+
+/// A text; none is an empty one.
+fn text_or_none(raw: &Value) -> Result<String, Unavailable> {
     match raw {
         Value::Null => Ok(String::new()),
-        Value::String(text) => Ok(text.clone()),
-        _ => Err(Unavailable::BadShape),
+        told => text(told),
     }
 }
 
@@ -249,8 +265,8 @@ fn turn(raw: &Value) -> Result<Turn, Unavailable> {
         .filter(|item| item["type"] == USER_MESSAGE);
     let messages = written.map(message).collect::<Result<_, _>>()?;
     let started_at = match &raw["startedAt"] {
-        Value::Null => 0.0,
-        told => told.as_f64().ok_or(Unavailable::BadShape)?,
+        Value::Null => None,
+        told => Some(told.as_f64().ok_or(Unavailable::BadShape)?),
     };
     Ok(Turn {
         started_at,
@@ -264,7 +280,7 @@ fn message(raw: &Value) -> Result<Message, Unavailable> {
         _ => None,
     };
     Ok(Message {
-        client_id: text(&raw["clientId"])?,
+        client_id: text_or_none(&raw["clientId"])?,
         text: only,
     })
 }
@@ -396,12 +412,16 @@ mod tests {
         let answers = |asked: &Value| {
             let is_second = asked["params"]["cursor"] == "2";
             let result = match asked["method"].as_str().unwrap() {
-                "thread/queue/list" if is_second => json!({"data": [{"id": "b"}]}),
+                "thread/queue/list" if is_second => {
+                    json!({"data": [{"id": "b", "clientUserMessageId": "", "input": []}]})
+                }
                 "thread/queue/list" => json!({"nextCursor": "2", "data": [{
                     "id": "a", "clientUserMessageId": "tabc-1",
                     "input": [{"type": "text", "text": "x"}, {"type": "image"}, {"type": "text", "text": "y"}],
                 }]}),
-                "thread/queue/add" => json!({"queuedSubmission": {"id": "new"}}),
+                "thread/queue/add" => {
+                    json!({"queuedSubmission": {"id": "new", "clientUserMessageId": "tabc-2", "input": []}})
+                }
                 "thread/queue/delete" => json!({"deleted": false}),
                 "thread/resume" => json!({}),
                 _ => {
@@ -482,9 +502,9 @@ mod tests {
                 None => json!({"nextCursor": "2", "data": [{"startedAt": 3, "items": [
                     {"type": "agentMessage", "clientId": 5},
                     {"type": "userMessage", "clientId": "one", "content": [{"type": "text", "text": "x"}]},
-                    {"type": "userMessage", "clientId": "two", "content": [{"type": "text"}, {"type": "image"}]},
+                    {"type": "userMessage", "clientId": "two", "content": [{"type": "text", "text": "y"}, {"type": "image"}]},
                 ]}]}),
-                Some(_) => json!({"data": [{"startedAt": 2.5}, {}]}),
+                Some(_) => json!({"data": [{"startedAt": 2.5, "items": []}, {"items": []}]}),
             };
             vec![answer(&asked["id"], json!({"result": result}))]
         };
@@ -499,7 +519,7 @@ mod tests {
         assert_eq!(
             first,
             Turn {
-                started_at: 3.0,
+                started_at: Some(3.0),
                 messages
             }
         );
@@ -509,7 +529,7 @@ mod tests {
             starts.push(turn.started_at);
             Continue::<()>(())
         });
-        assert_eq!((all, starts), (Ok(None), vec![3.0, 2.5, 0.0]));
+        assert_eq!((all, starts), (Ok(None), vec![Some(3.0), Some(2.5), None]));
     }
 
     #[test]
@@ -517,7 +537,7 @@ mod tests {
         let long = "x".repeat(70_000);
         let sent = long.clone();
         let answers = move |asked: &Value| {
-            let whole = json!({"id": asked["id"], "result": {"data": [{"id": &sent}]}}).to_string();
+            let whole = json!({"id": asked["id"], "result": {"data": [{"id": &sent, "clientUserMessageId": "", "input": []}]}}).to_string();
             let (one, two) = whole.as_bytes().split_at(10);
             vec![
                 frame(PING, b"p"),
@@ -610,7 +630,7 @@ mod tests {
 
     #[test]
     fn a_list_that_does_not_end_is_given_up() {
-        let same = json!({"result": {"data": [{"id": "a"}], "nextCursor": "1"}});
+        let same = json!({"result": {"data": [], "nextCursor": "1"}});
         let mut server = with("same", same);
         assert_eq!(server.queue("T"), unavailable(Unavailable::PageLimit));
         assert_eq!(server.calls, 3);
@@ -629,8 +649,23 @@ mod tests {
     #[test]
     fn an_answer_of_another_shape_is_not_understood() {
         let bad = Some(CallError::from(Unavailable::BadShape));
+        let whole = json!({"id": "a", "clientUserMessageId": "c", "input": []});
+        let good = json!({"data": [], "queuedSubmission": whole, "deleted": true});
         let results = [
             json!({}),
+            json!({"error": null}),
+            json!({"error": {}}),
+            json!({"error": "no"}),
+            json!({"error": {"message": "unknown"}}),
+            json!({"error": {"code": -32600}}),
+            json!({"error": {"code": "-32600", "message": "x"}}),
+            json!({"error": {"code": -32600, "message": 5}}),
+            json!({"error": {"code": -32600, "message": "x"}, "result": good}),
+            json!({"error": null, "result": good}),
+            json!({"result": null}),
+            json!({"result": {}}),
+            json!({"result": {"data": null, "queuedSubmission": {"id": "a"}, "deleted": null}}),
+            json!({"result": {"data": [{"id": "a", "input": []}], "queuedSubmission": {"id": "b", "clientUserMessageId": "d", "input": []}}}),
             json!({"result": []}),
             json!({"result": {"data": "x", "queuedSubmission": null, "deleted": 1}}),
             json!({"result": {"data": [[]], "queuedSubmission": {"id": ""}}}),
@@ -643,6 +678,11 @@ mod tests {
             let turns = server.turns("T", |_| Continue::<()>(()));
             assert_eq!(turns.err(), bad, "turns of {result}");
             assert_eq!(server.add("T", "c", "x").err(), bad, "add of {result}");
+            assert_eq!(
+                server.update("T", "a", "x").err(),
+                bad,
+                "update of {result}"
+            );
             assert_eq!(server.delete("T", "a").err(), bad, "delete of {result}");
         }
     }
