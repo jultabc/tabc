@@ -27,6 +27,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor
 
@@ -42,6 +43,7 @@ PHASES = ("NEW", "IDLE", "ADD_INTENT", "UPDATE_INTENT", "DELETE_INTENT", "HELD",
 OWNERS = ("own", "other", "gone", None)
 NOTED_AT = 1_790_000_000.25
 BUSY_SEC = 5  # BUSY_WAIT of kept_ledger.rs
+STARTED_SEC = 1.5  # by then a command waits for the ledger, and less than BUSY_SEC
 REPEATED = 12
 # What goes wrong beside the commands, and whether Codex takes the text before the next letter.
 HAPPENS = ((None, True), (("queue/add", "refuse"), True), (("queue/update", "refuse"), False), (("queue/add", "done"), True))
@@ -118,6 +120,20 @@ def kept_of(world, thread=None):
         with open(os.path.join(world.owners, name), encoding="utf-8") as fh:
             owners[name] = fh.read()
     return rows, owners
+
+
+def hand_over(world, thread, owner):
+    """The record of the owner of a thread has this home, or is gone."""
+    path = os.path.join(world.owners, thread)
+    if owner is None:
+        os.unlink(path)
+        return
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(owner)
+
+
+def diary_size(world):
+    return os.path.getsize(world.diary) if os.path.exists(world.diary) else 0
 
 
 def words_of(world, out, err):
@@ -285,6 +301,7 @@ def not_known(work):
     world, threads = filled(work, "not known", False)
     codex, checks = world.codex, []
     unknown, idle, gone = (next(thread for thread, one in threads.items() if one == wanted) for wanted in (("UNKNOWN", "own"), ("IDLE", "own"), ("IDLE", "gone")))
+    declined = next(row["thread_id"] for row in world.rows("SELECT * FROM codex_threads") if row["refused_hash"] and threads[row["thread_id"]] == ("IDLE", "own"))
     give_up = ("codex-resolve", "--thread", unknown, "--confirm-idle")
 
     def refused(title, words, why, unchanged=True):
@@ -314,6 +331,25 @@ def not_known(work):
             now = next(row for row in world.rows("SELECT * FROM codex_threads") if row["thread_id"] == unknown)
             checks.append((f"meanwhile {column}: {now}", now["intent_client_msg_id"] is not None and now["phase"] == then))
             changes(back)()
+
+        no_owner = "this home does not own the thread"
+        for left in (None, OTHER_HOME):
+            before, noted = kept_of(world)[0], diary_size(world)
+            codex.meanwhile["queue/list"] = lambda: hand_over(world, unknown, left)
+            refused(f"meanwhile {left} owns it", give_up, no_owner, unchanged=False)
+            checks.append((f"meanwhile {left} owns it: something was changed", (kept_of(world)[0], diary_size(world)) == (before, noted)))
+            hand_over(world, unknown, world.home)
+
+            with contextlib.closing(sqlite3.connect(world.receipts, isolation_level=None)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                process = subprocess.Popen([*BY_RUST, "codex-retry", "--thread", declined], env=world.env(), cwd=world.dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                time.sleep(STARTED_SEC)
+                hand_over(world, declined, left)
+                con.execute("COMMIT")
+                out, err = process.communicate(timeout=LIMIT_SEC)
+            checks.append((f"retry waits, and {left} owns it: exit {process.returncode}, {out}{err}", process.returncode == 1 and no_owner in err))
+            checks.append((f"retry waits, and {left} owns it: something was changed", (kept_of(world)[0], diary_size(world)) == (before, noted)))
+            hand_over(world, declined, world.home)
 
         with contextlib.closing(sqlite3.connect(world.receipts, isolation_level=None)) as con:
             con.execute("BEGIN IMMEDIATE")

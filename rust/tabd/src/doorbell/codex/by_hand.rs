@@ -261,10 +261,29 @@ impl Place {
     /// The thread that was said, when this state directory owns it.
     fn own_thread<'a>(&self, said: &'a Said) -> Result<&'a str, No> {
         let id = thread(said)?;
+        self.check_own(id)?;
+        Ok(id)
+    }
+
+    fn check_own(&self, id: &str) -> Result<(), No> {
         match self.owners.is_own(id).map_err(owner_failed)? {
-            true => Ok(id),
+            true => Ok(()),
             false => refused("this home does not own the thread"),
         }
+    }
+
+    /// Changes the ledger for a thread that this state directory still owns by then: no other
+    /// `release` is under way meanwhile.
+    fn change_own<T>(
+        &self,
+        receipts: &Receipts,
+        id: &str,
+        work: impl FnOnce() -> Result<T, No>,
+    ) -> Result<T, No> {
+        receipts.change(|| {
+            self.check_own(id)?;
+            work()
+        })
     }
 
     /// Notes in the diary that the order was carried out.
@@ -393,9 +412,9 @@ impl Place {
     }
 
     /// Gives up the text of which it is not known whether it was put there; returns where the
-    /// thread stands then. Refused when the thread is no longer as in this row.
+    /// thread stands then. Refused when the thread is no longer as in this row, or not owned.
     fn let_go(&self, receipts: &Receipts, seen: &Thread) -> Result<Phase, No> {
-        receipts.change(|| {
+        self.change_own(receipts, &seen.id, || {
             let is_same = |row: &Thread| {
                 row.phase == Phase::Unknown && row.intent_client_id == seen.intent_client_id
             };
@@ -419,7 +438,7 @@ impl Place {
     fn retry(&self, said: &Said) -> Result<(), No> {
         let id = self.own_thread(said)?;
         let receipts = self.receipts_needed()?;
-        let at = receipts.change(|| {
+        let at = self.change_own(&receipts, id, || {
             let is_refused = |row: &Thread| row.refused.is_some();
             let Some(mut row) = receipts.thread(id)?.filter(is_refused) else {
                 return refused("no refusal recorded for the thread");
