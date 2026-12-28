@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -263,6 +264,100 @@ class All(unittest.TestCase):
                 self.assertEqual(running.wait(LIMIT), 128 + number)
                 self.assertFalse(is_there(self.left("one")))
                 self.assertEqual(os.listdir(env["TMPDIR"]), [])
+
+    def asked(self, *words):
+        """(exit code, stderr, what main was called with, the first line) for these words of the command line."""
+        shown, refused = io.StringIO(), io.StringIO()
+        with mock.patch.object(compare_all, "main", return_value=0) as main:
+            with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(refused):
+                try:
+                    code = compare_all.command(words)
+                except SystemExit as e:
+                    code = e.code
+        return code, refused.getvalue(), main.call_args and main.call_args.kwargs, shown.getvalue()
+
+    def test_the_parts_together_are_all_of_a_build(self):
+        everything = list(compare_all.COMPARISONS)
+        with_rust = [name for name in everything if name not in compare_all.WITHOUT_RUST]
+        for words, want in (((), everything), (("--release",), with_rust)):
+            self.assertEqual(self.asked(*words)[2]["names"], want)
+            for count in (1, 2, 3, len(want)):
+                with self.subTest(words=words, count=count):
+                    parts = [self.asked(*words, "--part", f"{n}/{count}")[2]["names"] for n in range(1, count + 1)]
+                    self.assertEqual(sorted(sum(parts, [])), sorted(want))
+                    self.assertTrue(all(parts))
+
+    def test_only_a_release_run_builds_for_release(self):
+        self.assertEqual(set(self.asked()[2]), {"names"})
+        called = self.asked("--release")[2]
+        self.assertEqual((called["build"], called["programs_of"]), (compare_all.RELEASE_BUILD, compare_all.released_programs))
+        self.assertTrue(os.path.isfile(compare_all.RELEASE_BUILD[1]))
+        self.assertIn("release build, part 2 of 3: ", self.asked("--release", "--part", "2/3")[3])
+
+    def test_wrong_usage_runs_nothing(self):
+        too_many = len(compare_all.COMPARISONS)
+        for words in (["--part", "0/3"], ["--part", "4/3"], ["--part", "1/0"], ["--part", "1"], ["--part", "a/b"], ["--part", "1/2/3"],
+                      ["--part", f"1/{too_many + 1}"], ["--release", "--part", f"1/{too_many}"], ["--part"], ["--other"], ["one.py"]):
+            with self.subTest(words):
+                code, refused, called, _ = self.asked(*words)
+                self.assertEqual((code, called), (2, None))
+                self.assertIn("usage:", refused)
+
+    def test_only_the_named_ones_run(self):
+        self.write(one=HOLDS, two=HOLDS)
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            code = compare_all.main(self.directory, {"one.py": LIMIT, "two.py": LIMIT}, (), BUILT, ["two.py"])
+        self.assertEqual((code, shown.getvalue().count("holds ")), (0, 1))
+        self.assertIn("two.py", shown.getvalue())
+
+    def test_released_programs_are_one_file_for_each_name(self):
+        good = [f"{name}={sys.executable}" for name in compare_all.PROGRAMS]
+        self.assertEqual(compare_all.released_programs(good), dict.fromkeys(compare_all.PROGRAMS, sys.executable))
+        ran = os.path.join(self.directory, "ran")
+        self.write(one=f"open({ran!r}, 'w'); {HOLDS}")
+        for name, said in (
+            ("one is missing", good[1:]),
+            ("one is said twice", [*good, good[0]]),
+            ("a name nobody knows", [*good, f"other={sys.executable}"]),
+            ("a relative path", [f"{PROGRAM}={os.path.relpath(sys.executable)}", *good[1:]]),
+            ("a directory", [f"{PROGRAM}={self.directory}", *good[1:]]),
+            ("no such file", [f"{PROGRAM}={ran}", *good[1:]]),
+            ("no path", [PROGRAM, *good[1:]]),
+            ("nothing said", [""]),
+        ):
+            with self.subTest(name), contextlib.redirect_stdout(io.StringIO()):
+                code = compare_all.main(self.directory, {"one.py": LIMIT}, (), builds(*said), programs_of=compare_all.released_programs)
+                self.assertEqual(code, 2)
+                self.assertFalse(os.path.exists(ran))
+
+    def test_without_rust_are_those_that_never_import_where_the_programs_are(self):
+        """One that imports it for something else and calls no program is not found."""
+        files = {name[:-3] for name in os.listdir(COMPARE) if name.endswith(".py")}
+
+        def imported(name, seen):
+            with open(os.path.join(COMPARE, f"{name}.py"), encoding="utf-8") as fh:
+                nodes = list(ast.walk(ast.parse(fh.read())))
+            named = {n.module for n in nodes if isinstance(n, ast.ImportFrom)}
+            named |= {a.name for n in nodes if isinstance(n, ast.Import) for a in n.names}
+            for other in named & files - seen:
+                seen.add(other)
+                imported(other, seen)
+            return seen
+
+        without = [name for name in compare_all.COMPARISONS if "rust_probe" not in imported(name[:-3], set())]
+        self.assertEqual(without, list(compare_all.WITHOUT_RUST))
+
+    def test_ci_runs_every_part_of_both_builds(self):
+        with open(os.path.join(os.path.dirname(TESTS), ".github", "workflows", "ci.yml"), encoding="utf-8") as fh:
+            text = fh.read()
+        options, parts = (json.loads(re.search(rf"^ +{key}: (\[.*\])$", text, re.M).group(1)) for key in ("options", "part"))
+        self.assertEqual(options, ["", "--release"])
+        self.assertEqual(parts, [f"{n}/{len(parts)}" for n in range(1, len(parts) + 1)])
+        run = "        run: python3 tests/compare/all.py ${{ matrix.options }} --part ${{ matrix.part }}\n"
+        self.assertEqual((text.count("all.py"), text.count(run)), (1, 1))
+        for word in ("exclude:", "include:", "continue-on-error:", " if:"):
+            self.assertNotIn(word, text)
 
     def test_the_real_lists_match_the_directory(self):
         problems = compare_all.list_problems(COMPARE, compare_all.COMPARISONS, compare_all.PARTS)

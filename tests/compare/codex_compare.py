@@ -765,7 +765,7 @@ def one_thread_fails(work):
 def killed(work, method, is_done):
     """Killed while a call of a method is made, which the server does (`is_done`) or not."""
     world, thread = with_routes(work, f"killed {method.replace('/', ' ')} {is_done}", a=1), THREADS[0]
-    codex = world.codex
+    codex, process = world.codex, None
     try:
         if method != "queue/add":
             world.one_round(RUST)
@@ -792,6 +792,8 @@ def killed(work, method, is_done):
         checks += [("nothing is put there again", (phase, waiting) == ("UNKNOWN", []))] if is_lost else [
             ("one text waits", (phase, len(waiting)) == ("HELD", 1)), ("the last letter is told", told == world.letters)]
     finally:
+        if process:
+            process.kill()
         world.close()
     return problems_of(f"killed in {method}, done {is_done}", checks)
 
