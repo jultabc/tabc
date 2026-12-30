@@ -15,6 +15,7 @@ Exit codes: 0 all hold, 1 a difference, 2 could not be measured.
 """
 
 import concurrent.futures
+import ctypes
 import dataclasses
 import itertools
 import json
@@ -60,7 +61,6 @@ esac
 FRONTEND = """
 import os, subprocess, sys, json, time
 shape, out, err, code, *command = sys.argv[1:]
-os.environ["FAKE_TTY"] = os.ttyname(0)
 if shape == "a program without the terminal as input":
     os.dup2(os.open("/dev/null", os.O_RDONLY), 0)
 own_input = shape == "left, with the terminal as input"
@@ -98,12 +98,27 @@ class Case:
     mode: int = 0o700
 
 
+def terminal_name(main):
+    """The path of the terminal whose main end is given, such as /dev/ttys012.
+
+    os.ttyname sometimes fails on a Mac while other programs open terminals.
+    """
+    # PyDLL keeps other threads out: ptsname answers in one place shared by all.
+    ptsname = ctypes.PyDLL(None).ptsname
+    ptsname.restype = ctypes.c_char_p
+    name = ptsname(main)
+    if name is None:
+        raise harness.Unmeasured("the new terminal has no name")
+    return os.fsdecode(name)
+
+
 def in_terminal(work, shape, command, env):
     """(exit code, stdout, stderr) of a command started in a terminal of its own."""
     import pty
 
     paths = [os.path.join(work, name) for name in ("out", "err", "code")]
     main, child = pty.openpty()
+    env = {**env, "FAKE_TTY": terminal_name(main)}
     try:
         process = subprocess.Popen([sys.executable, "-c", "import fcntl, os, sys, termios; os.setsid(); fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])", sys.executable, "-c", FRONTEND, shape, *paths, *command], env=env, stdin=child, stdout=child, stderr=child)
         os.close(child)
