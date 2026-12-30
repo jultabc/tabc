@@ -31,7 +31,7 @@ use tabc_core::ledger::{bell, is_uuid, waiting, Bell, UnreadSender, Waiting};
 use tabc_core::new_file::OWNER_ONLY;
 use tabc_core::ring::ring_text;
 use tabc_core::ring_ledger::{Mode, Outcome, RingLedger};
-use tabc_core::{clock, say, state_home};
+use tabc_core::{say, state_home};
 
 const LOCK_NAME: &str = "lock-doorbell";
 
@@ -77,7 +77,7 @@ fn failed(e: impl fmt::Display) -> NotStarted {
 
 /// Writes a line of the doorbell to the log.
 fn tell(text: impl fmt::Display) {
-    log::line(format_args!("{} [doorbell] {text}", clock::now_iso_seoul()));
+    log::line(format_args!("[doorbell] {text}"));
 }
 
 /// Rings until a signal comes.

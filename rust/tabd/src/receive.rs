@@ -8,11 +8,13 @@ use crate::query;
 use crate::reads::OWN_MAILBOX_ONLY;
 use crate::request::Request;
 use crate::routes::Server;
+use crate::shown;
 use serde_json::{json, Value};
 use std::thread;
 use std::time::Instant;
 use tabc_core::clock;
 use tabc_core::consts::TITLES_MOST;
+use tabc_core::error::CoreError;
 use tabc_core::fields::{Field, Fields, NULL};
 use tabc_core::ledger::{Claimed, Ledger, Opened, Writer};
 use tabc_core::number::whole_number;
@@ -45,6 +47,12 @@ fn own_mailbox(
         .ok_or_else(|| Answer::sentence(400, "limit must be an integer"))
 }
 
+/// Notes that the node opened its mailbox now, unless the ledger is in use.
+fn note_opened(server: &Server, node: &str) -> Result<(), CoreError> {
+    let what = format_args!("mailbox opened by {node}");
+    shown::note(&server.ledger, what, |ledger| ledger.mailbox_opened(node))
+}
+
 /// `GET /pull`: lends the node its next messages, and waits for one when there is none.
 pub fn pull(server: &Server, request: &Request, node: &str) -> Result<Answer, Answer> {
     let other = "a node may pull only its own mailbox";
@@ -60,7 +68,7 @@ pub fn pull(server: &Server, request: &Request, node: &str) -> Result<Answer, An
             }
         }
         if last {
-            Writer::open(&server.ledger)?.mailbox_opened(node)?;
+            note_opened(server, node)?;
             break Claimed::default();
         }
         thread::sleep(PULL_TICK);
@@ -74,7 +82,7 @@ pub fn pull(server: &Server, request: &Request, node: &str) -> Result<Answer, An
 /// `GET /mailbox`: the titles of the node's unread mail.
 pub fn mailbox(server: &Server, request: &Request, node: &str) -> Result<Answer, Answer> {
     let limit = own_mailbox(request, node, OWN_MAILBOX_ONLY, TITLES_DEFAULT, TITLES_MOST)?;
-    Writer::open(&server.ledger)?.mailbox_opened(node)?;
+    note_opened(server, node)?;
     let ledger = Ledger::open(&server.ledger)?;
     let titles = ledger.snapshot()?.titles(node, limit)?;
     Ok(Answer::new(200, json!({"unread": titles})))

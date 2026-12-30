@@ -19,7 +19,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use tabc_core::clock;
 use tabc_core::codex_receipts::{now, Phase, Receipts};
 use tabc_core::environment;
 use tabc_core::kept_ledger::KeptLedger;
@@ -36,10 +35,7 @@ const NOT_KNOWN: Why = Why("unknown", None);
 
 /// Writes a line on the threads to the log.
 fn tell(text: impl fmt::Display) {
-    crate::log::line(format_args!(
-        "{} [doorbell-codex] {text}",
-        clock::now_iso_seoul()
-    ));
+    crate::log::line(format_args!("[doorbell-codex] {text}"));
 }
 
 /// Why nothing is known of a call: whether it had an effect is not known either.

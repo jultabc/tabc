@@ -27,6 +27,7 @@ mod request;
 mod routes;
 mod send;
 mod serve;
+mod shown;
 mod signals;
 mod spool;
 mod tac_changes;

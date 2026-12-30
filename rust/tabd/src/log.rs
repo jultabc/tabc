@@ -1,4 +1,4 @@
-//! The log: lines on standard output.
+//! The log: lines on standard output, each with its time.
 
 use std::fmt::Display;
 use std::io::{self, Write};
@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
+use tabc_core::clock;
 use tabc_core::refusal::Refusal;
 use tabc_core::text::one_line;
 
@@ -61,13 +62,18 @@ impl Log {
         }
         now.given += 1;
         let own = now.given;
-        let _ = self.lines.send(format!("[tabd] {text}\n"));
+        let _ = self.lines.send(timed(text));
         let mut now = changed
             .wait_timeout_while(now, self.wait, |now| now.written < own)
             .unwrap_or_else(PoisonError::into_inner)
             .0;
         now.is_stuck |= now.written < own;
     }
+}
+
+/// The text as a line of the log, with the time now in UTC.
+fn timed(text: &str) -> String {
+    format!("[tabd] {} {text}\n", clock::now_iso())
 }
 
 fn held(count: &Mutex<Count>) -> MutexGuard<'_, Count> {
@@ -89,7 +95,8 @@ fn write_all(mut out: impl Write, lines: &Receiver<String>, counted: &(Mutex<Cou
             }
         };
         if left_out > 0 {
-            let _ = writeln!(out, "[tabd] lines left out: {left_out}");
+            let line = timed(&format!("lines left out: {left_out}"));
+            let _ = out.write_all(line.as_bytes());
         }
     }
 }
@@ -137,6 +144,19 @@ mod tests {
     use std::io::{BufRead, BufReader, Read};
     use std::os::unix::net::UnixStream;
     use std::time::Instant;
+    use tabc_core::expiry;
+
+    /// Takes a line; returns its text, after a time that is within a minute of now.
+    fn text_of(line: &str) -> &str {
+        let (time, text) = line
+            .strip_prefix("[tabd] ")
+            .unwrap()
+            .split_once(' ')
+            .unwrap();
+        let left = clock::seconds_until(expiry::moment(time).unwrap());
+        assert!(time.ends_with("+00:00") && left.abs() < 60.0, "{time}");
+        text
+    }
 
     #[test]
     fn a_log_that_nobody_reads_holds_up_one_line_and_no_more() {
@@ -146,9 +166,9 @@ mod tests {
         reader.set_read_timeout(Some(LIMIT)).unwrap();
         let log = Log::to(writer, WAIT);
         log.line("first");
-        let mut first = [0; 13];
+        let mut first = [0; "[tabd] 2026-03-01T00:00:00+00:00 first\n".len()];
         reader.read_exact(&mut first).unwrap();
-        assert_eq!(&first, b"[tabd] first\n");
+        assert_eq!(text_of(str::from_utf8(&first).unwrap()), "first\n");
 
         let began = Instant::now();
         let long = "x".repeat(1 << 20);
@@ -159,9 +179,9 @@ mod tests {
         assert!(began.elapsed() < WAIT);
 
         let mut read = BufReader::new(reader).lines().map(Result::unwrap);
-        assert_eq!(read.next(), Some(format!("[tabd] {long}")));
-        assert_eq!(read.next().unwrap(), "[tabd] lines left out: 100");
+        assert_eq!(text_of(&read.next().unwrap()), long);
+        assert_eq!(text_of(&read.next().unwrap()), "lines left out: 100");
         log.line("again");
-        assert_eq!(read.next().unwrap(), "[tabd] again");
+        assert_eq!(text_of(&read.next().unwrap()), "again");
     }
 }

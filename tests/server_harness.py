@@ -42,7 +42,8 @@ FORBIDDEN_PORTS = (8765, 8766)
 #    What the two places agree on is checked by starting a daemon and comparing the line
 #    it actually prints: `test_server_harness.py` does that, and a mismatch there says the
 #    wording changed rather than that the daemon failed.
-READY = re.compile(r"\[tabd\] http://[^:\s]+:(\d+) listening\. "
+# The Rust daemon writes a time after "[tabd] ", the Python daemon none.
+READY = re.compile(r"\[tabd\] (?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00 )?http://[^:\s]+:(\d+) listening\. "
                    r"Every request except GET /health is authenticated by node-key signature\.")
 
 
