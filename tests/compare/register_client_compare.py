@@ -103,7 +103,7 @@ def terminal_name(main):
 
     os.ttyname sometimes fails on a Mac while other programs open terminals.
     """
-    # PyDLL keeps other threads out: ptsname answers in one place shared by all.
+    # PyDLL keeps other Python threads out: ptsname answers in one place shared by all.
     ptsname = ctypes.PyDLL(None).ptsname
     ptsname.restype = ctypes.c_char_p
     name = ptsname(main)
@@ -118,10 +118,12 @@ def in_terminal(work, shape, command, env):
 
     paths = [os.path.join(work, name) for name in ("out", "err", "code")]
     main, child = pty.openpty()
-    env = {**env, "FAKE_TTY": terminal_name(main)}
     try:
-        process = subprocess.Popen([sys.executable, "-c", "import fcntl, os, sys, termios; os.setsid(); fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])", sys.executable, "-c", FRONTEND, shape, *paths, *command], env=env, stdin=child, stdout=child, stderr=child)
-        os.close(child)
+        try:
+            env = {**env, "FAKE_TTY": terminal_name(main)}
+            process = subprocess.Popen([sys.executable, "-c", "import fcntl, os, sys, termios; os.setsid(); fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])", sys.executable, "-c", FRONTEND, shape, *paths, *command], env=env, stdin=child, stdout=child, stderr=child)
+        finally:
+            os.close(child)
         try:
             process.wait(harness.COMMAND_TIMEOUT_SEC)
         except subprocess.TimeoutExpired as e:
