@@ -41,6 +41,20 @@ struct Count {
     left_out: u64,
 }
 
+impl Count {
+    /// Counts a line as written; returns the line that says how many were left out, when that is
+    /// over. Its time is not after that of any line given later.
+    fn one_written(&mut self) -> Option<String> {
+        self.written += 1;
+        self.is_stuck &= self.written < self.given;
+        if self.is_stuck || self.left_out == 0 {
+            return None;
+        }
+        let left_out = std::mem::take(&mut self.left_out);
+        Some(timed(&format!("lines left out: {left_out}")))
+    }
+}
+
 impl Log {
     fn to(out: impl Write + Send + 'static, wait: Duration) -> Log {
         let (lines, waiting) = mpsc::channel();
@@ -84,18 +98,9 @@ fn write_all(mut out: impl Write, lines: &Receiver<String>, counted: &(Mutex<Cou
     let (count, changed) = counted;
     for line in lines {
         let _ = out.write_all(line.as_bytes()).and_then(|()| out.flush());
-        let left_out = {
-            let mut now = held(count);
-            now.written += 1;
-            now.is_stuck &= now.written < now.given;
-            changed.notify_all();
-            match now.is_stuck {
-                true => 0,
-                false => std::mem::take(&mut now.left_out),
-            }
-        };
-        if left_out > 0 {
-            let line = timed(&format!("lines left out: {left_out}"));
+        let left_out = held(count).one_written();
+        changed.notify_all();
+        if let Some(line) = left_out {
             let _ = out.write_all(line.as_bytes());
         }
     }
@@ -156,6 +161,21 @@ mod tests {
         let left = clock::seconds_until(expiry::moment(time).unwrap());
         assert!(time.ends_with("+00:00") && left.abs() < 60.0, "{time}");
         text
+    }
+
+    #[test]
+    fn the_lines_left_out_are_told_once_when_no_line_waits() {
+        let mut count = Count {
+            given: 2,
+            written: 0,
+            is_stuck: true,
+            left_out: 3,
+        };
+        assert_eq!(count.one_written(), None);
+        let told = count.one_written().unwrap();
+        assert_eq!(text_of(&told), "lines left out: 3\n");
+        count.given += 1;
+        assert_eq!(count.one_written(), None);
     }
 
     #[test]
