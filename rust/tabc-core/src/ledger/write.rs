@@ -4,6 +4,7 @@ use super::place::Place;
 use crate::consts::LEDGER_BUSY_TIMEOUT;
 use crate::error::CoreError;
 use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
+use std::time::Duration;
 
 /// Whether a node's terminal tab or session is working.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,9 +43,14 @@ impl Writer {
     /// Opens the ledger that is served for writing; an error when it was moved. Foreign keys on,
     /// `synchronous=NORMAL`, waiting up to `LEDGER_BUSY_TIMEOUT` for another writer.
     pub fn open(place: &Place) -> Result<Writer, CoreError> {
+        Writer::open_waiting(place, LEDGER_BUSY_TIMEOUT)
+    }
+
+    /// The same, waiting up to `wait` for another writer.
+    pub fn open_waiting(place: &Place, wait: Duration) -> Result<Writer, CoreError> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let con = place.open(|path| Connection::open_with_flags(path, flags))?;
-        con.busy_timeout(LEDGER_BUSY_TIMEOUT)?;
+        con.busy_timeout(wait)?;
         con.pragma_update(None, "foreign_keys", true)?;
         con.pragma_update(None, "synchronous", "NORMAL")?;
         Ok(Writer {

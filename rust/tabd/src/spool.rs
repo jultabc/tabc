@@ -11,11 +11,11 @@ use tabc_core::ledger::{Ledger, Place, Sent};
 use tabc_core::letter::Letter;
 
 /// Where doorbell lines go, one file for each day.
-pub struct Doorbell {
-    pub spool: PathBuf,
+pub struct Spool {
+    pub dir: PathBuf,
 }
 
-impl Doorbell {
+impl Spool {
     /// Takes the ledger, a letter and what was stored of it; appends one line that names its
     /// sender, subject and recipients with their unread counts, never its body. The error is a
     /// sentence for the sender.
@@ -23,7 +23,7 @@ impl Doorbell {
         if let Some(switch) = environment::doorbell_must_fail() {
             return Err(format!("forced failure ({switch})"));
         }
-        if self.spool.as_os_str().is_empty() {
+        if self.dir.as_os_str().is_empty() {
             return Err("the doorbell directory has no name".to_string());
         }
         let counts = Ledger::open(ledger)
@@ -49,12 +49,12 @@ impl Doorbell {
         .to_string();
         line.push('\n');
         let day = clock::local_day().map_err(|e| e.to_string())?;
-        fs::create_dir_all(&self.spool)
+        fs::create_dir_all(&self.dir)
             .and_then(|()| {
                 OpenOptions::new()
                     .create(true)
                     .append(true)
-                    .open(self.spool.join(format!("{day}.jsonl")))
+                    .open(self.dir.join(format!("{day}.jsonl")))
             })
             .and_then(|mut file| file.write_all(line.as_bytes()))
             .map_err(|e| e.to_string())

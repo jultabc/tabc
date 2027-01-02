@@ -20,6 +20,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -37,6 +38,8 @@ STEP_SECONDS = 10
 DAY_SECONDS = 86_400
 COMMAND_TIMEOUT_SEC = 60
 START_TIMEOUT_SEC = 15
+PORTS_TRIED = 5
+PORT_IN_USE = 2  # EXIT_REFUSED of consts.rs
 SEARCH_WORDS = ("hello", "안녕", "subject")
 SHARED = "<shared>/"  # stands for the shared directory in a step's arguments
 # Kinds that PRAGMA table_list gives a table; rows of a "shadow" table are not compared.
@@ -71,6 +74,29 @@ def kill_after(took, number, steps=20):
     """Seconds after which kill `number` comes: spread evenly from none to one and a half times
     what an uncut request took on this machine."""
     return took * 1.5 * (number % steps) / (steps - 1)
+
+
+def listening(world):
+    """Starts a server on the ledger of a world; returns its process once it listens on the port
+    that the world then has. Another port is taken when a program came to have that one."""
+    for _ in range(PORTS_TRIED):
+        world.port = server_harness.free_port()
+        command = [*world.server.tabd, "--port", str(world.port)]
+        process = subprocess.Popen(command, env=world._env(world.server, "server", {}), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        limit = threading.Timer(START_TIMEOUT_SEC, process.kill)
+        limit.start()
+        said = []
+        for line in process.stdout:
+            said.append(line)
+            if "listening" in line:
+                limit.cancel()
+                return process
+        code = process.wait()
+        limit.cancel()
+        process.stdout.close()
+        if code != PORT_IN_USE or not any("already in use" in line for line in said):
+            break
+    raise Unmeasured(f"the server ended before it listened, exit {code}: {''.join(said[-3:]).strip()}")
 
 
 def python_build(name, root):

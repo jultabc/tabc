@@ -25,26 +25,26 @@ impl Snapshot<'_> {
 
     /// Takes a node id; returns its unread mail grouped by sender and tac, latest first.
     pub fn unread_senders(&self, node: &str) -> Result<Vec<UnreadSender>, CoreError> {
-        let sql = format!(
-            "SELECT m.sender_id, m.tac_id, COALESCE(MAX(t.name), m.tac_id), COUNT(*) \
-               {} GROUP BY m.sender_id, m.tac_id \
-              ORDER BY MAX(d.created_at) DESC, MAX(d.id) DESC, COUNT(*) DESC",
-            deliveries_and_tacs_in(UNREAD)
-        );
-        let read = || -> rusqlite::Result<Vec<UnreadSender>> {
-            let mut statement = self.connection().prepare(&sql)?;
-            let rows = statement.query_map([node], |r| {
-                Ok(UnreadSender {
-                    sender: r.get(0)?,
-                    tac_id: r.get(1)?,
-                    tac_name: r.get(2)?,
-                    count: r.get(3)?,
-                })
-            })?;
-            rows.collect()
-        };
-        read().map_err(ledger_error)
+        senders(self.connection(), node).map_err(ledger_error)
     }
+}
+
+pub(super) fn senders(con: &Connection, node: &str) -> rusqlite::Result<Vec<UnreadSender>> {
+    let mut statement = con.prepare(&format!(
+        "SELECT m.sender_id, m.tac_id, COALESCE(MAX(t.name), m.tac_id), COUNT(*) \
+           {} GROUP BY m.sender_id, m.tac_id \
+          ORDER BY MAX(d.created_at) DESC, MAX(d.id) DESC, COUNT(*) DESC",
+        deliveries_and_tacs_in(UNREAD)
+    ))?;
+    let rows = statement.query_map([node], |r| {
+        Ok(UnreadSender {
+            sender: r.get(0)?,
+            tac_id: r.get(1)?,
+            tac_name: r.get(2)?,
+            count: r.get(3)?,
+        })
+    })?;
+    rows.collect()
 }
 
 /// Takes states; returns the FROM and WHERE of the deliveries to `?1` in them, each with its

@@ -7,7 +7,8 @@
    refuses on purpose; they change no row.
 2. Waiting: /pull holds a request until a letter comes or its time is over.
 3. Rust alone: letters are lent once, a waiting /pull holds no lock, and a server killed while it
-   lends leaves every delivery whole.
+   lends leaves every delivery whole. While another process holds the ledger, what is only shown
+   is left as it was and the answer comes; what must be kept is refused.
 4. The commands of the Python client, against either server.
 
 A time near the clock of its server is written as <now + minutes>, the process that opened a
@@ -26,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -35,7 +37,7 @@ import time
 
 import harness
 from cases_send import PREPARATION
-from reads_compare import NO_ANSWER, STAMP, Side, summary
+from reads_compare import LOG_TIME, NO_ANSWER, STAMP, Side, summary
 from rust_probe import ROOT, program
 from serve_compare import exchange, signed
 
@@ -370,6 +372,80 @@ def refused_whole(rust):
     return "" if status == 500 and same else f"{status} {summary(answer)}, rows kept {same}"
 
 
+def shown_not_written(rust):
+    """Why /mailbox or /who hides that the ledger refuses a write for another reason than being in use, or ""."""
+    wrong = []
+    for table, change, asked in (("mailbox_opens", "INSERT", "/mailbox?node=d"), ("nodes", "UPDATE", "/who")):
+        with rust.side(many) as side, working("a"):
+            with contextlib.closing(sqlite3.connect(side.world.db)) as con:
+                con.execute(f"CREATE TRIGGER no BEFORE {change} ON {table} BEGIN SELECT RAISE(ABORT, 'no'); END")
+            status, _ = rust.ask(side, ("GET", asked, ""))
+        if status != 500:
+            wrong.append(f"{asked} {status}")
+    return ", ".join(wrong)
+
+
+@contextlib.contextmanager
+def working(node):
+    """Lets the fake terminal say that the tab of `node` is working."""
+    script = shutil.which("osascript")
+    with open(script, encoding="utf-8") as fh:
+        before = fh.read()
+    try:
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(f"#!/bin/sh\nprintf '{node}\\ttrue\\n'\n")
+        yield
+    finally:
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(before)
+
+
+# What is asked while the ledger is held: who asks, the request, the status, and within how many seconds.
+HELD = (
+    ("d", ("GET", "/mailbox?node=d", ""), 200, 3),
+    ("c", ("GET", "/pull?node=c", ""), 200, HOLD_SEC + 3),
+    ("a", ("GET", "/who", ""), 200, 6),
+    ("d", ("GET", "/pull?node=d", ""), 503, HOLD_SEC),
+    ("d", ("POST", "/reopen", json.dumps({"node": "d", "message_id": mid(1)})), 503, HOLD_SEC),
+    ("d", ("POST", "/ack", json.dumps({"node": "d", "message_id": mid(1), "state": "READ"})), 503, HOLD_SEC),
+    ("a", ("POST", "/send", json.dumps({"from": "a", "to": ["b"], "subject": "s", "body": "b"})), 503, HOLD_SEC),
+)
+NOT_NOTED = ["activity, nodes: 1", "mailbox opened by c", "mailbox opened by d"]
+
+
+def held_ledger(rust):
+    """[(name, problem)] of requests that come while another process holds the ledger."""
+    with rust.side(lambda m: [m.letter(n) for n in range(3)]) as side, working("a"):
+        world = side.world
+        world.epoch = int(time.time())
+        titles = exchange(world.port, [signed(world, "d", "GET", "/mailbox?limit=9&node=d")])
+        asks = [signed(world, node, *request) for node, request, _, _ in HELD]
+        before = side.table_rows()
+
+        def one(n):
+            began = time.monotonic()
+            answer = exchange(world.port, [asks[n]])
+            return answer, time.monotonic() - began
+
+        with contextlib.closing(sqlite3.connect(world.db, isolation_level=None)) as con:
+            con.execute("BEGIN IMMEDIATE")
+            answers = together(len(asks), one)
+            con.execute("ROLLBACK")
+        same, log, timed = side.table_rows() == before, side.log(), side.timed_log()
+    found = []
+    for (_, (method, target, _), status, limit), (answer, took) in zip(HELD, answers):
+        good = answer[0] == status and took < limit
+        found.append((f"held ledger: {method} {target}, {status}", "" if good else f"{summary(answer)} after {took:.2f} s"))
+    letters = len((titles[1] or {}).get("unread", []))
+    found.append(("held ledger: the same titles", "" if answers[0][0] == titles and letters == 3 else f"{summary(answers[0][0])}, before {summary(titles)}"))
+    found.append(("held ledger: no row changed", "" if same else "rows changed"))
+    noted = sorted(line.partition("in use: ")[2] for line in log.splitlines() if line.startswith("[tabd] not noted, "))
+    found.append(("held ledger: the log says what was not noted", "" if noted == NOT_NOTED else f"{noted}"))
+    untimed = [line for line in timed.splitlines() if not LOG_TIME.match(line)]
+    found.append(("every line of the log has its time", "" if timed and not untimed else f"{untimed[:3]}"))
+    return found
+
+
 def lent_once(rust):
     """Why letters taken by many at the same moment are not each lent once, or ""."""
     with rust.side(lambda m: [m.letter(n) for n in range(120)]) as side:
@@ -414,11 +490,7 @@ def killed(rust):
     cut = lent = 0
     took = None
     for number in range(KILLS):
-        world.port = harness.server_harness.free_port()
-        process = subprocess.Popen([*world.server.tabd, "--port", str(world.port)], env=world._env(world.server, "server", {}), stdout=subprocess.PIPE, text=True)
-        while "listening" not in (line := process.stdout.readline()):
-            if not line:
-                raise harness.Unmeasured(f"the server did not start again after {number} kills")
+        process = harness.listening(world)
         world.epoch, answer = int(time.time()), []
         asking = threading.Thread(target=lambda: answer.append(exchange(world.port, [signed(world, "d", "GET", "/pull?node=d&limit=50")])))
         began = time.monotonic()
@@ -500,6 +572,8 @@ def main():
         found.append(("letters of one second, in the mailbox", mailbox_order(rust)))
         found.append(("many take letters at the same moment", lent_once(rust)))
         found.append(("a /pull that fails lends nothing", refused_whole(rust)))
+        found.append(("a write that fails is not hidden", shown_not_written(rust)))
+        found += held_ledger(rust)
         found += commands(python, rust)
         found += waits(python, rust)
         found.append(("waiting takes no lock", waiting_takes_no_lock(rust)))

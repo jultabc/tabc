@@ -3,6 +3,8 @@
 //! Exit codes: 1 the address could not be taken or a setting is wrong, 2 wrong arguments, the
 //! port is in use or the ledger cannot be served, 75 another tabd holds the ledger, or the ledger
 //! or its lock file was moved while it ran. Otherwise it runs until a signal ends it.
+//!
+//! `tabd doorbell` is another process of this program: see `doorbell`.
 
 mod admin;
 mod admin_socket;
@@ -25,6 +27,9 @@ mod request;
 mod routes;
 mod send;
 mod serve;
+mod shown;
+mod signals;
+mod spool;
 mod tac_changes;
 mod tacs;
 mod user;
@@ -32,10 +37,10 @@ mod wake;
 
 use admin_socket::NoAnswer;
 use answer::AS_IS;
-use doorbell::Doorbell;
 use lock::{Held, NotHeld};
 use options::Options;
 use serde_json::Value;
+use spool::Spool;
 use std::io;
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::panic;
@@ -109,8 +114,8 @@ fn run(options: &Options) -> Result<(), NotStarted> {
     let server = Arc::new(routes::Server {
         ledger: place,
         loopback: address.ip().is_loopback(),
-        doorbell: Doorbell {
-            spool: environment::doorbell_spool(&paths.dir),
+        spool: Spool {
+            dir: environment::doorbell_spool(&paths.dir),
         },
         wake,
     });
@@ -253,6 +258,11 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(options::Asked::Admin(line)) => return administer(&line),
+        Ok(options::Asked::ByHand(order, said)) => {
+            return doorbell::codex::by_hand::carry_out(order, &said)
+        }
+        Ok(options::Asked::Doorbell) => return doorbell::run(),
+        Ok(options::Asked::DoorbellState) => return doorbell::show_state(),
         Err(problem) => {
             say::problem(format_args!("{}\ntabd: error: {problem}", options::USAGE));
             return ExitCode::from(EXIT_REFUSED);

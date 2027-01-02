@@ -2,6 +2,7 @@
 //! and written to the ledger before the roster is read.
 
 use crate::log;
+use crate::shown;
 use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
@@ -10,7 +11,7 @@ use std::time::Duration;
 use tabc_core::clock;
 use tabc_core::error::CoreError;
 use tabc_core::fields::{Field, Fields, NULL};
-use tabc_core::ledger::{Activity, Ledger, Place, Seen, Writer};
+use tabc_core::ledger::{Activity, Ledger, Place, Seen};
 use tabc_core::program::{run, Failure, SCRIPT_RUNNER};
 use tabc_core::text::{lines, strip};
 
@@ -52,7 +53,7 @@ struct Reading {
 /// Takes the ledger path; asks the terminal and reads the session files, then writes the
 /// activity of the registered nodes in one transaction. Every reading is taken before the
 /// ledger is touched. A reading that cannot be used is skipped and its reason logged; nothing is
-/// written when no reading is left.
+/// written when no reading is left, or while another process holds the ledger.
 pub fn refresh(ledger: &Place) -> Result<(), CoreError> {
     let terminal = terminal_readings();
     let sessions = session_readings();
@@ -92,7 +93,8 @@ pub fn refresh(ledger: &Place) -> Result<(), CoreError> {
     if seen.is_empty() {
         return Ok(());
     }
-    Writer::open(ledger)?.record_activity(&seen)
+    let what = format_args!("activity, nodes: {}", seen.len());
+    shown::note(ledger, what, |ledger| ledger.record_activity(&seen))
 }
 
 /// Returns what the terminal says of its tabs, or nothing when it cannot be asked.

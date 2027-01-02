@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
-"""Run every comparison of this directory and answer with one exit code.
+"""Run the comparisons of this directory and answer with one exit code.
+
+Without arguments: all of them, with the programs of a debug build. With --release: those that use
+a Rust program, with the programs scripts/release_programs.py builds. With --part N/M: of these the
+N-th and every M-th after it, so the parts 1/M to M/M together are all of them.
 
 A comparison holds (its exit code 0) or finds a difference (1) only when the last line of its
 standard output starts with RESULT; anything else, the time limit included, is not measured.
-Those that use a Rust program run the one cargo says it has just built, wherever it put it.
+Those that use a Rust program run the one the build says it has just made, wherever it is.
 Each runs in a session of its own, and whatever it started is ended with it.
 
 Exit codes: 0 all hold, 1 one of them found a difference, 2 none did but one was not measured
-or this command failed (no build, or the lists below differ from the directory), 128 + n
-stopped by signal n.
+or this command failed (wrong usage, no build, or the lists below differ from the directory),
+128 + n stopped by signal n.
 
 Imports the standard library only: a module that is missing stops a comparison, not this file.
 
-Run: python3 tests/compare/all.py
+Run: python3 tests/compare/all.py [--release] [--part N/M]
 """
 
+import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -25,12 +31,14 @@ import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MANIFEST = os.path.join(os.path.dirname(os.path.dirname(HERE)), "rust", "Cargo.toml")
+ROOT = os.path.dirname(os.path.dirname(HERE))
+MANIFEST = os.path.join(ROOT, "rust", "Cargo.toml")
 # The programs the comparisons call, and the variable that tells them where each one is.
 PROGRAMS = {"tabc-probe": "COMPARE_PROBE", "tabd": "COMPARE_TABD", "tabc": "COMPARE_TABC"}
 BUILD = ("cargo", "build", "--locked", "--manifest-path", MANIFEST)
 BUILD += tuple(word for name in PROGRAMS for word in ("-p", name))
 BUILD += ("--message-format", "json-render-diagnostics")
+RELEASE_BUILD = (sys.executable, os.path.join(ROOT, "scripts", "release_programs.py"), "--with-probe")
 BUILD_LIMIT_SEC = 900
 
 # Every .py file here is in one of the two: {comparison: time limit in seconds}, and the rest.
@@ -59,12 +67,18 @@ COMPARISONS = {
     "taken_check.py": 300,
     "turns_compare.py": 300,
     "wait_compare.py": 300,
+    "doorbell_compare.py": 600,
+    "codex_compare.py": 600,
+    "codex_admin_compare.py": 600,
 }
+# The comparisons that use no Rust program: they say nothing about a build.
+WITHOUT_RUST = ("self_check.py",)
 PARTS = (
     "all.py",
     "cases_config.py",
     "cases_send.py",
     "client_sides.py",
+    "codex_server.py",
     "config_refusals.py",
     "harness.py",
     "ledger_states.py",
@@ -190,9 +204,24 @@ def built_program(out, name):
     except (ValueError, KeyError, TypeError):
         return None
     path = found.pop() if len(found) == 1 else None
-    if not isinstance(path, str) or not os.path.isabs(path) or not os.path.isfile(path):
-        return None
-    return path
+    return path if is_file(path) else None
+
+
+def is_file(path):
+    return isinstance(path, str) and os.path.isabs(path) and os.path.isfile(path)
+
+
+def built_programs(out):
+    """{name: path or None} of PROGRAMS in what cargo wrote."""
+    return {name: built_program(out, name) for name in PROGRAMS}
+
+
+def released_programs(out):
+    """The same from lines NAME=PATH; every path is None when the lines are not one for each name."""
+    said = [line.partition("=")[::2] for line in out]
+    if sorted(name for name, _ in said) != sorted(PROGRAMS):
+        return dict.fromkeys(PROGRAMS)
+    return {name: path if is_file(path) else None for name, path in said}
 
 
 def verdict(code, why, out):
@@ -206,8 +235,13 @@ def verdict(code, why, out):
     return code, out[-1]
 
 
-def compare_all(directory, comparisons, parts, build, stop):
-    """Build, then run every comparison; returns the exit code for all of them."""
+def names_for(is_release):
+    """The names of the comparisons that say something about this build."""
+    return [name for name in COMPARISONS if not (is_release and name in WITHOUT_RUST)]
+
+
+def compare_all(directory, comparisons, parts, build, stop, names, programs_of):
+    """Build, then run the comparisons with these names; returns the exit code for all of them."""
     problems = list_problems(directory, comparisons, parts)
     if problems:
         print("\n".join(problems))
@@ -219,14 +253,15 @@ def compare_all(directory, comparisons, parts, build, stop):
             print(f"build: {why if code is None else f'exit {code}'}")
             return UNMEASURED
         programs = {}
-        for name, variable in PROGRAMS.items():
-            programs[variable] = built_program(out, name)
-            if programs[variable] is None:
-                print(f"build: cargo did not say where {name} is")
+        for name, path in programs_of(out).items():
+            if path is None:
+                print(f"build: it did not say where {name} is")
                 return UNMEASURED
-            print(f"built {programs[variable]}", flush=True)
+            programs[PROGRAMS[name]] = path
+            print(f"built {path}", flush=True)
         found = []
-        for name, limit in comparisons.items():
+        for name in names:
+            limit = comparisons[name]
             started = time.monotonic()
             command = (sys.executable, os.path.join(directory, name))
             code, why, out, err = run(command, limit, os.path.join(work, name), stop, programs)
@@ -241,10 +276,11 @@ def compare_all(directory, comparisons, parts, build, stop):
     return UNMEASURED if UNMEASURED in found else HOLDS
 
 
-def main(directory=HERE, comparisons=COMPARISONS, parts=PARTS, build=BUILD):
+def main(directory=HERE, comparisons=COMPARISONS, parts=PARTS, build=BUILD, names=None, programs_of=built_programs):
     with StopSignals() as stop:
         try:
-            return compare_all(directory, comparisons, parts, build, stop)
+            names = comparisons if names is None else names
+            return compare_all(directory, comparisons, parts, build, stop, names, programs_of)
         except Stopped as e:
             print(f"stopped by signal {e.args[0]}")
             return 128 + e.args[0]
@@ -253,5 +289,31 @@ def main(directory=HERE, comparisons=COMPARISONS, parts=PARTS, build=BUILD):
             return UNMEASURED
 
 
+def part(text):
+    """(N, M) of N/M, for argparse."""
+    found = re.fullmatch(r"([0-9]+)/([0-9]+)", text)
+    number, count = map(int, found.groups()) if found else (0, 0)
+    if not 1 <= number <= count:
+        raise argparse.ArgumentTypeError(f"not N/M with N from 1 to M: {text!r}")
+    return number, count
+
+
+def command(words=None):
+    """Run what these words (those of the command line) ask for; the exit code."""
+    parser = argparse.ArgumentParser(description="Run the comparisons of this directory.")
+    parser.add_argument("--release", action="store_true", help="compare the programs built for release")
+    parser.add_argument("--part", type=part, default=(1, 1), metavar="N/M", help="run one part of M")
+    asked = parser.parse_args(words)
+    of_build, (number, count) = names_for(asked.release), asked.part
+    if count > len(of_build):
+        parser.error(f"--part: more parts than the {len(of_build)} comparisons")
+    names = of_build[number - 1 :: count]
+    kind = "release" if asked.release else "debug"
+    print(f"{kind} build, part {number} of {count}: {len(names)} of {len(of_build)} comparisons", flush=True)
+    if asked.release:
+        return main(build=RELEASE_BUILD, names=names, programs_of=released_programs)
+    return main(names=names)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(command())

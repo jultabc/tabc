@@ -29,6 +29,7 @@ import concurrent.futures
 import itertools
 import os
 import random
+import select
 import socket
 import subprocess
 import sys
@@ -163,7 +164,8 @@ def unread_words(work):
                 try:
                     done = subprocess.run([*command, *args], env=environment(home, url), stdin=subprocess.DEVNULL, timeout=WAIT_SEC - 1 if is_late else harness.COMMAND_TIMEOUT_SEC, **to)
                     if is_late:
-                        setattr(done, shut, os.read(reader, 65_536))
+                        has_words = select.select([reader], [], [], 0)[0]
+                        setattr(done, shut, os.read(reader, 65_536) if has_words else b"")
                     return done
                 except subprocess.TimeoutExpired:
                     return subprocess.CompletedProcess(args, None)

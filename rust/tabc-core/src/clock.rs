@@ -5,6 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
+/// How many seconds the clocks of Seoul are ahead of UTC.
+const SEOUL_AHEAD: i64 = 9 * 3600;
+
 /// The years a stored time can have.
 const YEARS: std::ops::RangeInclusive<i64> = 1..=9999;
 
@@ -47,6 +50,11 @@ pub fn now_iso() -> String {
     iso_utc(now())
 }
 
+/// The time now in Seoul, as the ledger of the doorbell has it.
+pub fn now_iso_seoul() -> String {
+    iso_utc(now() + SEOUL_AHEAD).replace("+00:00", "+09:00")
+}
+
 /// Takes seconds since 1970; returns that time as `YYYY-MM-DDTHH:MM:SS+00:00` in UTC.
 pub fn iso_utc(seconds: i64) -> String {
     let (days, rest) = (
@@ -56,6 +64,13 @@ pub fn iso_utc(seconds: i64) -> String {
     let (year, month, day) = date_of(days);
     let (hour, minute, second) = (rest / 3600, rest % 3600 / 60, rest % 60);
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}+00:00")
+}
+
+/// Takes seconds since 1970; returns that time as `YYYY-MM-DDTHH:MM:SS.mmmZ` in UTC.
+pub fn iso_millis(seconds: f64) -> String {
+    let millis = (seconds * 1000.0).floor() as i64;
+    let whole = iso_utc(millis.div_euclid(1000)).replace("+00:00", "");
+    format!("{whole}.{:03}Z", millis.rem_euclid(1000))
 }
 
 /// Takes days since 1970-01-01; returns the year, month and day of that date.

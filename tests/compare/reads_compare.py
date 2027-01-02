@@ -43,6 +43,7 @@ from serve_compare import OLD_TRACES, exchange, request, rows, signed
 EXIT_OK, EXIT_WRONG, EXIT_UNMEASURED = 0, 1, 2
 NO_ANSWER = (None, None)
 PROBE_LIMIT_SEC = 3
+LOG_TIME = re.compile(r"^(\[tabd\] )\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00 ", re.M)
 STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00")
 CLOCK_SLACK_SEC = 3
 AFTER_PREPARING_SEC = 1000
@@ -201,6 +202,10 @@ class Side:
         return exchange(self.world.port, [signed(self.world, node, "POST", target, "{}")])
 
     def log(self):
+        """What the server wrote, without the time the Rust server puts on each line."""
+        return LOG_TIME.sub(r"\1", self.timed_log())
+
+    def timed_log(self):
         with open(self.world.log, encoding="utf-8") as fh:
             return fh.read()
 

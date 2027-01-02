@@ -279,7 +279,7 @@ If the Claude Code plugin cannot find tabc, put the full path of
 ### A command ends with "HTTP 401"
 
 The bus refused the request signature. The reply does not say which check
-failed; tabd's output does (`[tabd] refused ...`). The usual causes:
+failed; tabd's output does (look for `refused`). The usual causes:
 
 - The node is not registered on the bus this command reaches. Check the bus
   address first: `TABC_BUS_URL`, otherwise `bus_url` in `~/.tabc/config.json`.

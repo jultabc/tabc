@@ -55,17 +55,20 @@ impl Snapshot<'_> {
     /// Until when the doorbell of a node is quiet, and how many whole seconds are left; `None`
     /// when it is not quiet.
     pub fn quiet(&self, node: &str) -> Result<Option<(String, i64)>, CoreError> {
-        let until: Option<Option<String>> = self
-            .connection()
-            .query_row(
-                "SELECT snooze_until FROM nodes WHERE node_id = ?1",
-                [node],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(until.flatten().and_then(|until| {
-            let left = clock::seconds_until(expiry::moment(&until)?);
-            (left > 0.0).then_some((until, left as i64))
-        }))
+        Ok(quiet(self.connection(), node)?)
     }
+}
+
+pub(super) fn quiet(con: &Connection, node: &str) -> rusqlite::Result<Option<(String, i64)>> {
+    let until: Option<Option<String>> = con
+        .query_row(
+            "SELECT snooze_until FROM nodes WHERE node_id = ?1",
+            [node],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(until.flatten().and_then(|until| {
+        let left = clock::seconds_until(expiry::moment(&until)?);
+        (left > 0.0).then_some((until, left as i64))
+    }))
 }

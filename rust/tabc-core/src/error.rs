@@ -2,6 +2,22 @@
 
 use std::fmt;
 
+/// What SQLite says of a ledger that could not be used, with its extended result code.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fault {
+    pub code: Option<i32>,
+    pub why: String,
+}
+
+impl From<rusqlite::Error> for Fault {
+    fn from(e: rusqlite::Error) -> Fault {
+        Fault {
+            code: e.sqlite_extended_error_code(),
+            why: e.to_string(),
+        }
+    }
+}
+
 /// Reasons an operation is refused.
 #[derive(Debug)]
 pub enum CoreError {

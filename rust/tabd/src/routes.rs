@@ -1,7 +1,6 @@
 //! What each method and path does.
 
 use crate::answer::Answer;
-use crate::doorbell::Doorbell;
 use crate::gate;
 use crate::log;
 use crate::reads;
@@ -9,6 +8,7 @@ use crate::receive;
 use crate::registering;
 use crate::request::Request;
 use crate::send;
+use crate::spool::Spool;
 use crate::tac_changes;
 use crate::tacs;
 use crate::wake::Wake;
@@ -22,7 +22,7 @@ use tabc_core::ledger::{Ledger, Place};
 pub struct Server {
     pub ledger: Place,
     pub loopback: bool,
-    pub doorbell: Doorbell,
+    pub spool: Spool,
     pub wake: Arc<Wake>,
 }
 
