@@ -59,6 +59,8 @@ class Codex:
         self.queues, self.turns = {}, {}
         self.faults, self.asked, self.items = {}, [], 0
         self.wait = {}
+        # The threads that another program writes to, until it lets them go.
+        self.written_elsewhere = set()
         # What happens when a call of a method comes, before it is answered.
         self.meanwhile = {}
         self.is_closed = False
@@ -116,6 +118,8 @@ class Codex:
             is_answer = isinstance(fault, dict)
             if not is_answer and fault in REFUSED:
                 return {"error": REFUSED[fault]}
+            if name == "resume" and params["threadId"] in self.written_elsewhere:
+                return {"error": REFUSED["writer"]}
             if fault == "close":
                 return None
             result = self._do(name, params, text)

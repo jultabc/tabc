@@ -183,7 +183,8 @@ impl Server {
         self.socket.send(&message.to_string())
     }
 
-    /// Sends a request; returns the result in its answer. Whatever else comes is passed over.
+    /// Sends a request; returns the result in its answer. Whatever else comes is passed over, also
+    /// what the server asks under the same number.
     fn call(&mut self, method: &str, params: Value) -> Result<Value, CallError> {
         self.calls += 1;
         let id = self.calls;
@@ -196,7 +197,8 @@ impl Server {
             let Value::Object(mut answer) = message else {
                 continue;
             };
-            if answer.get("id").and_then(Value::as_u64) != Some(id) {
+            let is_asked = answer.contains_key("method");
+            if is_asked || answer.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;
             }
             return match (answer.remove("result"), answer.remove("error")) {
@@ -570,6 +572,23 @@ mod tests {
         let (server, told) = session("parts", SWITCHED, LIMITS, answers);
         assert_eq!(server.unwrap().queue("T").unwrap()[0].id, long);
         assert!(told.iter().any(|frame| frame == (PONG, b"p".to_vec())));
+    }
+
+    #[test]
+    fn what_the_server_asks_under_the_number_of_a_call_is_no_answer() {
+        let answers = |asked: &Value| {
+            let approval = json!({"method": "item/commandExecution/requestApproval", "params": {}});
+            let both = json!({"method": "thread/status", "result": "no answer"});
+            vec![
+                answer(&asked["id"], approval.clone()),
+                answer(&json!("1"), approval.clone()),
+                answer(&asked["id"], approval),
+                answer(&asked["id"], both),
+                answer(&asked["id"], json!({"result": {}})),
+            ]
+        };
+        let (server, _told) = session("number", SWITCHED, LIMITS, answers);
+        assert_eq!(server.unwrap().resume("T"), Ok(()));
     }
 
     #[test]

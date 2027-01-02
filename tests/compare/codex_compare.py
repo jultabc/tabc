@@ -304,6 +304,7 @@ def set_pieces():
         "a target that is no thread": [[letter, more, lambda w: w.route_to(c, "%5")], [lambda w: w.route_to(c, first.upper())], []],
         "the diary is full": [[letter], [full_diary], [letter], [full_diary], [letter], [full_diary], [letter], [full_diary], [letter]],
         "the diary cannot be written": [[letter], [no_diary, letter], [letter]],
+        "another program writes to the thread for long": [[letter, lambda w: w.codex.written_elsewhere.add(first)], [later], [later], [], [lambda w: w.codex.take(first)], [read], []],
         "no thread is to be loaded": [[letter, lambda w: w.more.update(TABC_CODEX_RESUME="0")], [later], []],
         "right before a thread is loaded": [[letter], [lambda w: w.later(RESUMED_AFTER_SEC - NEAR_SEC)], [lambda w: w.later(NEAR_SEC)]],
         "right before a refusal ends": [[letter, refused], [lambda w: w.later(REFUSED_SEC - NEAR_SEC)], [lambda w: w.later(NEAR_SEC)]],
